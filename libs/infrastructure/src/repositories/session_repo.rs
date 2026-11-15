@@ -5,7 +5,7 @@ use domain::{
     repositories::SessionRepo,
 };
 use sqlx::{
-    PgPool,
+    PgPool, Postgres, Transaction,
     types::{
         chrono::{DateTime, Utc},
         uuid,
@@ -125,6 +125,31 @@ const ROTATE_SESSION: &str = r#"
         created_at, updated_at
 "#;
 
+/// Đăng xuất mọi thiết bị: ai đang giữ phiên (kể cả kẻ gian) đều phải đăng nhập lại.
+const REVOKE_ALL_FOR_USER: &str = r#"
+    UPDATE user_sessions
+    SET revoked_at = NOW(), revoke_reason = 'FORCED'
+    WHERE user_id = $1 AND revoked_at IS NULL
+    RETURNING id
+"#;
+
+const ACTIVE_IDS_FOR_USER: &str = r#"
+    SELECT id FROM user_sessions
+    WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+"#;
+
+/// Thu hồi mọi phiên còn sống của user trong transaction `tx` (`revoke_reason = 'FORCED'`).
+/// Trả id các phiên vừa thu hồi để tầng gọi ghi tombstone cache sau khi commit.
+pub(crate) async fn revoke_all_for_user(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: uuid::Uuid,
+) -> Result<Vec<uuid::Uuid>, sqlx::Error> {
+    sqlx::query_scalar(REVOKE_ALL_FOR_USER)
+        .bind(user_id)
+        .fetch_all(&mut **tx)
+        .await
+}
+
 impl SessionRepo for PgSessionRepo {
     async fn create(
         &self,
@@ -188,5 +213,34 @@ impl SessionRepo for PgSessionRepo {
             .map_err(map_sqlx_error)?;
 
         Ok(res.rows_affected() == 1)
+    }
+
+    async fn active_ids_for_user(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> Result<Vec<uuid::Uuid>, domain::repositories::RepoError> {
+        sqlx::query_scalar(ACTIVE_IDS_FOR_USER)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_error)
+    }
+
+    async fn rotate(
+        &self,
+        id: uuid::Uuid,
+        old_hash: &str,
+        new_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<Session>, domain::repositories::RepoError> {
+        let row: Option<SessionRow> = sqlx::query_as(ROTATE_SESSION)
+            .bind(id)
+            .bind(old_hash)
+            .bind(new_hash)
+            .bind(expires_at)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_sqlx_error)?;
+        Ok(row.map(Session::try_from).transpose()?)
     }
 }

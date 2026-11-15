@@ -1,6 +1,6 @@
 [workspace]
 
-members = ["apps/api", "apps/seeder", "libs/shared", "libs/infrastructure", "libs/domain", "libs/application"]
+members = ["apps/api", "apps/seeder", "apps/worker", "libs/shared", "libs/infrastructure", "libs/domain", "libs/application"]
 resolver = "3"
 
 
@@ -11,6 +11,7 @@ publish = false
 
 
 [workspace.dependencies]
+ipnet = "2.12.2"
 axum = {version = "0.8.9",  features = ["macros"]}
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 tokio = {version = "1.54.1", features = ["full"]}
@@ -72,6 +73,7 @@ lapin = "4.12.3"
 futures-lite = "2.6.1"
 lettre = { version = "0.11.23", default-features = false, features = [
     "tokio1-rustls-tls",
+    "ring",           # crypto provider cho rustls (STARTTLS/TLS); thiếu là panic lúc gửi
     "smtp-transport",
     "builder",
 ] }

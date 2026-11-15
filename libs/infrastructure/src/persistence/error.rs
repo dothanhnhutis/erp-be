@@ -15,6 +15,10 @@ pub fn map_sqlx_error(err: sqlx::Error) -> RepoError {
                     db.constraint().unwrap_or_default().to_owned(),
                 );
             }
+            // Gồm cả trigger RAISE ... USING ERRCODE = 'check_violation', CONSTRAINT = '...'
+            ErrorKind::CheckViolation => {
+                return RepoError::CheckViolation(db.constraint().unwrap_or_default().to_owned());
+            }
             _ => {}
         }
     }

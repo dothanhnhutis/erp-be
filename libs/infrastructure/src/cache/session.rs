@@ -25,6 +25,19 @@ static SAFE_PUT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
+/// Xoá từng key trừ khi nó là tombstone (phiên đã thu hồi phải tiếp tục bị chặn).
+/// KEYS = session keys; ARGV[1] = tombstone
+static FORGET_UNLESS_REVOKED: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        for _, key in ipairs(KEYS) do
+            if redis.call('GET', key) ~= ARGV[1] then redis.call('DEL', key) end
+        end
+        return 1
+        "#,
+    )
+});
+
 #[derive(Clone)]
 pub struct RedisSessionCache {
     conn: ConnectionManager,
@@ -84,6 +97,23 @@ impl SessionCache for RedisSessionCache {
                 TOMBSTONE,
                 ttl_secs.max(1) as u64,
             )
+            .await
+            .map_err(map_redis)?;
+        Ok(())
+    }
+
+    async fn forget_many(&self, user_id: &str, session_ids: &[uuid::Uuid]) -> Result<(), CacheError> {
+        if session_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.clone();
+        let mut invocation = FORGET_UNLESS_REVOKED.prepare_invoke();
+        for sid in session_ids {
+            invocation.key(session_key(user_id, &sid.to_string()));
+        }
+        let _: i32 = invocation
+            .arg(TOMBSTONE)
+            .invoke_async(&mut conn)
             .await
             .map_err(map_redis)?;
         Ok(())

@@ -1,3 +1,4 @@
+use application::dto::user::UserResponse;
 use axum::{Json, http::StatusCode, response::IntoResponse};
 
 use crate::{errors::ApiError, extractors::user::Me};
@@ -5,8 +6,9 @@ use crate::{errors::ApiError, extractors::user::Me};
 pub async fn me_handler(
     Me(user): Me,
     // UserSession(session): UserSession,
-    // Permissions(perms): Permissions,
-    // _: Require<UserRead>,
+    // CurrentActor(actor): CurrentActor,
+    // Require(granted): Require<UserView>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok((StatusCode::OK, Json(user)))
+    // Không trả thẳng entity `User`: nó có `password_hash`.
+    Ok((StatusCode::OK, Json(UserResponse::from(user))))
 }

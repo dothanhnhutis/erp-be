@@ -1,21 +1,14 @@
 //! Danh mục permission và role hệ thống — nguồn sự thật duy nhất.
 //!
-//! - Code phân quyền dùng các hằng trong [`codes`] (không gõ chuỗi tay).
+//! - Kiểm tra quyền dùng marker type (vd [`UserCreate`]) qua `Require<P>` / `Actor::require::<P>()`.
+//! - Chỗ cần chuỗi (seeder, SQL) dùng hằng trong [`codes`] — không gõ chuỗi tay.
 //! - `erp-seeder system` đồng bộ [`ALL`] và [`SYSTEM_ROLES`] xuống DB (idempotent).
-//! - Thêm permission mới: thêm hằng vào [`codes`] + một dòng vào [`ALL`], rồi chạy `erp-seeder system`.
+//! - Thêm permission mới: thêm MỘT dòng vào `define_permissions!` bên dưới, rồi chạy `erp-seeder system`.
 
-/// Mã permission. Quy ước: `<ĐỐI_TƯỢNG>_<HÀNH_ĐỘNG>`, chữ hoa, gạch dưới.
-pub mod codes {
-    pub const USER_VIEW: &str = "USER_VIEW";
-    pub const USER_CREATE: &str = "USER_CREATE";
-    pub const USER_UPDATE: &str = "USER_UPDATE";
-    pub const USER_DEACTIVATE: &str = "USER_DEACTIVATE";
-    pub const USER_SESSION_REVOKE: &str = "USER_SESSION_REVOKE";
-
-    pub const ROLE_VIEW: &str = "ROLE_VIEW";
-    pub const ROLE_CREATE: &str = "ROLE_CREATE";
-    pub const ROLE_UPDATE: &str = "ROLE_UPDATE";
-    pub const ROLE_DELETE: &str = "ROLE_DELETE";
+/// Một permission ở dạng kiểu: mỗi permission là một marker type, mã nằm ở associated const.
+/// Cho phép kiểm tra quyền theo kiểu (`Require<UserCreate>`) thay vì chuỗi.
+pub trait Permission {
+    const CODE: &'static str;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,17 +17,44 @@ pub struct PermissionDef {
     pub description: &'static str,
 }
 
-pub const ALL: &[PermissionDef] = &[
-    PermissionDef { code: codes::USER_VIEW, description: "Xem danh sách và chi tiết người dùng" },
-    PermissionDef { code: codes::USER_CREATE, description: "Tạo người dùng" },
-    PermissionDef { code: codes::USER_UPDATE, description: "Cập nhật thông tin và vai trò người dùng" },
-    PermissionDef { code: codes::USER_DEACTIVATE, description: "Vô hiệu hoá / kích hoạt người dùng" },
-    PermissionDef { code: codes::USER_SESSION_REVOKE, description: "Thu hồi phiên đăng nhập của người dùng khác" },
-    PermissionDef { code: codes::ROLE_VIEW, description: "Xem vai trò" },
-    PermissionDef { code: codes::ROLE_CREATE, description: "Tạo vai trò" },
-    PermissionDef { code: codes::ROLE_UPDATE, description: "Cập nhật vai trò và quyền của vai trò" },
-    PermissionDef { code: codes::ROLE_DELETE, description: "Xoá vai trò" },
-];
+/// Sinh cùng lúc từ một danh sách: hằng `codes::*`, marker type và [`ALL`].
+/// Mã permission = đúng tên hằng (`stringify!`) → ba thứ không thể lệch nhau.
+macro_rules! define_permissions {
+    ($( $ty:ident => $code:ident : $desc:literal; )*) => {
+        /// Mã permission. Quy ước: `<ĐỐI_TƯỢNG>_<HÀNH_ĐỘNG>`, chữ hoa, gạch dưới.
+        pub mod codes {
+            $( pub const $code: &str = stringify!($code); )*
+        }
+
+        $(
+            #[doc = concat!("Permission `", stringify!($code), "`: ", $desc)]
+            #[derive(Debug)]
+            pub struct $ty;
+
+            impl Permission for $ty {
+                const CODE: &'static str = codes::$code;
+            }
+        )*
+
+        pub const ALL: &[PermissionDef] = &[
+            $( PermissionDef { code: codes::$code, description: $desc }, )*
+        ];
+    };
+}
+
+define_permissions! {
+    UserView          => USER_VIEW           : "Xem danh sách và chi tiết người dùng";
+    UserCreate        => USER_CREATE         : "Tạo người dùng";
+    UserUpdate        => USER_UPDATE         : "Cập nhật thông tin và vai trò người dùng";
+    UserDeactivate    => USER_DEACTIVATE     : "Vô hiệu hoá / kích hoạt người dùng";
+    UserSessionRevoke => USER_SESSION_REVOKE : "Thu hồi phiên đăng nhập của người dùng khác";
+    UserDelete        => USER_DELETE         : "Xoá người dùng";
+
+    RoleView          => ROLE_VIEW           : "Xem vai trò";
+    RoleCreate        => ROLE_CREATE         : "Tạo vai trò";
+    RoleUpdate        => ROLE_UPDATE         : "Cập nhật vai trò và quyền của vai trò";
+    RoleDelete        => ROLE_DELETE         : "Xoá vai trò";
+}
 
 /// Role hệ thống: định danh bằng `roles.code` (NOT NULL), id do DB sinh.
 /// Luật: không xoá / vô hiệu hoá / đổi code; được đổi `name`, `description`
@@ -69,12 +89,18 @@ mod tests {
         for p in ALL {
             assert!(seen.insert(p.code), "trùng permission code: {}", p.code);
             assert!(
-                p.code.len() <= 100
-                    && p.code.chars().all(|c| c.is_ascii_uppercase() || c == '_'),
+                p.code.len() <= 100 && p.code.chars().all(|c| c.is_ascii_uppercase() || c == '_'),
                 "permission code sai quy ước: {}",
                 p.code
             );
         }
+    }
+
+    #[test]
+    fn marker_types_match_codes() {
+        assert_eq!(UserCreate::CODE, codes::USER_CREATE);
+        assert_eq!(UserCreate::CODE, "USER_CREATE");
+        assert_eq!(RoleDelete::CODE, "ROLE_DELETE");
     }
 
     #[test]

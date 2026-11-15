@@ -1,0 +1,29 @@
+[package]
+name = "erp-worker"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Worker nền: relay outbox → RabbitMQ và xử lý job (gửi email kích hoạt...).
+#   dev : cargo run -p erp-worker
+#   prod: cargo build -p erp-worker --release
+
+[dependencies]
+shared.workspace = true
+domain.workspace = true
+application.workspace = true
+infrastructure.workspace = true
+
+sqlx.workspace = true
+tokio.workspace = true
+lapin.workspace = true
+futures-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+dotenvy.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

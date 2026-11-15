@@ -44,14 +44,17 @@ pub fn verify_access(key: &DecodingKey, token: &str) -> Result<Claims, AppError>
 /// Tiền tố session_id cho phép tra đúng dòng trong DB bằng primary key,
 /// còn phần bí mật chỉ được lưu dưới dạng hash.
 pub fn new_refresh() -> SessionToken {
+    new_secret_token()
+}
+
+/// Token bí mật dùng một lần (refresh, kích hoạt tài khoản, đặt lại mật khẩu...):
+/// 32 byte ngẫu nhiên base64url (an toàn cho URL/cookie) + hash sha256 hex để lưu DB.
+pub fn new_secret_token() -> SessionToken {
     let mut bytes = [0u8; TOKEN_BYTES];
     rand::rng().fill_bytes(&mut bytes);
     let secret = URL_SAFE_NO_PAD.encode(bytes);
     let hash = hash_secret(&secret);
-    SessionToken {
-        raw: secret.to_string(),
-        hash,
-    }
+    SessionToken { raw: secret, hash }
 }
 
 pub fn parse_refresh(token: &str) -> Option<(Uuid, &str)> {

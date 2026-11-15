@@ -1,8 +1,8 @@
 use application::errors::AppError;
 use axum::{
     Json,
-    extract::rejection::JsonRejection,
-    http::StatusCode,
+    extract::rejection::{JsonRejection, PathRejection, QueryRejection},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use domain::errors::DomainError;
@@ -14,6 +14,12 @@ use validator::ValidationErrors;
 pub enum ApiError {
     #[error(transparent)]
     JsonRejection(#[from] JsonRejection), // input: body hỏng / sai content-type / sai kiểu
+
+    #[error(transparent)]
+    PathRejection(#[from] PathRejection), // input: tham số path sai kiểu (vd id không phải UUID)
+
+    #[error(transparent)]
+    QueryRejection(#[from] QueryRejection), // input: query string sai kiểu (vd page=abc)
 
     #[error(transparent)]
     Validation(#[from] ValidationErrors),
@@ -33,6 +39,14 @@ impl IntoResponse for ApiError {
         match self {
             // JsonRejection tự biết status: 400 syntax / 415 content-type / 422 sai kiểu
             ApiError::JsonRejection(rejection) => {
+                let status = rejection.status();
+                (status, Json(json!({ "error": rejection.body_text() }))).into_response()
+            }
+            ApiError::PathRejection(rejection) => {
+                let status = rejection.status();
+                (status, Json(json!({ "error": rejection.body_text() }))).into_response()
+            }
+            ApiError::QueryRejection(rejection) => {
                 let status = rejection.status();
                 (status, Json(json!({ "error": rejection.body_text() }))).into_response()
             }
@@ -70,6 +84,17 @@ fn fields_to_json(errors: &ValidationErrors) -> serde_json::Value {
 
 fn domain_to_response(err: AppError) -> Response {
     let (status, msg) = match err {
+        AppError::TooManyRequests {
+            message,
+            retry_after_secs,
+        } => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after_secs.to_string())],
+                Json(json!({ "error": message })),
+            )
+                .into_response();
+        }
         AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
         AppError::Validation(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg),
         AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),

@@ -7,8 +7,17 @@ edition.workspace = true
 
 [dependencies]
 domain.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 redis.workspace = true
+shared.workspace = true
+lapin.workspace = true
+lettre.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+tokio.workspace = true

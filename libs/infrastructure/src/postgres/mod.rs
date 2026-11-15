@@ -1,5 +1,7 @@
 pub mod coverage;
 pub mod pool;
+pub mod query;
+pub mod tx;
 
 /// Bộ migration của database chính, nhúng sẵn vào binary.
 /// Đường dẫn tính từ thư mục gốc crate `infrastructure`.

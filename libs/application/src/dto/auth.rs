@@ -42,7 +42,10 @@ fn validate_device_type(device_type: &str) -> Result<(), ValidationError> {
 }
 
 // 1. Định nghĩa hàm serialize tùy chỉnh cho định dạng 3 chữ số millisecond
-fn serialize_dt_to_3millis<S>(dt: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error>
+pub(crate) fn serialize_dt_to_3millis<S>(
+    dt: &DateTime<Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {

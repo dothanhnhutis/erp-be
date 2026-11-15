@@ -24,6 +24,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with(fmt::layer().json().flatten_event(true)) // flatten giúp đẩy các field tùy biến ra ngoài layer gốc của JSON
         .init();
 
+    if config.app_env.is_production() && config.trusted_proxies.is_empty() {
+        tracing::warn!(
+            "TRUSTED_PROXIES đang trống: nếu API chạy sau nginx/LB, mọi client sẽ bị tính chung \
+             IP của proxy (rate limit theo IP, IP lưu trong phiên đăng nhập). \
+             Đặt TRUSTED_PROXIES=<IP proxy>."
+        );
+    }
+    if config.cors_allowed_origins.is_empty() {
+        tracing::info!("CORS tắt: chỉ frontend cùng origin gọi được API");
+    } else {
+        tracing::info!(origins = ?config.cors_allowed_origins, "CORS bật");
+    }
+
     let shared_state = AppState::new(&config).await;
 
     let app = create_routes(shared_state.clone()).with_state(shared_state);

@@ -47,6 +47,19 @@ pub struct User {
     pub updated_at: DateTime<Utc>,
 }
 
+/// User mới do admin tạo: chưa có mật khẩu (PENDING_PASSWORD), chờ kích hoạt qua email.
+/// `id` do app sinh (`Uuid::now_v7()`) để đưa được vào payload outbox trong cùng transaction.
+#[derive(Debug, Clone)]
+pub struct NewPendingUser {
+    pub id: Uuid,
+    /// Đã chuẩn hoá: trim + lowercase.
+    pub email: String,
+    /// Tên hiển thị do admin nhập (tuỳ chọn, đã trim). User xác nhận/sửa khi kích hoạt.
+    pub username: Option<String>,
+    /// Đã loại trùng.
+    pub role_ids: Vec<Uuid>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateUserWithRoles {
     pub email: String,

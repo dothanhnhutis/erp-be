@@ -1,5 +1,3 @@
-use std::net::{IpAddr, SocketAddr};
-
 use application::dto::auth::{LoginResponse, WebLoginResponse};
 use axum::{
     Json,
@@ -20,23 +18,6 @@ pub fn user_agent(header: &HeaderMap) -> Option<String> {
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
-}
-
-// Đọc IP client: ưu tiên `X-Forwarded-For` (token đầu) → `X-Real-IP` → địa chỉ peer.
-// Chỉ chấp nhận giá trị parse được thành `IpAddr` để tránh fail cast `::inet` (500).
-pub fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-        && let Some(first) = xff.split(',').next()
-        && first.trim().parse::<IpAddr>().is_ok()
-    {
-        return first.trim().to_string();
-    }
-    if let Some(xrip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok())
-        && xrip.trim().parse::<IpAddr>().is_ok()
-    {
-        return xrip.trim().to_string();
-    }
-    peer.ip().to_string()
 }
 
 pub struct CookieOptions<'a> {

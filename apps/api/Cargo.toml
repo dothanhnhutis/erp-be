@@ -12,6 +12,8 @@ infrastructure.workspace = true
 application.workspace = true
 domain.workspace = true
 
+uuid.workspace = true
+ipnet.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 tokio.workspace = true
@@ -30,3 +32,6 @@ chrono.workspace = true
 
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
