@@ -3,6 +3,7 @@
 //! Production (mỗi lần deploy):  erp-seeder all      (= migrate → system → admin)
 //! Dev:  cargo run -p erp-seeder --features dev-fixtures -- all
 //!       cargo run -p erp-seeder --features dev-fixtures -- dev --reset
+//!       erp-seeder storage   (tạo bucket trên emulator S3 — production tạo bucket R2 trên dashboard)
 
 mod admin;
 #[cfg(feature = "dev-fixtures")]
@@ -13,8 +14,9 @@ use clap::{Parser, Subcommand};
 use infrastructure::{
     postgres::{MIGRATOR, coverage::missing_triggers, pool::create_db_pool},
     seed::system::sync_system,
+    storage::s3::S3Storage,
 };
-use shared::config::{AppEnv, DATABASE_URL, database_url};
+use shared::config::{AppEnv, DATABASE_URL, StorageConfig, database_url};
 use sqlx::PgPool;
 use tracing_subscriber::EnvFilter;
 
@@ -37,6 +39,9 @@ enum Command {
     System,
     /// Tạo super admin đầu tiên nếu chưa có (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD)
     Admin,
+    /// Tạo bucket public nếu chưa có (STORAGE_*). Dành cho emulator S3 khi dev; trên R2 bucket
+    /// tạo ở dashboard và token chỉ có quyền đọc/ghi object.
+    Storage,
     /// Dữ liệu giả cho dev (cấm khi APP_ENV=production)
     #[cfg(feature = "dev-fixtures")]
     Dev {
@@ -78,6 +83,7 @@ async fn main() -> Result<()> {
         Command::Migrate { revert: true } => revert_last(&pool, env).await?,
         Command::System => system(&pool).await?,
         Command::Admin => admin::bootstrap_admin(&pool, env).await?,
+        Command::Storage => storage().await?,
         #[cfg(feature = "dev-fixtures")]
         Command::Dev { reset, force } => {
             dev::guard(env, &db_url, force)?;
@@ -103,6 +109,16 @@ async fn main() -> Result<()> {
     }
 
     tracing::info!("hoàn tất");
+    Ok(())
+}
+
+async fn storage() -> Result<()> {
+    let cfg = StorageConfig::from_env()?;
+    let created = S3Storage::new(&cfg)
+        .ensure_public_bucket()
+        .await
+        .with_context(|| format!("không tạo được bucket {} ({})", cfg.public_bucket, cfg.endpoint))?;
+    tracing::info!(bucket = %cfg.public_bucket, created, "storage: bucket public sẵn sàng");
     Ok(())
 }
 

@@ -1,8 +1,15 @@
 use crate::{
     outbox,
     persistence::error::map_sqlx_error,
-    postgres::{query::contains_pattern, tx::begin_as},
-    repositories::{password_token_repo::consume_all_for_user, session_repo::revoke_all_for_user},
+    postgres::{
+        query::{contains_pattern, order_by},
+        tx::begin_as,
+    },
+    repositories::{
+        avatar_repo::retire_current,
+        password_token_repo::consume_all_for_user,
+        session_repo::{REASON_FORCED, revoke_all_for_user},
+    },
 };
 use domain::{
     entities::user::{NewPendingUser, User, UserStatus},
@@ -11,7 +18,7 @@ use domain::{
     pagination::{PageRequest, Paged},
     permissions::SUPER_ADMIN,
     repositories::{
-        EmailThrottle, FK_USER_ROLES_ROLE, RepoError, RoleRef, UserAdminRepo, UserChange,
+        AccountRepo, AvatarRef, EmailThrottle, FK_USER_ROLES_ROLE, RepoError, RoleRef, UserAdminRepo, UserChange,
         UserEmailEnqueue, UserFilter, UserMutation, UserPatch, UserRepo, UserSort, UserWithRoles,
     },
 };
@@ -65,7 +72,8 @@ const ASSIGN_ROLES: &str = r#"
 const SELECT_USER_WITH_ROLES: &str = r#"
     SELECT u.id, u.email, u.password_hash, u.username, u.status,
            u.deactivated_at, u.created_at, u.updated_at,
-           COALESCE(r.roles, '[]'::json) AS roles
+           COALESCE(r.roles, '[]'::json) AS roles,
+           av.file_id AS avatar_file_id, av.destination AS avatar_destination
     FROM users u
     LEFT JOIN LATERAL (
         SELECT json_agg(
@@ -76,6 +84,13 @@ const SELECT_USER_WITH_ROLES: &str = r#"
         JOIN roles ro ON ro.id = ur.role_id
         WHERE ur.user_id = u.id AND ro.deleted_at IS NULL
     ) r ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT ua.file_id, f.destination
+        FROM user_avatars ua
+        JOIN files f ON f.id = ua.file_id
+        WHERE ua.user_id = u.id AND ua.is_primary
+          AND ua.deleted_at IS NULL AND f.deleted_at IS NULL
+    ) av ON TRUE
 "#;
 
 /// Khoá dòng role SUPER_ADMIN: mọi thao tác quản trị có thể làm giảm số Super Admin chạy tuần tự.
@@ -130,6 +145,8 @@ struct UserWithRolesRow {
     #[sqlx(flatten)]
     user: UserRow,
     roles: Json<Vec<RoleRefRow>>,
+    avatar_file_id: Option<uuid::Uuid>,
+    avatar_destination: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -154,6 +171,13 @@ impl TryFrom<UserWithRolesRow> for UserWithRoles {
                     code: r.code,
                 })
                 .collect(),
+            avatar: row
+                .avatar_file_id
+                .zip(row.avatar_destination)
+                .map(|(file_id, destination)| AvatarRef {
+                    file_id,
+                    destination,
+                }),
         })
     }
 }
@@ -181,13 +205,21 @@ fn push_user_filters(qb: &mut QueryBuilder<Postgres>, f: &UserFilter) {
 
 /// Fragment SQL tĩnh theo danh sách trắng; luôn thêm `u.id` cùng chiều làm tiêu chí phụ.
 fn user_order_by(f: &UserFilter) -> String {
-    let dir = f.order.as_sql();
-    let (col, nulls) = match f.sort {
-        UserSort::CreatedAt => ("u.created_at", ""),
-        UserSort::Email => ("lower(u.email)", ""),
-        UserSort::Username => ("lower(u.username)", " NULLS LAST"),
-    };
-    format!(" ORDER BY {col} {dir}{nulls}, u.id {dir}")
+    order_by(
+        &f.sort,
+        |sort| match sort {
+            UserSort::CreatedAt => ("u.created_at", ""),
+            UserSort::UpdatedAt => ("u.updated_at", ""),
+            UserSort::Email => ("lower(u.email)", ""),
+            // Chưa kích hoạt thì chưa có tên → luôn ở cuối, bất kể hướng.
+            UserSort::Username => ("lower(u.username)", " NULLS LAST"),
+            UserSort::Status => (
+                "CASE u.status WHEN 'ACTIVE' THEN 0 WHEN 'PENDING_PASSWORD' THEN 1 ELSE 2 END",
+                "",
+            ),
+        },
+        "u.id",
+    )
 }
 
 async fn fetch_with_roles<'e, E>(executor: E, id: uuid::Uuid) -> Result<Option<UserWithRoles>, RepoError>
@@ -502,7 +534,7 @@ impl UserAdminRepo for PgUserRepo {
                 .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-                let revoked = revoke_all_for_user(&mut tx, id)
+                let revoked = revoke_all_for_user(&mut *tx, id, None, REASON_FORCED)
                     .await
                     .map_err(map_sqlx_error)?;
                 consume_all_for_user(&mut tx, id)
@@ -551,18 +583,93 @@ impl UserAdminRepo for PgUserRepo {
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
-        let revoked = revoke_all_for_user(&mut tx, id)
+        let revoked = revoke_all_for_user(&mut *tx, id, None, REASON_FORCED)
             .await
             .map_err(map_sqlx_error)?;
         consume_all_for_user(&mut tx, id)
             .await
             .map_err(map_sqlx_error)?;
+        // Ảnh public của user đã xoá không còn ai hiển thị → xoá object ngay.
+        retire_current(&mut tx, id, 0).await?;
 
         if !super_admin_remains(&mut tx, was_super_admin).await? {
             return Ok(UserChange::LastSuperAdmin);
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(UserChange::Done(revoked))
+    }
+}
+
+/// User tự đổi tên (chỉ khi còn ACTIVE, chưa xoá).
+const UPDATE_OWN_USERNAME: &str = r#"
+    UPDATE users SET username = $2
+    WHERE id = $1 AND status = 'ACTIVE' AND deleted_at IS NULL
+    RETURNING id, email, password_hash, username, status,
+              deactivated_at, created_at, updated_at
+"#;
+
+/// So sánh rồi mới ghi: chỉ đổi khi hash hiện tại vẫn là hash đã kiểm tra mật khẩu cũ
+/// → 2 yêu cầu đổi song song, yêu cầu sau thấy 0 dòng và bị từ chối.
+const CHANGE_PASSWORD: &str = r#"
+    UPDATE users SET password_hash = $3, password_changed_at = NOW()
+    WHERE id = $1 AND password_hash = $2 AND status = 'ACTIVE' AND deleted_at IS NULL
+"#;
+
+impl AccountRepo for PgUserRepo {
+    async fn update_username(
+        &self,
+        user_id: uuid::Uuid,
+        username: &str,
+    ) -> Result<Option<User>, RepoError> {
+        let mut tx = begin_as(&self.pool, &user_id.to_string())
+            .await
+            .map_err(map_sqlx_error)?;
+        let row: Option<UserRow> = sqlx::query_as(UPDATE_OWN_USERNAME)
+            .bind(user_id)
+            .bind(username)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(row.map(User::try_from).transpose()?)
+    }
+
+    async fn change_password(
+        &self,
+        user_id: uuid::Uuid,
+        expected_hash: &str,
+        new_hash: &str,
+        keep_session: uuid::Uuid,
+        outbox: OutboxMessage,
+    ) -> Result<Option<Vec<uuid::Uuid>>, RepoError> {
+        // Trả về trước commit → `tx` bị drop → rollback.
+        let mut tx = begin_as(&self.pool, &user_id.to_string())
+            .await
+            .map_err(map_sqlx_error)?;
+        let updated = sqlx::query(CHANGE_PASSWORD)
+            .bind(user_id)
+            .bind(expected_hash)
+            .bind(new_hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?
+            .rows_affected();
+        if updated != 1 {
+            return Ok(None);
+        }
+
+        consume_all_for_user(&mut tx, user_id)
+            .await
+            .map_err(map_sqlx_error)?;
+        let revoked = revoke_all_for_user(&mut *tx, user_id, Some(keep_session), REASON_FORCED)
+            .await
+            .map_err(map_sqlx_error)?;
+        outbox::insert(&mut tx, &outbox)
+            .await
+            .map_err(map_sqlx_error)?;
+
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(Some(revoked))
     }
 }
 

@@ -6,3 +6,4 @@ pub mod outbox;
 pub mod pagination;
 pub mod permissions;
 pub mod repositories;
+pub mod storage;

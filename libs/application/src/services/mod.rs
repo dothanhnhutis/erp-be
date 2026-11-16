@@ -1,7 +1,11 @@
+pub mod account_service;
 pub mod activation_service;
 pub mod auth_service;
+pub mod avatar_service;
+pub mod guards;
 pub mod password_reset_service;
 pub mod role_service;
+pub mod session_service;
 pub mod user_service;
 
 use chrono::{DateTime, Utc};

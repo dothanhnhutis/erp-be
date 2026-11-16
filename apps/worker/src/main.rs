@@ -26,6 +26,7 @@ use infrastructure::{
     messaging::rabbitmq,
     postgres::pool::create_db_pool,
     repositories::{password_token_repo::PgPasswordTokenRepo, user_repo::PgUserRepo},
+    storage::s3::S3Storage,
 };
 use lapin::{Connection, options::ConfirmSelectOptions};
 use shared::config::WorkerConfig;
@@ -65,6 +66,7 @@ async fn main() -> Result<()> {
             PgPasswordTokenRepo::new(pool.clone()),
         ),
         mailer,
+        storage: S3Storage::new(&config.storage),
         web_app_url: config.web_app_url.clone(),
         activation_ttl: config.activation_token_ttl,
         password_reset_ttl: config.password_reset_token_ttl,

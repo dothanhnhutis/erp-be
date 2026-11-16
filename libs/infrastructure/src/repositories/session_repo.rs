@@ -2,16 +2,16 @@ use crate::persistence::error::map_sqlx_error;
 use domain::{
     entities::session::{DeviceType, Session},
     errors::DomainError,
-    repositories::SessionRepo,
+    repositories::{SessionRepo, revoke_reason},
 };
 use sqlx::{
-    PgPool, Postgres, Transaction,
+    AssertSqlSafe, PgPool, Postgres,
     types::{
         chrono::{DateTime, Utc},
         uuid,
     },
 };
-use std::str::FromStr;
+use std::{str::FromStr, sync::LazyLock};
 
 pub struct PgSessionRepo {
     pool: PgPool,
@@ -125,28 +125,61 @@ const ROTATE_SESSION: &str = r#"
         created_at, updated_at
 "#;
 
-/// Đăng xuất mọi thiết bị: ai đang giữ phiên (kể cả kẻ gian) đều phải đăng nhập lại.
-const REVOKE_ALL_FOR_USER: &str = r#"
-    UPDATE user_sessions
-    SET revoked_at = NOW(), revoke_reason = 'FORCED'
-    WHERE user_id = $1 AND revoked_at IS NULL
-    RETURNING id
-"#;
+/// Điều kiện "phiên còn sống" dùng chung (khớp kiểm tra trong `AuthService::refresh`):
+/// phiên hết hạn không dùng lại được nên không cần thu hồi, không hiện trong danh sách.
+const ALIVE: &str = "revoked_at IS NULL AND expires_at > NOW() AND absolute_expires_at > NOW()";
 
-const ACTIVE_IDS_FOR_USER: &str = r#"
-    SELECT id FROM user_sessions
-    WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
-"#;
+/// Đăng xuất mọi thiết bị (trừ `$2` nếu có): ai đang giữ phiên (kể cả kẻ gian) đều phải
+/// đăng nhập lại.
+static REVOKE_ALL_FOR_USER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "UPDATE user_sessions SET revoked_at = NOW(), revoke_reason = $3 \
+         WHERE user_id = $1 AND {ALIVE} AND ($2::UUID IS NULL OR id <> $2) RETURNING id"
+    )
+});
 
-/// Thu hồi mọi phiên còn sống của user trong transaction `tx` (`revoke_reason = 'FORCED'`).
+static REVOKE_FOR_USER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "UPDATE user_sessions SET revoked_at = NOW(), revoke_reason = $3 \
+         WHERE id = $2 AND user_id = $1 AND {ALIVE}"
+    )
+});
+
+static ACTIVE_IDS_FOR_USER: LazyLock<String> = LazyLock::new(|| {
+    format!("SELECT id FROM user_sessions WHERE user_id = $1 AND {ALIVE}")
+});
+
+static LIST_ACTIVE_FOR_USER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT id, user_id, refresh_token_hash, previous_token_hash, rotated_at, \
+                device_name, device_type, app_version, user_agent, \
+                host(ip_address) AS ip_address, \
+                revoked_at, revoke_reason, last_seen_at, expires_at, absolute_expires_at, \
+                created_at, updated_at \
+         FROM user_sessions WHERE user_id = $1 AND {ALIVE} \
+         ORDER BY last_seen_at DESC, id DESC"
+    )
+});
+
+/// Lý do thu hồi khi user bị buộc đăng xuất (đổi / đặt lại mật khẩu, khoá, xoá, admin thu hồi).
+pub(crate) const REASON_FORCED: &str = revoke_reason::FORCED;
+
+/// Thu hồi mọi phiên chưa thu hồi của user trong transaction `tx`, trừ `except`.
 /// Trả id các phiên vừa thu hồi để tầng gọi ghi tombstone cache sau khi commit.
-pub(crate) async fn revoke_all_for_user(
-    tx: &mut Transaction<'_, Postgres>,
+pub(crate) async fn revoke_all_for_user<'c, E>(
+    executor: E,
     user_id: uuid::Uuid,
-) -> Result<Vec<uuid::Uuid>, sqlx::Error> {
-    sqlx::query_scalar(REVOKE_ALL_FOR_USER)
+    except: Option<uuid::Uuid>,
+    reason: &str,
+) -> Result<Vec<uuid::Uuid>, sqlx::Error>
+where
+    E: sqlx::Executor<'c, Database = Postgres>,
+{
+    sqlx::query_scalar(AssertSqlSafe(REVOKE_ALL_FOR_USER.as_str()))
         .bind(user_id)
-        .fetch_all(&mut **tx)
+        .bind(except)
+        .bind(reason)
+        .fetch_all(executor)
         .await
 }
 
@@ -219,9 +252,51 @@ impl SessionRepo for PgSessionRepo {
         &self,
         user_id: uuid::Uuid,
     ) -> Result<Vec<uuid::Uuid>, domain::repositories::RepoError> {
-        sqlx::query_scalar(ACTIVE_IDS_FOR_USER)
+        sqlx::query_scalar(AssertSqlSafe(ACTIVE_IDS_FOR_USER.as_str()))
             .bind(user_id)
             .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_error)
+    }
+
+    async fn list_active_for_user(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> Result<Vec<Session>, domain::repositories::RepoError> {
+        let rows: Vec<SessionRow> = sqlx::query_as(AssertSqlSafe(LIST_ACTIVE_FOR_USER.as_str()))
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_error)?;
+        Ok(rows
+            .into_iter()
+            .map(Session::try_from)
+            .collect::<Result<_, _>>()?)
+    }
+
+    async fn revoke_for_user(
+        &self,
+        user_id: uuid::Uuid,
+        session_id: uuid::Uuid,
+        reason: &str,
+    ) -> Result<bool, domain::repositories::RepoError> {
+        let res = sqlx::query(AssertSqlSafe(REVOKE_FOR_USER.as_str()))
+            .bind(user_id)
+            .bind(session_id)
+            .bind(reason)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_error)?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn revoke_all_for_user(
+        &self,
+        user_id: uuid::Uuid,
+        except: Option<uuid::Uuid>,
+        reason: &str,
+    ) -> Result<Vec<uuid::Uuid>, domain::repositories::RepoError> {
+        revoke_all_for_user(&self.pool, user_id, except, reason)
             .await
             .map_err(map_sqlx_error)
     }

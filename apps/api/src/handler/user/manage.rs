@@ -18,7 +18,7 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /users?page=&page_size=&q=&status=&role_id=&sort=&order=`
+/// `GET /users?page=&page_size=&q=&status=&role_id=&sort=` (sort: `cột[:asc|desc],...`)
 pub async fn list_users_handler(
     State(state): State<AppState>,
     Require(granted): Require<UserView>,

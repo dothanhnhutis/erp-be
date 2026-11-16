@@ -4,6 +4,7 @@ use domain::{
     permissions::{UserCreate, UserDeactivate, UserDelete, UserUpdate, UserView},
     repositories::{
         EmailThrottle, RoleRepo, UserAdminRepo, UserChange, UserEmailEnqueue, UserPatch, UserRepo,
+        UserWithRoles,
     },
 };
 use uuid::Uuid;
@@ -19,13 +20,16 @@ use crate::{
     },
     errors::{AppError, ROLE_NOT_ASSIGNABLE},
     jobs::ActivationEmailJob,
-    services::activation_service::DISPLAY_NAME_REQUIRED,
+    media::PublicUrls,
+    services::{
+        activation_service::DISPLAY_NAME_REQUIRED,
+        guards::{self, ensure_not_self},
+    },
 };
 
 pub const ROLE_ESCALATION: &str = "Không thể gán vai trò có quyền vượt quá quyền của bạn";
 pub const USER_NOT_FOUND: &str = "Không tìm thấy người dùng";
-pub const TARGET_TOO_POWERFUL: &str =
-    "Không thể thao tác trên người dùng có quyền vượt quá quyền của bạn";
+pub use crate::services::guards::TARGET_TOO_POWERFUL;
 pub const SELF_CHANGE_ROLES: &str = "Không thể tự đổi vai trò của chính mình";
 pub const SELF_CHANGE_STATUS: &str = "Không thể tự đổi trạng thái tài khoản của chính mình";
 pub const SELF_DELETE: &str = "Không thể tự xoá tài khoản của chính mình";
@@ -65,6 +69,8 @@ where
     user_repo: UR,
     role_repo: RR,
     perm_cache: PC,
+    /// URL ảnh đại diện trong response.
+    urls: PublicUrls,
 }
 
 impl<UR, RR, PC> UserService<UR, RR, PC>
@@ -73,12 +79,17 @@ where
     RR: RoleRepo,
     PC: PermissionCache,
 {
-    pub fn new(user_repo: UR, role_repo: RR, perm_cache: PC) -> Self {
+    pub fn new(user_repo: UR, role_repo: RR, perm_cache: PC, urls: PublicUrls) -> Self {
         Self {
             user_repo,
             role_repo,
             perm_cache,
+            urls,
         }
+    }
+
+    fn detail(&self, user: UserWithRoles) -> UserDetailResponse {
+        UserDetailResponse::new(user, &self.urls)
     }
 
     /// Tạo user PENDING_PASSWORD + gán role, và xếp job gửi email kích hoạt (outbox, cùng transaction).
@@ -166,7 +177,7 @@ where
         let (filter, page) = query.into_filter();
         let paged = self.user_repo.list(&filter, page).await?;
         Ok(Page::new(
-            paged.items.into_iter().map(Into::into).collect(),
+            paged.items.into_iter().map(|u| self.detail(u)).collect(),
             page,
             paged.total,
         ))
@@ -180,7 +191,7 @@ where
         self.user_repo
             .find_with_roles(id)
             .await?
-            .map(Into::into)
+            .map(|u| self.detail(u))
             .ok_or_else(|| AppError::NotFound(USER_NOT_FOUND.into()))
     }
 
@@ -223,7 +234,7 @@ where
             self.forget_permissions(id).await;
         }
         tracing::info!(actor = %actor.audit_id(), user_id = %id, roles_changed, "đã sửa người dùng");
-        Ok(user.into())
+        Ok(self.detail(user))
     }
 
     /// Vô hiệu hoá (thu hồi mọi phiên + token) hoặc kích hoạt lại.
@@ -252,7 +263,7 @@ where
                     "đã đổi trạng thái người dùng"
                 );
                 Ok(UserStatusChanged {
-                    user: m.user.into(),
+                    user: self.detail(m.user),
                     revoked_sessions: m.revoked_sessions,
                 })
             }
@@ -300,19 +311,8 @@ where
         Ok(())
     }
 
-    /// Target có quyền mà actor không có → 403 (người quyền thấp không đụng được người quyền cao).
     async fn ensure_can_manage(&self, actor: &Actor, target: Uuid) -> Result<(), AppError> {
-        let codes = self.role_repo.find_permission_codes_for_user(target).await?;
-        if let Some(code) = codes.iter().find(|code| !actor.has(code)) {
-            tracing::info!(
-                actor = %actor.audit_id(),
-                target = %target,
-                permission = %code,
-                "từ chối: thao tác trên user có quyền cao hơn"
-            );
-            return Err(AppError::Forbidden(TARGET_TOO_POWERFUL.into()));
-        }
-        Ok(())
+        guards::ensure_can_manage(&self.role_repo, actor, target).await
     }
 
     async fn forget_permissions(&self, user_id: Uuid) {
@@ -326,13 +326,6 @@ fn dedup(mut ids: Vec<Uuid>) -> Vec<Uuid> {
     ids.sort_unstable();
     ids.dedup();
     ids
-}
-
-fn ensure_not_self(actor: &Actor, target: Uuid, message: &str) -> Result<(), AppError> {
-    if actor.user_id() == Some(target) {
-        return Err(AppError::Forbidden(message.into()));
-    }
-    Ok(())
 }
 
 fn change_error<T>(change: UserChange<T>) -> AppError {
@@ -444,6 +437,7 @@ mod tests {
                 name: "Kế toán".into(),
                 code: None,
             }],
+            avatar: None,
         }
     }
 
@@ -549,7 +543,12 @@ mod tests {
     type Service = UserService<FakeUsers, FakeRoles, FakePermCache>;
 
     fn service(users: FakeUsers, roles: FakeRoles) -> Service {
-        UserService::new(users, roles, FakePermCache::default())
+        UserService::new(
+            users,
+            roles,
+            FakePermCache::default(),
+            PublicUrls::new("https://cdn.test"),
+        )
     }
 
     fn role(codes: &[&str]) -> AssignableRole {

@@ -1,6 +1,6 @@
-//! Phân trang offset cho API danh sách.
+//! Phân trang offset + sắp xếp cho API danh sách.
 //!
-//! Query: `?page=1&page_size=20`. Response:
+//! Query: `?page=1&page_size=20&sort=status,created_at:desc`. Response:
 //! `{"items": [...], "pagination": {"page", "page_size", "total", "total_pages"}}`.
 //!
 //! Mở rộng cho bảng lớn sau này (hoá đơn, phiếu kho...): thêm `cursor` vào query và
@@ -8,8 +8,11 @@
 //! Thứ tự danh sách luôn có `id` làm tiêu chí phụ nên `(giá trị sort, id)` dùng được làm cursor.
 
 use chrono::{DateTime, SubsecRound, Utc};
-use domain::pagination::PageRequest;
-use serde::{Serialize, Serializer};
+use domain::pagination::{MAX_SORT_KEYS, PageRequest, SortField, SortKey, SortOrder};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, IntoDeserializer},
+};
 
 pub const DEFAULT_PAGE_SIZE: u32 = 20;
 pub const MAX_PAGE_SIZE: u32 = 100;
@@ -58,6 +61,66 @@ impl<T> Page<T> {
             items,
             pagination: PaginationMeta::new(req, total),
         }
+    }
+}
+
+/// `?sort=cột[:asc|desc],...`: tối đa `MAX_SORT_KEYS` cột, không lặp, theo độ ưu tiên giảm dần.
+/// Bỏ hướng → hướng mặc định của cột (`SortField::default_order`). Chuỗi rỗng → không có khoá
+/// (dùng mặc định của danh sách). Sai cú pháp → lỗi deserialize (API trả 400).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortParam<F>(Vec<SortKey<F>>);
+
+impl<F: SortField> SortParam<F> {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Ok(Self(Vec::new()));
+        }
+        let mut keys: Vec<SortKey<F>> = Vec::new();
+        for part in raw.split(',') {
+            let (name, dir) = match part.split_once(':') {
+                Some((name, dir)) => (name.trim(), Some(dir.trim())),
+                None => (part.trim(), None),
+            };
+            if name.is_empty() {
+                return Err("sort: thiếu tên cột (vd sort=status,created_at:desc)".into());
+            }
+            let field = F::deserialize(IntoDeserializer::<de::value::Error>::into_deserializer(name))
+                .map_err(|_| format!("sort: không sắp xếp được theo cột '{name}'"))?;
+            let order = match dir {
+                None => field.default_order(),
+                Some(d) if d.eq_ignore_ascii_case("asc") => SortOrder::Asc,
+                Some(d) if d.eq_ignore_ascii_case("desc") => SortOrder::Desc,
+                Some(d) => {
+                    return Err(format!(
+                        "sort: hướng '{d}' của cột '{name}' không hợp lệ (asc hoặc desc)"
+                    ));
+                }
+            };
+            if keys.iter().any(|k| k.field == field) {
+                return Err(format!("sort: cột '{name}' bị lặp"));
+            }
+            keys.push(SortKey::new(field, order));
+            if keys.len() > MAX_SORT_KEYS {
+                return Err(format!("sort: tối đa {MAX_SORT_KEYS} cột"));
+            }
+        }
+        Ok(Self(keys))
+    }
+}
+
+impl<'de, F: SortField> Deserialize<'de> for SortParam<F> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(de::Error::custom)
+    }
+}
+
+/// Khoá sắp xếp từ query; vắng mặt hoặc rỗng → `default`.
+pub fn sort_keys<F>(sort: Option<SortParam<F>>, default: SortKey<F>) -> Vec<SortKey<F>> {
+    match sort {
+        Some(SortParam(keys)) if !keys.is_empty() => keys,
+        _ => vec![default],
     }
 }
 
@@ -111,6 +174,70 @@ mod tests {
                 "pagination": { "page": 3, "page_size": 2, "total": 7, "total_pages": 4 }
             })
         );
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Col {
+        CreatedAt,
+        Name,
+        Status,
+        Total,
+    }
+
+    impl SortField for Col {
+        fn default_order(self) -> SortOrder {
+            match self {
+                Col::CreatedAt | Col::Total => SortOrder::Desc,
+                Col::Name | Col::Status => SortOrder::Asc,
+            }
+        }
+    }
+
+    fn keys(raw: &str) -> Result<Vec<(Col, SortOrder)>, String> {
+        SortParam::<Col>::parse(raw).map(|p| p.0.into_iter().map(|k| (k.field, k.order)).collect())
+    }
+
+    #[test]
+    fn sort_parses_columns_in_priority_order() {
+        use SortOrder::{Asc, Desc};
+        assert_eq!(keys("status,created_at:desc"), Ok(vec![(Col::Status, Asc), (Col::CreatedAt, Desc)]));
+        // Bỏ hướng → hướng mặc định của từng cột; khoảng trắng và hoa/thường của hướng được bỏ qua.
+        assert_eq!(keys(" created_at , name "), Ok(vec![(Col::CreatedAt, Desc), (Col::Name, Asc)]));
+        assert_eq!(keys("created_at:ASC, name : desc"), Ok(vec![(Col::CreatedAt, Asc), (Col::Name, Desc)]));
+        assert_eq!(keys("  "), Ok(vec![]));
+    }
+
+    #[test]
+    fn sort_rejects_bad_input() {
+        for bad in [
+            "password_hash",
+            "Name",
+            "created_at:up",
+            "name:",
+            "name:asc:desc",
+            "name,name:desc",
+            "name,,status",
+            ",name",
+            "name,status,created_at,total",
+        ] {
+            assert!(keys(bad).is_err(), "{bad}");
+        }
+        assert!(keys("name,status,created_at").is_ok());
+    }
+
+    #[test]
+    fn sort_deserializes_from_string_and_falls_back_to_default() {
+        let parsed: Option<SortParam<Col>> = serde_json::from_value(serde_json::json!("total")).unwrap();
+        let default = SortKey::new(Col::Name, SortOrder::Asc);
+        assert_eq!(sort_keys(parsed, default), [SortKey::new(Col::Total, SortOrder::Desc)]);
+        assert_eq!(sort_keys(None, default), [default]);
+        assert_eq!(sort_keys(Some(SortParam::parse("").unwrap()), default), [default]);
+
+        let err = serde_json::from_value::<SortParam<Col>>(serde_json::json!("name,name"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bị lặp"), "{err}");
     }
 
     #[test]

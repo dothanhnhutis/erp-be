@@ -12,7 +12,7 @@ use crate::{
     },
     errors::DomainError,
     outbox::OutboxMessage,
-    pagination::{PageRequest, Paged, SortOrder},
+    pagination::{PageRequest, Paged, SortField, SortKey, SortOrder},
 };
 
 /// Tên khoá ngoại user_roles → roles. Repo trả lỗi này cả khi role không còn
@@ -111,8 +111,21 @@ pub enum UserEmailEnqueue {
 #[serde(rename_all = "snake_case")]
 pub enum UserSort {
     CreatedAt,
+    UpdatedAt,
     Email,
+    /// User chưa kích hoạt chưa có tên → luôn ở cuối, bất kể hướng.
     Username,
+    /// Thứ tự nghiệp vụ: ACTIVE → PENDING_PASSWORD → DEACTIVATED.
+    Status,
+}
+
+impl SortField for UserSort {
+    fn default_order(self) -> SortOrder {
+        match self {
+            UserSort::CreatedAt | UserSort::UpdatedAt => SortOrder::Desc,
+            UserSort::Email | UserSort::Username | UserSort::Status => SortOrder::Asc,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -122,8 +135,8 @@ pub struct UserFilter {
     pub status: Option<UserStatus>,
     /// Chỉ user đang được gán vai trò này.
     pub role_id: Option<Uuid>,
-    pub sort: UserSort,
-    pub order: SortOrder,
+    /// Theo độ ưu tiên; tầng application luôn điền ít nhất 1 khoá.
+    pub sort: Vec<SortKey<UserSort>>,
 }
 
 /// Vai trò (chưa xoá) mà user đang được gán.
@@ -139,6 +152,7 @@ pub struct UserWithRoles {
     pub user: User,
     /// Sắp theo tên.
     pub roles: Vec<RoleRef>,
+    pub avatar: Option<AvatarRef>,
 }
 
 /// Thay đổi do admin gửi. `None` = giữ nguyên.
@@ -172,7 +186,7 @@ pub enum UserChange<T> {
 /// Thao tác ghi đều trong 1 transaction, khoá dòng role `SUPER_ADMIN` rồi dòng user để chạy
 /// tuần tự và đảm bảo luôn còn ít nhất 1 Super Admin đang hoạt động. `actor` ghi vào audit.
 pub trait UserAdminRepo: Send + Sync {
-    /// Chỉ user chưa xoá. Thứ tự: `sort order`, rồi `id` cùng chiều.
+    /// Chỉ user chưa xoá. Thứ tự: các khoá `sort`, rồi `id` cùng chiều khoá đầu.
     fn list(
         &self,
         filter: &UserFilter,
@@ -209,6 +223,95 @@ pub trait UserAdminRepo: Send + Sync {
 }
 
 // ==========================================================
+// Tài khoản của tôi (user tự thao tác; audit ghi chính user)
+// ==========================================================
+
+pub trait AccountRepo: Send + Sync {
+    /// Đổi tên hiển thị. `None` nếu user không còn ACTIVE (bị vô hiệu hoá / xoá giữa chừng).
+    fn update_username(
+        &self,
+        user_id: Uuid,
+        username: &str,
+    ) -> impl Future<Output = Result<Option<User>, RepoError>> + Send;
+
+    /// Một transaction: đổi mật khẩu NẾU hash hiện tại vẫn là `expected_hash` và user còn ACTIVE
+    /// → vô hiệu mọi link kích hoạt / đặt lại mật khẩu → thu hồi mọi phiên trừ `keep_session`
+    /// (`FORCED`) → ghi `outbox` (email báo đã đổi mật khẩu).
+    /// Trả id các phiên vừa thu hồi; `None` nếu mật khẩu vừa bị đổi ở nơi khác.
+    fn change_password(
+        &self,
+        user_id: Uuid,
+        expected_hash: &str,
+        new_hash: &str,
+        keep_session: Uuid,
+        outbox: OutboxMessage,
+    ) -> impl Future<Output = Result<Option<Vec<Uuid>>, RepoError>> + Send;
+}
+
+// ==========================================================
+// Avatar (bucket public)
+// ==========================================================
+
+/// Tên object trong thư mục của một avatar: `{destination}/{tên}`.
+pub const AVATAR_MAIN_FILE: &str = "512.jpg";
+pub const AVATAR_THUMB_FILE: &str = "128.jpg";
+
+/// Avatar đang dùng của user. `destination` = `avatars/{user_id}/{file_id}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvatarRef {
+    pub file_id: Uuid,
+    pub destination: String,
+}
+
+impl AvatarRef {
+    pub fn main_key(&self) -> String {
+        format!("{}/{AVATAR_MAIN_FILE}", self.destination)
+    }
+
+    pub fn thumb_key(&self) -> String {
+        format!("{}/{AVATAR_THUMB_FILE}", self.destination)
+    }
+}
+
+/// Avatar vừa upload xong lên storage, chờ ghi DB.
+#[derive(Debug, Clone)]
+pub struct NewAvatar {
+    pub file_id: Uuid,
+    pub destination: String,
+    /// Tên file người dùng upload (chỉ để tra cứu).
+    pub original_name: String,
+    pub mime_type: &'static str,
+    /// Kích thước ảnh chính (byte).
+    pub size: i64,
+    /// Cạnh ảnh chính (px, ảnh vuông).
+    pub side: i32,
+}
+
+pub trait AvatarRepo: Send + Sync {
+    /// Avatar đang dùng (chưa xoá) của user.
+    fn current(&self, user_id: Uuid)
+    -> impl Future<Output = Result<Option<AvatarRef>, RepoError>> + Send;
+
+    /// Một transaction (khoá dòng user; user phải ACTIVE): xoá mềm avatar đang dùng (nếu có) →
+    /// ghi `files` (PUBLIC) + `user_avatars` mới → xếp job xoá object ảnh cũ, chạy sau
+    /// `cleanup_delay_secs`. Upload song song: transaction sau thay ảnh của transaction trước.
+    /// `false` nếu user không còn ACTIVE (không ghi gì).
+    fn replace(
+        &self,
+        user_id: Uuid,
+        avatar: NewAvatar,
+        cleanup_delay_secs: u32,
+    ) -> impl Future<Output = Result<bool, RepoError>> + Send;
+
+    /// Xoá mềm avatar đang dùng + xếp job xoá object. `false` nếu user không có avatar.
+    fn remove(
+        &self,
+        user_id: Uuid,
+        cleanup_delay_secs: u32,
+    ) -> impl Future<Output = Result<bool, RepoError>> + Send;
+}
+
+// ==========================================================
 // Quản trị vai trò
 // ==========================================================
 
@@ -217,6 +320,24 @@ pub trait UserAdminRepo: Send + Sync {
 pub enum RoleSort {
     Name,
     CreatedAt,
+    UpdatedAt,
+    /// ACTIVE → DEACTIVATED.
+    Status,
+    /// Số user (chưa xoá) đang được gán.
+    UserCount,
+    PermissionCount,
+}
+
+impl SortField for RoleSort {
+    fn default_order(self) -> SortOrder {
+        match self {
+            RoleSort::Name | RoleSort::Status => SortOrder::Asc,
+            RoleSort::CreatedAt
+            | RoleSort::UpdatedAt
+            | RoleSort::UserCount
+            | RoleSort::PermissionCount => SortOrder::Desc,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -224,8 +345,8 @@ pub struct RoleFilter {
     /// Tìm theo tên (chứa chuỗi, không phân biệt hoa thường). Đã trim.
     pub q: Option<String>,
     pub status: Option<RoleStatus>,
-    pub sort: RoleSort,
-    pub order: SortOrder,
+    /// Theo độ ưu tiên; tầng application luôn điền ít nhất 1 khoá.
+    pub sort: Vec<SortKey<RoleSort>>,
 }
 
 #[derive(Debug, Clone)]
@@ -262,7 +383,7 @@ pub struct PermissionInfo {
 }
 
 pub trait RoleAdminRepo: Send + Sync {
-    /// Chỉ vai trò chưa xoá. Thứ tự: `sort order`, rồi `id` cùng chiều.
+    /// Chỉ vai trò chưa xoá. Thứ tự: các khoá `sort`, rồi `id` cùng chiều khoá đầu.
     fn list(
         &self,
         filter: &RoleFilter,
@@ -335,6 +456,40 @@ pub trait SessionRepo {
         &self,
         user_id: uuid::Uuid,
     ) -> impl Future<Output = Result<Vec<uuid::Uuid>, RepoError>> + Send;
+
+    /// Phiên còn sống (chưa thu hồi, chưa hết hạn trượt / tuyệt đối) của user,
+    /// dùng gần nhất trước.
+    fn list_active_for_user(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> impl Future<Output = Result<Vec<Session>, RepoError>> + Send;
+
+    /// Thu hồi một phiên còn sống CỦA `user_id`. `false` nếu phiên không thuộc user,
+    /// đã thu hồi hoặc hết hạn.
+    fn revoke_for_user(
+        &self,
+        user_id: uuid::Uuid,
+        session_id: uuid::Uuid,
+        reason: &str,
+    ) -> impl Future<Output = Result<bool, RepoError>> + Send;
+
+    /// Thu hồi mọi phiên còn sống của user, trừ `except`. Trả id các phiên vừa thu hồi.
+    fn revoke_all_for_user(
+        &self,
+        user_id: uuid::Uuid,
+        except: Option<uuid::Uuid>,
+        reason: &str,
+    ) -> impl Future<Output = Result<Vec<uuid::Uuid>, RepoError>> + Send;
+}
+
+/// `revoke_reason` của phiên (khớp CHECK `chk_revoke_reason`).
+pub mod revoke_reason {
+    /// User tự đăng xuất phiên hiện tại.
+    pub const LOGOUT: &str = "LOGOUT";
+    /// Bị buộc đăng xuất: đổi / đặt lại mật khẩu, bị khoá / xoá, admin thu hồi.
+    pub const FORCED: &str = "FORCED";
+    /// User tự thu hồi phiên trên thiết bị khác.
+    pub const USER: &str = "USER";
 }
 
 pub trait RoleRepo: Send + Sync {

@@ -85,6 +85,11 @@ pub struct AppConfig {
     // cors
     /// Origin được gọi API từ trình duyệt, kèm cookie (`CORS_ALLOWED_ORIGINS`). Rỗng = tắt CORS.
     pub cors_allowed_origins: Vec<String>,
+    // file
+    pub storage: StorageConfig,
+    /// Xoá file avatar cũ khỏi storage sau bao lâu (`AVATAR_DELETE_DELAY_SECS`, mặc định 1 giờ):
+    /// client đang giữ URL cũ (danh sách đang mở) vẫn hiện được ảnh trong lúc đó.
+    pub avatar_delete_delay_secs: u32,
 }
 
 #[derive(Debug, Error)]
@@ -287,6 +292,8 @@ impl AppConfig {
             trusted_proxies: parse_trusted_proxies(&optional("TRUSTED_PROXIES", "")?)?,
             // cors
             cors_allowed_origins: parse_cors_origins(&optional("CORS_ALLOWED_ORIGINS", "")?)?,
+            storage: StorageConfig::from_env()?,
+            avatar_delete_delay_secs: optional_u32("AVATAR_DELETE_DELAY_SECS", 3600)?,
             db_url: database_url()?,
             redis_url: required("REDIS_URL")?,
         })
@@ -373,6 +380,7 @@ pub struct WorkerConfig {
     /// Hạn link đặt lại mật khẩu (`PASSWORD_RESET_TOKEN_TTL_SECS`, mặc định 30 phút).
     pub password_reset_token_ttl: Duration,
     pub mail: MailConfig,
+    pub storage: StorageConfig,
 }
 
 impl WorkerConfig {
@@ -393,6 +401,66 @@ impl WorkerConfig {
                 env.parse_or("PASSWORD_RESET_TOKEN_TTL_SECS", 30 * 60_i64)?,
             ),
             mail: MailConfig::from_lookup(&env_lookup)?,
+            storage: StorageConfig::from_lookup(&env_lookup)?,
+        })
+    }
+}
+
+/// Lưu trữ file kiểu S3: Cloudflare R2 (production) hoặc emulator S3 như Floci (dev).
+///
+/// Hiện chỉ có bucket public (avatar), đọc thẳng qua `public_base_url` (custom domain gắn vào
+/// bucket R2). File private (hồ sơ, chứng từ) sau này dùng bucket riêng + URL ký tạm thời —
+/// R2 đặt quyền public ở mức bucket, không theo từng file.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StorageConfig {
+    /// `STORAGE_ENDPOINT`, vd `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, `http://localhost:4566`.
+    pub endpoint: String,
+    /// `STORAGE_REGION` (mặc định `auto` — giá trị R2 yêu cầu).
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    /// `STORAGE_PUBLIC_BUCKET`
+    pub public_bucket: String,
+    /// `STORAGE_PUBLIC_BASE_URL`: gốc URL công khai của bucket public, không có `/` cuối
+    /// (vd `https://cdn.example.com`, dev: `http://localhost:4566/erp-public`).
+    pub public_base_url: String,
+}
+
+impl fmt::Debug for StorageConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StorageConfig")
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"***")
+            .field("public_bucket", &self.public_bucket)
+            .field("public_base_url", &self.public_base_url)
+            .finish()
+    }
+}
+
+impl StorageConfig {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(&env_lookup)
+    }
+
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let env = Lookup(get);
+        let http_url = |key: &'static str| -> Result<String, ConfigError> {
+            let value = env.req(key)?;
+            if value.starts_with("http://") || value.starts_with("https://") {
+                Ok(value.trim_end_matches('/').to_owned())
+            } else {
+                Err(ConfigError::InvalidValue { key, value })
+            }
+        };
+        Ok(Self {
+            endpoint: http_url("STORAGE_ENDPOINT")?,
+            region: env.opt("STORAGE_REGION").unwrap_or_else(|| "auto".to_owned()),
+            access_key_id: env.req("STORAGE_ACCESS_KEY_ID")?,
+            secret_access_key: env.req("STORAGE_SECRET_ACCESS_KEY")?,
+            public_bucket: env.req("STORAGE_PUBLIC_BUCKET")?,
+            public_base_url: http_url("STORAGE_PUBLIC_BASE_URL")?,
         })
     }
 }
@@ -541,6 +609,46 @@ fn smtp_config(env: &Lookup<'_>) -> Result<SmtpConfig, ConfigError> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    fn storage(pairs: &[(&str, &str)]) -> Result<StorageConfig, ConfigError> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        StorageConfig::from_lookup(&move |k| map.get(k).cloned())
+    }
+
+    const STORAGE_OK: [(&str, &str); 5] = [
+        ("STORAGE_ENDPOINT", "http://localhost:4566/"),
+        ("STORAGE_ACCESS_KEY_ID", "test"),
+        ("STORAGE_SECRET_ACCESS_KEY", "bi-mat"),
+        ("STORAGE_PUBLIC_BUCKET", "erp-public"),
+        ("STORAGE_PUBLIC_BASE_URL", "https://cdn.example.com/"),
+    ];
+
+    #[test]
+    fn storage_defaults_region_and_trims_urls_and_hides_secret() {
+        let cfg = storage(&STORAGE_OK).unwrap();
+        assert_eq!(cfg.region, "auto");
+        assert_eq!(cfg.endpoint, "http://localhost:4566");
+        assert_eq!(cfg.public_base_url, "https://cdn.example.com");
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("bi-mat") && dbg.contains("***"), "{dbg}");
+    }
+
+    #[test]
+    fn storage_rejects_missing_or_non_http_values() {
+        let mut pairs = STORAGE_OK.to_vec();
+        pairs.retain(|(k, _)| *k != "STORAGE_PUBLIC_BUCKET");
+        assert!(matches!(storage(&pairs), Err(ConfigError::Missing("STORAGE_PUBLIC_BUCKET"))));
+
+        let mut pairs = STORAGE_OK.to_vec();
+        pairs[4] = ("STORAGE_PUBLIC_BASE_URL", "cdn.example.com");
+        assert!(matches!(
+            storage(&pairs),
+            Err(ConfigError::InvalidValue { key: "STORAGE_PUBLIC_BASE_URL", .. })
+        ));
+    }
 
     fn parse(pairs: &[(&str, &str)]) -> Result<MailConfig, ConfigError> {
         let map: HashMap<String, String> = pairs

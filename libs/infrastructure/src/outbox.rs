@@ -22,11 +22,24 @@ pub(crate) async fn insert(
     tx: &mut Transaction<'_, Postgres>,
     message: &OutboxMessage,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO outbox_events (topic, payload) VALUES ($1, $2::jsonb)")
-        .bind(message.topic)
-        .bind(&message.payload)
-        .execute(&mut **tx)
-        .await?;
+    insert_at(tx, message, 0).await
+}
+
+/// Như [`insert`], nhưng relay chỉ publish sau `delay_secs` giây (`available_at`).
+pub(crate) async fn insert_at(
+    tx: &mut Transaction<'_, Postgres>,
+    message: &OutboxMessage,
+    delay_secs: u32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO outbox_events (topic, payload, available_at) \
+         VALUES ($1, $2::jsonb, NOW() + $3::INT * INTERVAL '1 second')",
+    )
+    .bind(message.topic)
+    .bind(&message.payload)
+    .bind(i32::try_from(delay_secs).unwrap_or(i32::MAX))
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

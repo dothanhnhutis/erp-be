@@ -4,7 +4,7 @@
 
 use domain::{
     entities::role::RoleStatus,
-    pagination::{PageRequest, SortOrder},
+    pagination::{PageRequest, SortKey, SortOrder},
     permissions::{SUPER_ADMIN, codes},
     repositories::{
         CHK_ROLES_SYSTEM_PROTECTED, FK_ROLE_PERMISSIONS_PERMISSION, NewRole, RepoError,
@@ -31,8 +31,7 @@ fn filter() -> RoleFilter {
     RoleFilter {
         q: None,
         status: None,
-        sort: RoleSort::Name,
-        order: SortOrder::Asc,
+        sort: vec![SortKey::new(RoleSort::Name, SortOrder::Asc)],
     }
 }
 
@@ -135,6 +134,54 @@ async fn list_counts_only_live_users_and_paginates(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(found.items.len(), 1);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn sorts_by_counts_status_and_name(pool: PgPool) {
+    use RoleSort::{Name, PermissionCount, Status, UserCount};
+    use SortOrder::{Asc, Desc};
+
+    sync_system(&pool).await.unwrap();
+    let repo = PgRoleRepo::new(pool.clone());
+    // Tên ASCII để thứ tự không phụ thuộc collation của DB.
+    let kho = repo.create(new_role("Kho", &[codes::USER_VIEW]), "TEST").await.unwrap().id;
+    repo.create(new_role("Ban hang", &[]), "TEST").await.unwrap();
+    let ke = repo
+        .create(new_role("Ke toan", &[codes::USER_VIEW, codes::ROLE_VIEW, codes::USER_UPDATE]), "TEST")
+        .await
+        .unwrap()
+        .id;
+    for (i, role) in [kho, kho, ke, ke, ke].into_iter().enumerate() {
+        let user = insert_user(&pool, &format!("u{i}@erp.vn")).await;
+        assign(&pool, user, role).await;
+    }
+    // Một user của "Ke toan" đã xoá mềm → không tính: Kho 2, Ke toan 2, Ban hang 0.
+    sqlx::query("UPDATE users SET deleted_at = NOW() WHERE email = 'u4@erp.vn'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let names = async |keys: &[(RoleSort, SortOrder)]| -> Vec<String> {
+        let f = RoleFilter {
+            sort: keys.iter().map(|&(f, o)| SortKey::new(f, o)).collect(),
+            ..filter()
+        };
+        let page = repo.list(&f, PageRequest { page: 1, page_size: 20 }).await.unwrap();
+        // Bỏ vai trò hệ thống do sync_system tạo.
+        page.items.into_iter().filter(|r| r.code.is_none()).map(|r| r.name).collect()
+    };
+
+    assert_eq!(names(&[(UserCount, Desc), (Name, Asc)]).await, ["Ke toan", "Kho", "Ban hang"]);
+    // Vai trò không có quyền nào (array_agg → NULL) được tính là 0, không nhảy lên đầu.
+    assert_eq!(names(&[(PermissionCount, Desc)]).await, ["Ke toan", "Kho", "Ban hang"]);
+    assert_eq!(names(&[(PermissionCount, Asc)]).await, ["Ban hang", "Kho", "Ke toan"]);
+
+    repo.update(kho, RolePatch { status: Some(RoleStatus::Deactivated), ..Default::default() }, "TEST")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(names(&[(Status, Asc), (UserCount, Desc)]).await, ["Ke toan", "Ban hang", "Kho"]);
+    assert_eq!(names(&[(Status, Desc), (Name, Desc)]).await, ["Kho", "Ke toan", "Ban hang"]);
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]

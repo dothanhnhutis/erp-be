@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use domain::{
     entities::user::UserStatus,
-    pagination::{PageRequest, SortOrder},
+    pagination::{PageRequest, SortKey, SortOrder},
     permissions::SUPER_ADMIN,
     repositories::{
         FK_USER_ROLES_ROLE, RepoError, UserAdminRepo, UserChange, UserFilter, UserPatch, UserSort,
@@ -80,8 +80,7 @@ fn filter() -> UserFilter {
         q: None,
         status: None,
         role_id: None,
-        sort: UserSort::Email,
-        order: SortOrder::Asc,
+        sort: vec![SortKey::new(UserSort::Email, SortOrder::Asc)],
     }
 }
 
@@ -192,7 +191,10 @@ async fn order_is_stable_when_sort_values_tie(pool: PgPool) {
         (UserSort::CreatedAt, SortOrder::Desc),
         (UserSort::Username, SortOrder::Asc),
     ] {
-        let f = UserFilter { sort, order, ..filter() };
+        let f = UserFilter {
+            sort: vec![SortKey::new(sort, order)],
+            ..filter()
+        };
         let mut seen = Vec::new();
         for p in 1..=3 {
             let paged = repo.list(&f, page(p, 2)).await.unwrap();
@@ -204,6 +206,48 @@ async fn order_is_stable_when_sort_values_tie(pool: PgPool) {
         }
         assert_eq!(seen, expected, "{sort:?} {order:?}");
     }
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn sorts_by_several_columns(pool: PgPool) {
+    use SortOrder::{Asc, Desc};
+    use UserSort::{Email, Status, UpdatedAt, Username};
+
+    let repo = PgUserRepo::new(pool.clone());
+    // Chèn xen kẽ để thứ tự chèn (id) không trùng thứ tự mong đợi.
+    for (email, name, status) in [
+        ("d1@erp.vn", Some("Binh"), "DEACTIVATED"),
+        ("a1@erp.vn", Some("an"), "ACTIVE"),
+        ("p1@erp.vn", None, "PENDING_PASSWORD"),
+        ("a2@erp.vn", None, "ACTIVE"),
+        ("d2@erp.vn", Some("An"), "DEACTIVATED"),
+        ("p2@erp.vn", None, "PENDING_PASSWORD"),
+        ("a3@erp.vn", Some("Cuong"), "ACTIVE"),
+    ] {
+        insert_user(&pool, email, name, status).await;
+    }
+    let sorted = |keys: &[(UserSort, SortOrder)]| UserFilter {
+        sort: keys.iter().map(|&(f, o)| SortKey::new(f, o)).collect(),
+        ..filter()
+    };
+
+    // Trạng thái theo thứ tự nghiệp vụ (không theo chữ cái), trong nhóm: email Z→A.
+    let (got, _) = emails(&repo, &sorted(&[(Status, Asc), (Email, Desc)]), page(1, 20)).await;
+    assert_eq!(got, ["a3@erp.vn", "a2@erp.vn", "a1@erp.vn", "p2@erp.vn", "p1@erp.vn", "d2@erp.vn", "d1@erp.vn"]);
+
+    // Trạng thái ngược, trong nhóm: tên A→Z, chưa có tên ở cuối; trùng hết → id theo hướng
+    // khoá đầu (desc) nên p2 trước p1.
+    let (got, _) = emails(&repo, &sorted(&[(Status, Desc), (Username, Asc)]), page(1, 20)).await;
+    assert_eq!(got, ["d2@erp.vn", "d1@erp.vn", "p2@erp.vn", "p1@erp.vn", "a1@erp.vn", "a3@erp.vn", "a2@erp.vn"]);
+
+    // Phân trang qua nhiều cột vẫn đủ, không trùng.
+    let f = sorted(&[(Status, Asc), (Username, Desc), (UpdatedAt, Desc)]);
+    let mut seen = Vec::new();
+    for p in 1..=4 {
+        seen.extend(emails(&repo, &f, page(p, 2)).await.0);
+    }
+    let (all, total) = emails(&repo, &f, page(1, 20)).await;
+    assert_eq!((seen, total), (all, 7));
 }
 
 // ---------------------------------------------------------------- sửa

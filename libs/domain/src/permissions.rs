@@ -47,7 +47,7 @@ define_permissions! {
     UserCreate        => USER_CREATE         : "Tạo người dùng";
     UserUpdate        => USER_UPDATE         : "Cập nhật thông tin và vai trò người dùng";
     UserDeactivate    => USER_DEACTIVATE     : "Vô hiệu hoá / kích hoạt người dùng";
-    UserSessionRevoke => USER_SESSION_REVOKE : "Thu hồi phiên đăng nhập của người dùng khác";
+    UserSessionRevoke => USER_SESSION_REVOKE : "Xem và thu hồi phiên đăng nhập của người dùng khác";
     UserDelete        => USER_DELETE         : "Xoá người dùng";
 
     RoleView          => ROLE_VIEW           : "Xem vai trò";

@@ -1,16 +1,18 @@
 use chrono::{DateTime, Utc};
 use domain::{
     entities::user::{User, UserStatus},
-    pagination::{PageRequest, SortOrder},
+    pagination::{PageRequest, SortKey, SortOrder},
     repositories::{UserFilter, UserSort, UserWithRoles},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::media::PublicUrls;
 use crate::dto::{
     auth::serialize_dt_to_3millis,
-    pagination::{normalize_search, page_request, serialize_opt_dt_to_3millis},
+    avatar::AvatarResponse,
+    pagination::{SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys},
 };
 
 /// Khớp cột `users.username VARCHAR(100)` (tính theo ký tự).
@@ -66,7 +68,7 @@ impl From<User> for UserResponse {
 // Quản trị người dùng
 // ==========================================================
 
-/// `GET /users?page=&page_size=&q=&status=&role_id=&sort=&order=`
+/// `GET /users?page=&page_size=&q=&status=&role_id=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct UserListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -78,25 +80,19 @@ pub struct UserListQuery {
     pub q: Option<String>,
     pub status: Option<UserStatus>,
     pub role_id: Option<Uuid>,
-    /// `created_at` (mặc định, mới nhất trước) | `email` | `username`.
-    pub sort: Option<UserSort>,
-    pub order: Option<SortOrder>,
+    /// `cột[:asc|desc],...` (tối đa 3). Cột: `created_at` | `updated_at` (mặc định desc),
+    /// `email` | `username` | `status` (mặc định asc). Vắng mặt → `created_at:desc`.
+    pub sort: Option<SortParam<UserSort>>,
 }
 
 impl UserListQuery {
     pub fn into_filter(self) -> (UserFilter, PageRequest) {
-        let sort = self.sort.unwrap_or(UserSort::CreatedAt);
-        let default_order = match sort {
-            UserSort::CreatedAt => SortOrder::Desc,
-            UserSort::Email | UserSort::Username => SortOrder::Asc,
-        };
         (
             UserFilter {
                 q: normalize_search(self.q),
                 status: self.status,
                 role_id: self.role_id,
-                sort,
-                order: self.order.unwrap_or(default_order),
+                sort: sort_keys(self.sort, SortKey::new(UserSort::CreatedAt, SortOrder::Desc)),
             },
             page_request(self.page, self.page_size),
         )
@@ -125,11 +121,13 @@ pub struct UserDetailResponse {
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub updated_at: DateTime<Utc>,
+    pub avatar: Option<AvatarResponse>,
 }
 
-impl From<UserWithRoles> for UserDetailResponse {
-    fn from(u: UserWithRoles) -> Self {
+impl UserDetailResponse {
+    pub fn new(u: UserWithRoles, urls: &PublicUrls) -> Self {
         Self {
+            avatar: u.avatar.as_ref().map(|a| AvatarResponse::new(a, urls)),
             id: u.user.id,
             email: u.user.email,
             username: u.user.username,
@@ -242,6 +240,25 @@ pub struct ActivationInfoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_query_sort_defaults() {
+        let q: UserListQuery = serde_json::from_value(serde_json::json!({})).unwrap();
+        let (filter, _) = q.into_filter();
+        assert_eq!(filter.sort, [SortKey::new(UserSort::CreatedAt, SortOrder::Desc)]);
+
+        let q: UserListQuery =
+            serde_json::from_value(serde_json::json!({ "sort": "status,updated_at" })).unwrap();
+        let (filter, _) = q.into_filter();
+        assert_eq!(
+            filter.sort,
+            [
+                SortKey::new(UserSort::Status, SortOrder::Asc),
+                SortKey::new(UserSort::UpdatedAt, SortOrder::Desc),
+            ]
+        );
+        assert!(serde_json::from_value::<UserListQuery>(serde_json::json!({ "sort": "password_hash" })).is_err());
+    }
 
     #[test]
     fn display_name_is_trimmed_and_blank_means_none() {

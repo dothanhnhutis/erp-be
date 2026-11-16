@@ -19,7 +19,10 @@ use sqlx::{
 
 use crate::{
     persistence::error::map_sqlx_error,
-    postgres::{query::contains_pattern, tx::begin_as},
+    postgres::{
+        query::{contains_pattern, order_by},
+        tx::begin_as,
+    },
 };
 
 #[derive(Clone)]
@@ -141,13 +144,21 @@ fn push_role_filters(qb: &mut QueryBuilder<Postgres>, f: &RoleFilter) {
 }
 
 /// Fragment SQL tĩnh theo danh sách trắng; luôn thêm `r.id` cùng chiều làm tiêu chí phụ.
+/// Dùng alias `p` / `c` của `SELECT_ROLE_RECORD`.
 fn role_order_by(f: &RoleFilter) -> String {
-    let dir = f.order.as_sql();
-    let col = match f.sort {
-        RoleSort::Name => "lower(r.name)",
-        RoleSort::CreatedAt => "r.created_at",
-    };
-    format!(" ORDER BY {col} {dir}, r.id {dir}")
+    order_by(
+        &f.sort,
+        |sort| match sort {
+            RoleSort::Name => ("lower(r.name)", ""),
+            RoleSort::CreatedAt => ("r.created_at", ""),
+            RoleSort::UpdatedAt => ("r.updated_at", ""),
+            RoleSort::Status => ("CASE r.status WHEN 'ACTIVE' THEN 0 ELSE 1 END", ""),
+            RoleSort::UserCount => ("c.users", ""),
+            // array_agg không có dòng nào → NULL.
+            RoleSort::PermissionCount => ("COALESCE(cardinality(p.codes), 0)", ""),
+        },
+        "r.id",
+    )
 }
 
 async fn fetch_role<'e, E>(executor: E, id: uuid::Uuid) -> Result<Option<RoleRecord>, RepoError>

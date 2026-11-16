@@ -1,0 +1,3 @@
+ALTER TABLE files DROP CONSTRAINT IF EXISTS chk_files_visibility;
+
+ALTER TABLE files DROP COLUMN IF EXISTS visibility;

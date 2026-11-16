@@ -74,6 +74,21 @@ services:
     networks:
       - mynet
 
+  # S3 giả lập cho dev/test (production dùng Cloudflare R2 — cùng API S3, chỉ đổi STORAGE_*).
+  # Bucket dev tạo bằng `erp-seeder storage`.
+  floci:
+    container_name: floci_container
+    image: floci/floci:2.4.0
+    restart: always
+    ports:
+      - 4566:4566
+    environment:
+      - FLOCI_STORAGE_MODE=hybrid # ghi đĩa bất đồng bộ ~5 giây/lần, đủ cho dev
+    volumes:
+      - floci_data:/app/data
+    networks:
+      - mynet
+
 networks:
   mynet:
     driver: bridge
@@ -82,3 +97,4 @@ volumes:
   postgres_data:
   redis_data:
   rabbitmq_data:
+  floci_data:

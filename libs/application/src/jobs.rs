@@ -13,9 +13,16 @@ pub mod topics {
     pub const EMAIL_ACTIVATION: &str = "email.activation";
     pub const EMAIL_PASSWORD_RESET: &str = "email.password_reset";
     pub const EMAIL_PASSWORD_CHANGED: &str = "email.password_changed";
+    /// Xoá file khỏi bucket public (`domain::outbox::DeletePublicObjectsJob`).
+    pub use domain::outbox::STORAGE_DELETE_PUBLIC;
 
     /// Mọi topic worker phải khai báo queue và consume.
-    pub const ALL: &[&str] = &[EMAIL_ACTIVATION, EMAIL_PASSWORD_RESET, EMAIL_PASSWORD_CHANGED];
+    pub const ALL: &[&str] = &[
+        EMAIL_ACTIVATION,
+        EMAIL_PASSWORD_RESET,
+        EMAIL_PASSWORD_CHANGED,
+        STORAGE_DELETE_PUBLIC,
+    ];
 }
 
 fn to_outbox<T: Serialize>(topic: &'static str, job: &T) -> Result<OutboxMessage, AppError> {

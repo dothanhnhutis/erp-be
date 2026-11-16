@@ -1,7 +1,10 @@
 use application::errors::AppError;
 use axum::{
     Json,
-    extract::rejection::{JsonRejection, PathRejection, QueryRejection},
+    extract::{
+        multipart::{MultipartError, MultipartRejection},
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+    },
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -20,6 +23,12 @@ pub enum ApiError {
 
     #[error(transparent)]
     QueryRejection(#[from] QueryRejection), // input: query string sai kiểu (vd page=abc)
+
+    #[error(transparent)]
+    MultipartRejection(#[from] MultipartRejection), // input: không phải multipart/form-data
+
+    #[error(transparent)]
+    Multipart(#[from] MultipartError), // input: body multipart hỏng / vượt giới hạn (413)
 
     #[error(transparent)]
     Validation(#[from] ValidationErrors),
@@ -49,6 +58,19 @@ impl IntoResponse for ApiError {
             ApiError::QueryRejection(rejection) => {
                 let status = rejection.status();
                 (status, Json(json!({ "error": rejection.body_text() }))).into_response()
+            }
+            ApiError::MultipartRejection(rejection) => {
+                let status = rejection.status();
+                (status, Json(json!({ "error": rejection.body_text() }))).into_response()
+            }
+            ApiError::Multipart(err) => {
+                let status = err.status();
+                let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                    "File quá lớn".to_owned()
+                } else {
+                    err.body_text()
+                };
+                (status, Json(json!({ "error": message }))).into_response()
             }
             // field-level errors → FE map được vào từng input (kiểu Zod)
             ApiError::Validation(errors) => (

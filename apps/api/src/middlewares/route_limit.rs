@@ -34,10 +34,6 @@ use crate::{
 pub enum Scope {
     Ip,
     /// User đang đăng nhập (`Actor` do `require_auth` gắn). Route public → tính theo IP.
-    #[allow(
-        dead_code,
-        reason = "dành cho route private; hiện chỉ route public có giới hạn riêng"
-    )]
     User,
 }
 
@@ -58,7 +54,10 @@ pub struct RoutePolicy {
 
 /// Mọi giới hạn riêng của route — một chỗ để xem và chỉnh.
 pub mod policy {
-    use super::{Rule, RoutePolicy, Scope::Ip};
+    use super::{
+        Rule, RoutePolicy,
+        Scope::{Ip, User},
+    };
 
     /// Chặn spam mail hàng loạt từ một IP (mỗi email còn throttle riêng 60 giây, 5 lần/ngày).
     pub static FORGOT_PASSWORD: RoutePolicy = RoutePolicy {
@@ -85,6 +84,16 @@ pub mod policy {
             scope: Ip,
             limit: 30,
             window_secs: 15 * 60,
+        }],
+    };
+
+    /// Upload ảnh đại diện: mỗi lần tốn CPU xử lý ảnh + ghi storage.
+    pub static AVATAR_UPLOAD: RoutePolicy = RoutePolicy {
+        name: "avatar_upload",
+        rules: &[Rule {
+            scope: User,
+            limit: 10,
+            window_secs: 60 * 60,
         }],
     };
 }

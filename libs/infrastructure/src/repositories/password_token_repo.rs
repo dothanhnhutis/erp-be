@@ -15,7 +15,7 @@ use crate::{
     outbox,
     persistence::error::map_sqlx_error,
     postgres::tx::set_actor,
-    repositories::{session_repo::revoke_all_for_user, user_repo::UserRow},
+    repositories::{session_repo::{REASON_FORCED, revoke_all_for_user}, user_repo::UserRow},
 };
 
 #[derive(Clone)]
@@ -231,7 +231,7 @@ impl PasswordTokenRepo for PgPasswordTokenRepo {
             .await
             .map_err(map_sqlx_error)?;
 
-        let revoked = revoke_all_for_user(&mut tx, user_id)
+        let revoked = revoke_all_for_user(&mut *tx, user_id, None, REASON_FORCED)
             .await
             .map_err(map_sqlx_error)?;
 

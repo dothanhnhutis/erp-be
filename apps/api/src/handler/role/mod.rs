@@ -18,7 +18,7 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /roles?page=&page_size=&q=&status=&sort=&order=`
+/// `GET /roles?page=&page_size=&q=&status=&sort=` (sort: `cột[:asc|desc],...`)
 pub async fn list_roles_handler(
     State(state): State<AppState>,
     Require(granted): Require<RoleView>,

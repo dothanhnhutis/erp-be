@@ -5,6 +5,7 @@
 pub mod activation_email;
 pub mod password_changed_email;
 pub mod password_reset_email;
+pub mod storage_delete;
 
 use application::{
     errors::AppError,
@@ -17,6 +18,7 @@ use domain::mail::MailError;
 use infrastructure::{
     mail::AnyMailer,
     repositories::{password_token_repo::PgPasswordTokenRepo, user_repo::PgUserRepo},
+    storage::s3::S3Storage,
 };
 use serde::de::DeserializeOwned;
 
@@ -25,6 +27,7 @@ pub struct JobContext {
     pub activation: ActivationService<PgUserRepo, PgPasswordTokenRepo>,
     pub password_reset: PasswordResetService<PgUserRepo, PgPasswordTokenRepo>,
     pub mailer: AnyMailer,
+    pub storage: S3Storage,
     pub web_app_url: String,
     pub activation_ttl: chrono::Duration,
     pub password_reset_ttl: chrono::Duration,
@@ -66,6 +69,7 @@ pub async fn dispatch(ctx: &JobContext, queue: &str, payload: &[u8]) -> Result<(
         topics::EMAIL_PASSWORD_CHANGED => {
             password_changed_email::handle(ctx, parse(payload)?).await
         }
+        topics::STORAGE_DELETE_PUBLIC => storage_delete::handle(ctx, parse(payload)?).await,
         other => Err(JobError::Permanent(format!(
             "không có handler cho queue {other}"
         ))),

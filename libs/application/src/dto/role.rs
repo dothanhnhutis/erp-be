@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use domain::{
     entities::role::{RoleRecord, RoleStatus},
-    pagination::{PageRequest, SortOrder},
+    pagination::{PageRequest, SortKey, SortOrder},
     repositories::{PermissionInfo, RoleFilter, RoleSort},
 };
 use serde::{Deserialize, Serialize};
@@ -10,13 +10,13 @@ use validator::Validate;
 
 use crate::dto::{
     auth::serialize_dt_to_3millis,
-    pagination::{normalize_search, page_request},
+    pagination::{SortParam, normalize_search, page_request, sort_keys},
 };
 
 /// Khớp cột `roles.name VARCHAR(255)` (tính theo ký tự).
 pub const ROLE_NAME_MAX_CHARS: usize = 255;
 
-/// `GET /roles?page=&page_size=&q=&status=&sort=&order=`
+/// `GET /roles?page=&page_size=&q=&status=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct RoleListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -27,24 +27,18 @@ pub struct RoleListQuery {
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<RoleStatus>,
-    /// `name` (mặc định, A→Z) | `created_at` (mới nhất trước).
-    pub sort: Option<RoleSort>,
-    pub order: Option<SortOrder>,
+    /// `cột[:asc|desc],...` (tối đa 3). Cột: `name` | `status` (mặc định asc), `created_at` |
+    /// `updated_at` | `user_count` | `permission_count` (mặc định desc). Vắng mặt → `name:asc`.
+    pub sort: Option<SortParam<RoleSort>>,
 }
 
 impl RoleListQuery {
     pub fn into_filter(self) -> (RoleFilter, PageRequest) {
-        let sort = self.sort.unwrap_or(RoleSort::Name);
-        let default_order = match sort {
-            RoleSort::Name => SortOrder::Asc,
-            RoleSort::CreatedAt => SortOrder::Desc,
-        };
         (
             RoleFilter {
                 q: normalize_search(self.q),
                 status: self.status,
-                sort,
-                order: self.order.unwrap_or(default_order),
+                sort: sort_keys(self.sort, SortKey::new(RoleSort::Name, SortOrder::Asc)),
             },
             page_request(self.page, self.page_size),
         )
@@ -151,7 +145,7 @@ mod tests {
         let q: RoleListQuery = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(q.validate().is_ok());
         let (filter, page) = q.into_filter();
-        assert_eq!((filter.sort, filter.order), (RoleSort::Name, SortOrder::Asc));
+        assert_eq!(filter.sort, [SortKey::new(RoleSort::Name, SortOrder::Asc)]);
         assert_eq!((page.page, page.page_size), (1, 20));
 
         for bad in [
@@ -165,10 +159,16 @@ mod tests {
         }
 
         let q: RoleListQuery =
-            serde_json::from_value(serde_json::json!({ "sort": "created_at", "q": "  kế " }))
+            serde_json::from_value(serde_json::json!({ "sort": "user_count,name", "q": "  kế " }))
                 .unwrap();
         let (filter, _) = q.into_filter();
-        assert_eq!(filter.order, SortOrder::Desc);
+        assert_eq!(
+            filter.sort,
+            [
+                SortKey::new(RoleSort::UserCount, SortOrder::Desc),
+                SortKey::new(RoleSort::Name, SortOrder::Asc),
+            ]
+        );
         assert_eq!(filter.q.as_deref(), Some("kế"));
     }
 }

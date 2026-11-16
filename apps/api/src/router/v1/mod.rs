@@ -13,7 +13,7 @@ where
     let public_route = Router::new().nest("/auth", auth::create_public_routes(state.clone()));
 
     let private_route = Router::new()
-        .nest("/users", user::create_routes())
+        .nest("/users", user::create_routes(state.clone()))
         .nest("/roles", role::create_routes())
         .nest("/permissions", role::create_permission_routes())
         .nest("/auth", auth::create_private_routes())

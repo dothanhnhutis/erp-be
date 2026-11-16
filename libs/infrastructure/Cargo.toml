@@ -17,7 +17,9 @@ shared.workspace = true
 lapin.workspace = true
 lettre.workspace = true
 thiserror.workspace = true
+aws-sdk-s3.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
