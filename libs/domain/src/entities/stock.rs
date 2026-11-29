@@ -1,0 +1,565 @@
+//! Lô NCC (theo COA), lô nội bộ, tồn kho theo (lô, bin) và sổ kho — phần đọc + lô NCC.
+//!
+//! - Mọi số lượng `*_base` tính theo đơn vị chính của hàng hoá; giá trị tính bằng VND.
+//! - Hạn dùng: lô hết hạn TỪ ngày `expiry` (hạn dạng tháng: từ ngày 01 của tháng đó).
+
+use std::fmt;
+
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use uuid::Uuid;
+
+use crate::{
+    entities::{
+        item::ItemRef, purchase_order::UserRef, vendor::VendorRef, warehouse::BinType,
+        warehouse::ParentRef,
+    },
+    errors::DomainError,
+};
+
+// ---------------------------------------------------------------- ngày theo độ chính xác
+
+/// Độ chính xác của ngày in trên COA / bao bì (khớp CHECK `chk_vendor_lots_*_date`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DatePrecision {
+    Day,
+    /// Chỉ có tháng / năm: lưu ngày 01.
+    Month,
+}
+
+impl DatePrecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DatePrecision::Day => "DAY",
+            DatePrecision::Month => "MONTH",
+        }
+    }
+}
+
+impl std::str::FromStr for DatePrecision {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "DAY" => Ok(DatePrecision::Day),
+            "MONTH" => Ok(DatePrecision::Month),
+            other => Err(DomainError::InvalidDatePrecision(other.to_owned())),
+        }
+    }
+}
+
+/// Ngày sản xuất / hạn dùng: `YYYY-MM-DD` hoặc `YYYY-MM` (lưu ngày 01 + [`DatePrecision::Month`]).
+/// JSON là chuỗi đúng dạng người dùng nhập; trả về cũng đúng dạng đó.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PartialDate {
+    date: NaiveDate,
+    precision: DatePrecision,
+}
+
+impl PartialDate {
+    /// Dạng tháng phải là ngày 01.
+    pub fn new(date: NaiveDate, precision: DatePrecision) -> Result<Self, DomainError> {
+        if precision == DatePrecision::Month && date.day() != 1 {
+            return Err(DomainError::InvalidPartialDate(date.to_string()));
+        }
+        Ok(Self { date, precision })
+    }
+
+    pub fn date(self) -> NaiveDate {
+        self.date
+    }
+
+    pub fn precision(self) -> DatePrecision {
+        self.precision
+    }
+
+    /// `YYYY-MM-DD` hoặc `YYYY-MM` (năm 4 chữ số).
+    pub fn parse(s: &str) -> Result<Self, DomainError> {
+        let invalid = || DomainError::InvalidPartialDate(s.to_owned());
+        let s = s.trim();
+        match s.len() {
+            10 => NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .map(|date| Self {
+                    date,
+                    precision: DatePrecision::Day,
+                })
+                .map_err(|_| invalid()),
+            7 => NaiveDate::parse_from_str(&format!("{s}-01"), "%Y-%m-%d")
+                .map(|date| Self {
+                    date,
+                    precision: DatePrecision::Month,
+                })
+                .map_err(|_| invalid()),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+impl fmt::Display for PartialDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.precision {
+            DatePrecision::Day => write!(f, "{}", self.date.format("%Y-%m-%d")),
+            DatePrecision::Month => write!(f, "{}", self.date.format("%Y-%m")),
+        }
+    }
+}
+
+impl Serialize for PartialDate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for PartialDate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        PartialDate::parse(&raw).map_err(|_| {
+            serde::de::Error::custom("ngày phải có dạng YYYY-MM-DD hoặc YYYY-MM (vd 2027-06)")
+        })
+    }
+}
+
+// ---------------------------------------------------------------- trạng thái / loại
+
+/// Trạng thái chất lượng của lô (khớp CHECK `chk_lots_status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LotStatus {
+    /// Chờ QC, nằm ở vị trí tạm trữ.
+    Quarantine,
+    /// QC đạt (hoặc hàng không cần QC): được xuất sản xuất / bán.
+    Released,
+    /// QC không đạt: trả NCC / huỷ.
+    Rejected,
+}
+
+impl LotStatus {
+    pub const ALL: [LotStatus; 3] = [
+        LotStatus::Quarantine,
+        LotStatus::Released,
+        LotStatus::Rejected,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LotStatus::Quarantine => "QUARANTINE",
+            LotStatus::Released => "RELEASED",
+            LotStatus::Rejected => "REJECTED",
+        }
+    }
+}
+
+impl std::str::FromStr for LotStatus {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        LotStatus::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .ok_or_else(|| DomainError::InvalidLotStatus(s.to_owned()))
+    }
+}
+
+/// Loại bút toán sổ kho (khớp CHECK `chk_inventory_movements_type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MovementType {
+    Opening,
+    Receipt,
+    TransferOut,
+    TransferIn,
+    Issue,
+    ReturnOut,
+    Scrap,
+    Adjustment,
+}
+
+impl MovementType {
+    pub const ALL: [MovementType; 8] = [
+        MovementType::Opening,
+        MovementType::Receipt,
+        MovementType::TransferOut,
+        MovementType::TransferIn,
+        MovementType::Issue,
+        MovementType::ReturnOut,
+        MovementType::Scrap,
+        MovementType::Adjustment,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MovementType::Opening => "OPENING",
+            MovementType::Receipt => "RECEIPT",
+            MovementType::TransferOut => "TRANSFER_OUT",
+            MovementType::TransferIn => "TRANSFER_IN",
+            MovementType::Issue => "ISSUE",
+            MovementType::ReturnOut => "RETURN_OUT",
+            MovementType::Scrap => "SCRAP",
+            MovementType::Adjustment => "ADJUSTMENT",
+        }
+    }
+}
+
+impl std::str::FromStr for MovementType {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        MovementType::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .ok_or_else(|| DomainError::InvalidMovementType(s.to_owned()))
+    }
+}
+
+/// Loại chứng từ sinh bút toán.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum StockDocKind {
+    /// Tồn đầu kỳ (`stock_openings`).
+    Opening,
+    GoodsReceipt,
+    Transfer,
+    Issue,
+    Count,
+    Adjustment,
+}
+
+impl StockDocKind {
+    pub const ALL: [StockDocKind; 6] = [
+        StockDocKind::Opening,
+        StockDocKind::GoodsReceipt,
+        StockDocKind::Transfer,
+        StockDocKind::Issue,
+        StockDocKind::Count,
+        StockDocKind::Adjustment,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StockDocKind::Opening => "OPENING",
+            StockDocKind::GoodsReceipt => "GOODS_RECEIPT",
+            StockDocKind::Transfer => "TRANSFER",
+            StockDocKind::Issue => "ISSUE",
+            StockDocKind::Count => "COUNT",
+            StockDocKind::Adjustment => "ADJUSTMENT",
+        }
+    }
+}
+
+impl std::str::FromStr for StockDocKind {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        StockDocKind::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .ok_or_else(|| DomainError::InvalidStockDocKind(s.to_owned()))
+    }
+}
+
+/// Chứng từ (đầu phiếu) của một bút toán / nguồn của một lô.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockDocRef {
+    pub kind: StockDocKind,
+    pub id: Uuid,
+    pub number: String,
+}
+
+/// Trạng thái chứng từ kho (khớp CHECK `chk_*_status` của tồn đầu kỳ, phiếu nhập, chuyển kho,
+/// xuất kho, điều chỉnh). Khác trạng thái QC của lô.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum StockDocStatus {
+    /// Nháp: sửa được, xoá được; chưa ghi sổ.
+    Draft,
+    /// Đã ghi sổ: chỉ huỷ được (bằng bút toán đảo).
+    Posted,
+    Cancelled,
+}
+
+impl StockDocStatus {
+    pub const ALL: [StockDocStatus; 3] = [
+        StockDocStatus::Draft,
+        StockDocStatus::Posted,
+        StockDocStatus::Cancelled,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StockDocStatus::Draft => "DRAFT",
+            StockDocStatus::Posted => "POSTED",
+            StockDocStatus::Cancelled => "CANCELLED",
+        }
+    }
+}
+
+impl std::str::FromStr for StockDocStatus {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        StockDocStatus::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .ok_or_else(|| DomainError::InvalidStockDocStatus(s.to_owned()))
+    }
+}
+
+/// Tồn tại một (lô, vị trí) không đủ để ghi sổ / huỷ chứng từ (hàng đã xuất / chuyển bớt).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockShortfall {
+    pub item_code: String,
+    pub lot_code: String,
+    /// `kho/khu/vị trí`.
+    pub bin_path: String,
+    /// Lượng cần trừ (đơn vị chính).
+    pub needed_qty_base: Decimal,
+    /// Tồn hiện có.
+    pub available_qty_base: Decimal,
+}
+
+// ---------------------------------------------------------------- lô NCC
+
+/// File COA của lô NCC (bucket private).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoaFile {
+    pub file_id: Uuid,
+    /// Key trong bucket private.
+    pub key: String,
+    /// Tên file khi tải về (đuôi đã khớp `mime_type`).
+    pub original_name: String,
+    pub mime_type: String,
+    pub size: i64,
+    pub uploaded_by: UserRef,
+    pub uploaded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VendorLotRecord {
+    pub id: Uuid,
+    pub item: ItemRef,
+    /// `None` = mua trực tiếp / tiểu ngạch, không có NCC trong danh mục.
+    pub vendor: Option<VendorRef>,
+    pub vendor_lot_code: String,
+    pub manufacturer: Option<String>,
+    pub mfg: Option<PartialDate>,
+    pub expiry: Option<PartialDate>,
+    /// Đã tới ngày hết hạn (giờ Việt Nam).
+    pub is_expired: bool,
+    pub coa: Option<CoaFile>,
+    pub notes: Option<String>,
+    /// Số lô nội bộ đang gắn lô NCC này.
+    pub lot_count: u64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Lô NCC gắn kèm lô nội bộ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VendorLotRef {
+    pub id: Uuid,
+    pub vendor_lot_code: String,
+    pub vendor: Option<VendorRef>,
+    pub manufacturer: Option<String>,
+    pub mfg: Option<PartialDate>,
+    pub expiry: Option<PartialDate>,
+    pub has_coa: bool,
+}
+
+// ---------------------------------------------------------------- lô nội bộ + tồn
+
+/// Vị trí (bin) kèm khu vực + kho.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockBinRef {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub bin_type: BinType,
+    pub zone: ParentRef,
+    pub location: ParentRef,
+    /// Vị trí, khu vực và kho đều đang bật.
+    pub is_usable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotRecord {
+    pub id: Uuid,
+    pub lot_code: String,
+    pub item: ItemRef,
+    pub vendor_lot: Option<VendorLotRef>,
+    pub status: LotStatus,
+    /// Giá vốn / 1 đơn vị chính (VND), gồm chi phí mua phân bổ.
+    pub unit_cost_vnd: Decimal,
+    pub received_at: DateTime<Utc>,
+    pub released_at: Option<DateTime<Utc>>,
+    pub released_by: Option<UserRef>,
+    pub rejected_at: Option<DateTime<Utc>>,
+    pub rejected_by: Option<UserRef>,
+    pub qc_notes: Option<String>,
+    /// Hạn dùng (theo lô NCC).
+    pub expiry: Option<PartialDate>,
+    pub is_expired: bool,
+    /// Tổng tồn mọi vị trí.
+    pub qty_base: Decimal,
+    /// Chứng từ tạo ra lô (phiếu nhập / tồn đầu kỳ).
+    pub source: Option<StockDocRef>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Tồn của một lô tại một vị trí.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotBalance {
+    pub bin: StockBinRef,
+    pub qty_base: Decimal,
+    pub value_vnd: Decimal,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotDetail {
+    pub lot: LotRecord,
+    /// Chỉ vị trí còn tồn, theo mã kho / khu / vị trí.
+    pub balances: Vec<LotBalance>,
+}
+
+/// Lô rút gọn trong dòng tồn / sổ kho.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotSummary {
+    pub id: Uuid,
+    pub lot_code: String,
+    pub status: LotStatus,
+    pub vendor_lot_code: Option<String>,
+    pub expiry: Option<PartialDate>,
+    pub is_expired: bool,
+    pub received_at: DateTime<Utc>,
+}
+
+/// Một dòng tồn hiện tại (lô, vị trí).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BalanceRecord {
+    pub item: ItemRef,
+    pub lot: LotSummary,
+    pub bin: StockBinRef,
+    pub qty_base: Decimal,
+    pub unit_cost_vnd: Decimal,
+    pub value_vnd: Decimal,
+    pub updated_at: DateTime<Utc>,
+}
+
+// ---------------------------------------------------------------- sổ kho
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovementRecord {
+    pub id: Uuid,
+    pub movement_type: MovementType,
+    pub movement_at: DateTime<Utc>,
+    pub item: ItemRef,
+    pub lot: LotSummary,
+    pub bin: StockBinRef,
+    /// Dương = nhập, âm = xuất.
+    pub qty_base: Decimal,
+    pub unit_cost_vnd: Decimal,
+    pub value_vnd: Decimal,
+    pub document: StockDocRef,
+    /// Bút toán đảo: trỏ bút toán gốc.
+    pub reverses_movement_id: Option<Uuid>,
+    pub created_by: UserRef,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Một dòng thẻ kho: bút toán + số nhập / xuất + tồn luỹ kế sau bút toán.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockCardEntry {
+    pub movement: MovementRecord,
+    /// Bút toán đảo của phiếu nhập → nhập âm (không thành xuất).
+    pub in_qty: Decimal,
+    pub out_qty: Decimal,
+    pub in_value: Decimal,
+    pub out_value: Decimal,
+    pub balance_qty: Decimal,
+    pub balance_value: Decimal,
+}
+
+/// Số tổng nhập – xuất – tồn trong kỳ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StockTotals {
+    pub opening_qty: Decimal,
+    pub opening_value: Decimal,
+    pub in_qty: Decimal,
+    pub in_value: Decimal,
+    pub out_qty: Decimal,
+    pub out_value: Decimal,
+    pub closing_qty: Decimal,
+    pub closing_value: Decimal,
+}
+
+/// Thẻ kho của một hàng hoá trong khoảng ngày (dòng được phân trang).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockCard {
+    pub item: ItemRef,
+    pub totals: StockTotals,
+    pub entries: Vec<StockCardEntry>,
+    /// Tổng số dòng trong khoảng ngày.
+    pub entry_count: u64,
+}
+
+/// Một dòng báo cáo nhập – xuất – tồn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockSummaryRow {
+    pub item: ItemRef,
+    pub totals: StockTotals,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use super::*;
+
+    #[test]
+    fn partial_date_parses_both_forms_and_round_trips() {
+        let day = PartialDate::parse("2027-06-15").unwrap();
+        assert_eq!(day.precision(), DatePrecision::Day);
+        assert_eq!(day.to_string(), "2027-06-15");
+
+        let month = PartialDate::parse(" 2027-06 ").unwrap();
+        assert_eq!(month.precision(), DatePrecision::Month);
+        assert_eq!(month.date(), NaiveDate::from_ymd_opt(2027, 6, 1).unwrap());
+        assert_eq!(month.to_string(), "2027-06");
+        assert_eq!(serde_json::to_value(month).unwrap(), "2027-06");
+        assert_eq!(
+            serde_json::from_value::<PartialDate>("2027-06".into()).unwrap(),
+            month
+        );
+
+        for bad in ["2027-13", "2027-6", "27-06-01", "2027-02-30", "", "2027/06"] {
+            assert!(PartialDate::parse(bad).is_err(), "{bad}");
+        }
+        let jun15 = NaiveDate::from_ymd_opt(2027, 6, 15).unwrap();
+        assert!(PartialDate::new(jun15, DatePrecision::Month).is_err());
+        assert!(PartialDate::new(jun15, DatePrecision::Day).is_ok());
+    }
+
+    #[test]
+    fn enums_round_trip_through_str_and_serde() {
+        for t in LotStatus::ALL {
+            assert_eq!(LotStatus::from_str(t.as_str()).unwrap(), t);
+            assert_eq!(serde_json::to_value(t).unwrap(), t.as_str());
+        }
+        for t in MovementType::ALL {
+            assert_eq!(MovementType::from_str(t.as_str()).unwrap(), t);
+            assert_eq!(serde_json::to_value(t).unwrap(), t.as_str());
+        }
+        for t in StockDocKind::ALL {
+            assert_eq!(StockDocKind::from_str(t.as_str()).unwrap(), t);
+            assert_eq!(serde_json::to_value(t).unwrap(), t.as_str());
+        }
+        for t in StockDocStatus::ALL {
+            assert_eq!(StockDocStatus::from_str(t.as_str()).unwrap(), t);
+            assert_eq!(serde_json::to_value(t).unwrap(), t.as_str());
+        }
+        for p in [DatePrecision::Day, DatePrecision::Month] {
+            assert_eq!(DatePrecision::from_str(p.as_str()).unwrap(), p);
+        }
+        assert!(StockDocStatus::from_str("COUNTING").is_err());
+        assert!(LotStatus::from_str("released").is_err());
+        assert!(MovementType::from_str("PRODUCTION_IN").is_err());
+    }
+}

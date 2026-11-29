@@ -1,0 +1,359 @@
+//! Tra cứu tồn kho / sổ kho / thẻ kho / nhập – xuất – tồn, lô nội bộ và lô NCC (kèm COA).
+//!
+//! Lô nội bộ chỉ sinh ra khi ghi sổ chứng từ (phiếu nhập, tồn đầu kỳ); ở đây chỉ đọc và gắn lô
+//! NCC. Lô NCC + COA: object COA do application upload trước, repo ghi DB và xếp job outbox xoá
+//! file cũ trong cùng transaction.
+
+use chrono::NaiveDate;
+use uuid::Uuid;
+
+use crate::{
+    entities::{
+        item::ItemType,
+        stock::{
+            BalanceRecord, LotDetail, LotRecord, LotStatus, MovementRecord, MovementType,
+            PartialDate, StockCard, StockSummaryRow, VendorLotRecord,
+        },
+        warehouse::BinType,
+    },
+    pagination::{PageRequest, Paged, SortField, SortKey, SortOrder},
+    repositories::RepoError,
+};
+
+/// Bút toán trừ quá tồn (lô, vị trí) — lớp chặn cuối khi chứng từ ghi đồng thời.
+pub const CHK_STOCK_BALANCES_QTY: &str = "chk_stock_balances_qty";
+/// Trigger sổ kho: hàng không quản lý tồn kho.
+pub const CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED: &str = "chk_inventory_movements_stock_tracked";
+pub const UQ_VENDOR_LOTS_ITEM_VENDOR_CODE: &str = "uq_vendor_lots_item_vendor_code";
+pub const CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG: &str = "chk_vendor_lots_expiry_after_mfg";
+/// Hẹn giờ xoá object COA cũ (giây), lâu hơn hạn của URL tải đã cấp.
+pub const COA_DELETE_DELAY_SECS: u32 = 600;
+
+// ---------------------------------------------------------------- sắp xếp
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BalanceSort {
+    ItemCode,
+    LotCode,
+    /// Lô không có hạn luôn ở cuối.
+    ExpiryDate,
+    ReceivedAt,
+    /// Mã kho, khu, vị trí.
+    BinCode,
+    QtyBase,
+}
+
+impl SortField for BalanceSort {
+    fn default_order(self) -> SortOrder {
+        match self {
+            BalanceSort::QtyBase => SortOrder::Desc,
+            _ => SortOrder::Asc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LotSort {
+    LotCode,
+    ItemCode,
+    ReceivedAt,
+    /// Lô không có hạn luôn ở cuối.
+    ExpiryDate,
+    QtyBase,
+}
+
+impl SortField for LotSort {
+    fn default_order(self) -> SortOrder {
+        match self {
+            LotSort::ItemCode | LotSort::ExpiryDate => SortOrder::Asc,
+            LotSort::LotCode | LotSort::ReceivedAt | LotSort::QtyBase => SortOrder::Desc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VendorLotSort {
+    VendorLotCode,
+    ItemCode,
+    /// Lô không có hạn luôn ở cuối.
+    ExpiryDate,
+    CreatedAt,
+}
+
+impl SortField for VendorLotSort {
+    fn default_order(self) -> SortOrder {
+        match self {
+            VendorLotSort::CreatedAt => SortOrder::Desc,
+            _ => SortOrder::Asc,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- lọc
+
+/// Tồn hiện tại. `q`: mã / tên hàng, mã lô, số lô NCC (đã trim).
+#[derive(Debug, Clone)]
+pub struct BalanceFilter {
+    pub q: Option<String>,
+    pub item_id: Option<Uuid>,
+    pub lot_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub zone_id: Option<Uuid>,
+    pub storage_bin_id: Option<Uuid>,
+    pub item_type: Option<ItemType>,
+    pub lot_status: Option<LotStatus>,
+    pub bin_type: Option<BinType>,
+    /// Chỉ lô hết hạn trước ngày này (gồm lô đã hết hạn).
+    pub expires_before: Option<NaiveDate>,
+    /// `false` (mặc định) = bỏ dòng tồn đã về 0.
+    pub include_zero: bool,
+    pub sort: Vec<SortKey<BalanceSort>>,
+}
+
+/// Sổ kho, mới nhất trước. Ngày tính theo giờ Việt Nam, cả 2 đầu.
+#[derive(Debug, Clone, Default)]
+pub struct MovementFilter {
+    pub item_id: Option<Uuid>,
+    pub lot_id: Option<Uuid>,
+    pub storage_bin_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub movement_type: Option<MovementType>,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+}
+
+/// Phạm vi thẻ kho. Chuyển kho có cả 2 đầu nằm trong phạm vi = nội bộ → không tính nhập / xuất
+/// (không có phạm vi: mọi phiếu chuyển; theo kho: chuyển giữa các vị trí trong kho đó).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StockScope {
+    pub location_id: Option<Uuid>,
+    pub storage_bin_id: Option<Uuid>,
+    pub lot_id: Option<Uuid>,
+}
+
+/// Thẻ kho `item_id` từ `from` tới `to` (giờ Việt Nam, cả 2 đầu).
+#[derive(Debug, Clone, Copy)]
+pub struct StockCardQuery {
+    pub item_id: Uuid,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub scope: StockScope,
+}
+
+/// Nhập – xuất – tồn theo hàng hoá, sắp theo mã hàng. Bỏ hàng không có tồn đầu lẫn phát sinh.
+#[derive(Debug, Clone)]
+pub struct StockSummaryFilter {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub location_id: Option<Uuid>,
+    pub item_type: Option<ItemType>,
+    /// Mã / tên hàng (đã trim).
+    pub q: Option<String>,
+}
+
+/// `q`: mã lô, mã / tên hàng, số lô NCC (đã trim).
+#[derive(Debug, Clone)]
+pub struct LotFilter {
+    pub q: Option<String>,
+    pub item_id: Option<Uuid>,
+    pub status: Option<LotStatus>,
+    pub vendor_lot_id: Option<Uuid>,
+    /// `true` = còn tồn; `false` = đã hết.
+    pub has_stock: Option<bool>,
+    /// Chỉ lô đang có tồn ở loại vị trí này (vd TEMPORARY + RELEASED = chờ cất hàng).
+    pub bin_type: Option<BinType>,
+    pub expired: Option<bool>,
+    pub sort: Vec<SortKey<LotSort>>,
+}
+
+/// `q`: số lô NCC, nhà sản xuất, mã / tên hàng (đã trim).
+#[derive(Debug, Clone)]
+pub struct VendorLotFilter {
+    pub q: Option<String>,
+    pub item_id: Option<Uuid>,
+    pub vendor_id: Option<Uuid>,
+    pub has_coa: Option<bool>,
+    pub expired: Option<bool>,
+    pub sort: Vec<SortKey<VendorLotSort>>,
+}
+
+// ---------------------------------------------------------------- ghi
+
+/// Văn bản đã trim, rỗng → `None`.
+#[derive(Debug, Clone)]
+pub struct NewVendorLot {
+    pub item_id: Uuid,
+    pub vendor_id: Option<Uuid>,
+    pub vendor_lot_code: String,
+    pub manufacturer: Option<String>,
+    pub mfg: Option<PartialDate>,
+    pub expiry: Option<PartialDate>,
+    pub notes: Option<String>,
+}
+
+/// `None` = giữ nguyên; `Some(None)` = xoá giá trị. Hàng hoá và NCC không đổi được.
+#[derive(Debug, Clone, Default)]
+pub struct VendorLotPatch {
+    pub vendor_lot_code: Option<String>,
+    pub manufacturer: Option<Option<String>>,
+    pub mfg: Option<Option<PartialDate>>,
+    pub expiry: Option<Option<PartialDate>>,
+    pub notes: Option<Option<String>>,
+}
+
+impl VendorLotPatch {
+    pub fn is_empty(&self) -> bool {
+        self.vendor_lot_code.is_none()
+            && self.manufacturer.is_none()
+            && self.mfg.is_none()
+            && self.expiry.is_none()
+            && self.notes.is_none()
+    }
+}
+
+/// File COA vừa upload xong lên bucket private, chờ ghi DB.
+#[derive(Debug, Clone)]
+pub struct NewCoaFile {
+    pub file_id: Uuid,
+    /// `vendor-lots/{vendor_lot_id}/coa`.
+    pub destination: String,
+    /// `{file_id}.{pdf|jpg}`.
+    pub file_name: String,
+    pub original_name: String,
+    pub mime_type: &'static str,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VendorLotWrite<T> {
+    Done(T),
+    NotFound,
+    ItemNotFound,
+    ItemInactive,
+    /// Hàng không quản lý tồn kho (vd nước RO) không có lô.
+    ItemUntracked,
+    VendorNotFound,
+    VendorInactive,
+    /// Hàng không có trong danh sách hàng của NCC.
+    ItemNotSupplied,
+    /// Xoá: đã có lô nội bộ / dòng chứng từ dùng lô NCC này.
+    InUse,
+    /// Gỡ COA khi chưa có.
+    NoCoa,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LotWrite<T> {
+    Done(T),
+    NotFound,
+    VendorLotNotFound,
+    /// Lô NCC của hàng hoá khác.
+    VendorLotOtherItem,
+    /// Lô NCC của NCC khác NCC trên phiếu nhập.
+    VendorLotOtherVendor,
+    /// Lô đã qua QC (RELEASED / REJECTED) đang có lô NCC: không đổi / gỡ được.
+    QcDone,
+}
+
+// ---------------------------------------------------------------- trait
+
+pub trait StockQueryRepo: Send + Sync {
+    fn balances(
+        &self,
+        filter: &BalanceFilter,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<Paged<BalanceRecord>, RepoError>> + Send;
+
+    fn movements(
+        &self,
+        filter: &MovementFilter,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<Paged<MovementRecord>, RepoError>> + Send;
+
+    /// `None` nếu hàng hoá không tồn tại. Dòng theo thời điểm nghiệp vụ tăng dần.
+    fn stock_card(
+        &self,
+        query: StockCardQuery,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<Option<StockCard>, RepoError>> + Send;
+
+    fn summary(
+        &self,
+        filter: &StockSummaryFilter,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<Paged<StockSummaryRow>, RepoError>> + Send;
+}
+
+pub trait LotRepo: Send + Sync {
+    fn list(
+        &self,
+        filter: &LotFilter,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<Paged<LotRecord>, RepoError>> + Send;
+
+    fn find(&self, id: Uuid) -> impl Future<Output = Result<Option<LotDetail>, RepoError>> + Send;
+
+    /// Gắn (`Some`) / gỡ (`None`) lô NCC. Khoá lô `FOR UPDATE`.
+    /// - Lô NCC phải cùng hàng hoá; có NCC thì phải trùng NCC của phiếu nhập tạo ra lô.
+    /// - Lô đã qua QC chỉ được gắn lần đầu, không đổi / gỡ.
+    fn set_vendor_lot(
+        &self,
+        lot_id: Uuid,
+        vendor_lot_id: Option<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<LotWrite<LotDetail>, RepoError>> + Send;
+}
+
+pub trait VendorLotRepo: Send + Sync {
+    fn list(
+        &self,
+        filter: &VendorLotFilter,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<Paged<VendorLotRecord>, RepoError>> + Send;
+
+    fn find(
+        &self,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<VendorLotRecord>, RepoError>> + Send;
+
+    /// Hàng hoá đang bật + có quản lý tồn kho; NCC (nếu có) đang bật và có hàng này trong danh
+    /// sách. Trùng (hàng, NCC, số lô) → `UniqueViolation(UQ_VENDOR_LOTS_ITEM_VENDOR_CODE)`.
+    fn create(
+        &self,
+        lot: NewVendorLot,
+        actor: &str,
+    ) -> impl Future<Output = Result<VendorLotWrite<VendorLotRecord>, RepoError>> + Send;
+
+    /// Hạn trước ngày sản xuất → `CheckViolation(CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG)`.
+    fn update(
+        &self,
+        id: Uuid,
+        patch: VendorLotPatch,
+        actor: &str,
+    ) -> impl Future<Output = Result<VendorLotWrite<VendorLotRecord>, RepoError>> + Send;
+
+    /// Chỉ khi chưa được dùng; gỡ luôn COA (xoá mềm `files` + hẹn xoá object).
+    fn delete(
+        &self,
+        id: Uuid,
+        actor: &str,
+    ) -> impl Future<Output = Result<VendorLotWrite<()>, RepoError>> + Send;
+
+    /// Gắn COA mới; COA cũ (nếu có) bị xoá mềm + hẹn xoá object sau [`COA_DELETE_DELAY_SECS`].
+    /// `uploader` = `files.uploaded_by` (và người ghi audit).
+    fn attach_coa(
+        &self,
+        id: Uuid,
+        coa: NewCoaFile,
+        uploader: Uuid,
+    ) -> impl Future<Output = Result<VendorLotWrite<VendorLotRecord>, RepoError>> + Send;
+
+    fn remove_coa(
+        &self,
+        id: Uuid,
+        actor: &str,
+    ) -> impl Future<Output = Result<VendorLotWrite<VendorLotRecord>, RepoError>> + Send;
+}

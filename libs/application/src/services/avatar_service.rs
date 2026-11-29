@@ -17,6 +17,7 @@ use crate::{
     media::{
         PublicUrls,
         avatar::{self, AvatarImageError, CONTENT_TYPE},
+        clean_file_name,
     },
 };
 
@@ -111,7 +112,7 @@ where
         let new = NewAvatar {
             file_id,
             destination: avatar.destination.clone(),
-            original_name: clean_file_name(original_name),
+            original_name: clean_file_name(original_name, "avatar"),
             mime_type: CONTENT_TYPE,
             size,
             side: processed.main_side as i32,
@@ -156,23 +157,6 @@ fn image_error(e: AvatarImageError) -> AppError {
     }
 }
 
-/// Tên file client gửi chỉ để tra cứu: bỏ đường dẫn, ký tự điều khiển; tối đa 255 ký tự.
-fn clean_file_name(name: Option<String>) -> String {
-    let name = name.unwrap_or_default();
-    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(255)
-        .collect();
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() {
-        "avatar".to_owned()
-    } else {
-        cleaned.to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -211,6 +195,26 @@ mod tests {
         async fn delete_public(&self, keys: &[String]) -> Result<(), StorageError> {
             self.deleted.lock().unwrap().extend(keys.iter().cloned());
             Ok(())
+        }
+        async fn put_private(
+            &self,
+            _: &str,
+            _: Vec<u8>,
+            _: &'static str,
+        ) -> Result<(), StorageError> {
+            unreachable!("avatar không dùng bucket private")
+        }
+        async fn delete_private(&self, _: &[String]) -> Result<(), StorageError> {
+            unreachable!("avatar không dùng bucket private")
+        }
+        async fn presign_private_get(
+            &self,
+            _: &str,
+            _: std::time::Duration,
+            _: &str,
+            _: &str,
+        ) -> Result<domain::storage::PresignedUrl, StorageError> {
+            unreachable!("avatar không dùng bucket private")
         }
     }
 
@@ -328,14 +332,5 @@ mod tests {
         let err = svc.remove(Uuid::now_v7()).await.unwrap_err();
         assert!(matches!(&err, AppError::NotFound(m) if m == AVATAR_NOT_FOUND), "{err:?}");
         assert!(svc.current(Uuid::now_v7()).await.unwrap().is_none());
-    }
-
-    #[test]
-    fn file_name_is_reduced_to_a_safe_base_name() {
-        assert_eq!(clean_file_name(Some("../../etc/passwd".into())), "passwd");
-        assert_eq!(clean_file_name(Some("a\u{0}b\r\n.png".into())), "ab.png");
-        assert_eq!(clean_file_name(Some("   ".into())), "avatar");
-        assert_eq!(clean_file_name(None), "avatar");
-        assert_eq!(clean_file_name(Some("x".repeat(300))).chars().count(), 255);
     }
 }

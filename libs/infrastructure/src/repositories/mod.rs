@@ -1,5 +1,10 @@
 pub mod avatar_repo;
+pub mod catalog;
+pub mod notification;
 pub mod password_token_repo;
+pub mod purchasing;
 pub mod role_repo;
 pub mod session_repo;
+pub mod stock;
 pub mod user_repo;
+pub mod warehouse;

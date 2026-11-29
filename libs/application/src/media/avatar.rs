@@ -1,47 +1,16 @@
-//! Xử lý ảnh avatar upload: chỉ tin nội dung file, không tin tên / `Content-Type` client gửi.
-//!
-//! 1. Đoán định dạng từ magic bytes; chỉ nhận JPEG / PNG / WebP.
-//! 2. Decode có `Limits` (kích thước + bộ nhớ) → chặn file "bom giải nén" (vài KB nhưng
-//!    khai báo hàng tỷ pixel).
-//! 3. Xoay theo EXIF orientation (ảnh chụp dọc từ điện thoại), cắt vuông ở giữa, resize.
-//! 4. Phủ nền trắng (ảnh trong suốt), encode lại JPEG → ảnh mới không còn EXIF / GPS và
-//!    không thể là file "polyglot" (vừa là ảnh vừa là HTML/script).
-//!
-//! JPEG vì crate `image` chỉ encode WebP lossless (ảnh 512px quá nặng); WebP lossy cần libwebp (C).
+//! Xử lý ảnh avatar upload: phần nhận ảnh chung ở [`super::upload_image`] (magic bytes, `Limits`,
+//! EXIF, nền trắng, JPEG); ở đây cắt vuông ở giữa rồi resize 2 cỡ.
 //! CPU-bound → gọi trong `spawn_blocking`.
 
-use std::io::Cursor;
-
-use image::{
-    DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
-    codecs::jpeg::JpegEncoder, error::LimitErrorKind, imageops::FilterType,
+pub use super::upload_image::{
+    CONTENT_TYPE, MAX_SIDE, MIN_SIDE, UploadImageError as AvatarImageError,
 };
+use super::upload_image::{decode_untrusted, encode_jpeg, flatten_on_white, resize};
 
 /// Cạnh ảnh chính (hồ sơ, trang chi tiết).
 pub const MAIN_SIZE: u32 = 512;
 /// Cạnh ảnh nhỏ (danh sách, menu).
 pub const THUMB_SIZE: u32 = 128;
-/// Ảnh nhỏ hơn thế bị từ chối (phóng to sẽ vỡ).
-pub const MIN_SIDE: u32 = 128;
-pub const MAX_SIDE: u32 = 8000;
-/// Bộ nhớ tối đa khi decode (8000×6000 RGBA ≈ 183 MiB).
-const MAX_DECODE_ALLOC: u64 = 192 * 1024 * 1024;
-const JPEG_QUALITY: u8 = 85;
-pub const CONTENT_TYPE: &str = "image/jpeg";
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum AvatarImageError {
-    #[error("Chỉ nhận ảnh JPG, PNG hoặc WebP")]
-    UnsupportedFormat,
-    #[error("Ảnh quá nhỏ, cần tối thiểu {MIN_SIDE}×{MIN_SIDE} px")]
-    TooSmall,
-    #[error("Ảnh quá lớn, tối đa {MAX_SIDE}×{MAX_SIDE} px")]
-    TooLarge,
-    #[error("File ảnh bị hỏng hoặc không đọc được")]
-    Corrupt,
-    #[error("Lỗi mã hoá ảnh: {0}")]
-    Encode(String),
-}
 
 /// Hai bản JPEG vuông đã xử lý.
 #[derive(Debug, Clone)]
@@ -53,33 +22,15 @@ pub struct ProcessedAvatar {
 }
 
 pub fn process(bytes: &[u8]) -> Result<ProcessedAvatar, AvatarImageError> {
-    let format = image::guess_format(bytes).map_err(|_| AvatarImageError::UnsupportedFormat)?;
-    if !matches!(format, ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP) {
-        return Err(AvatarImageError::UnsupportedFormat);
-    }
-
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits);
-
-    let mut decoder = reader.into_decoder().map_err(decode_error)?;
-    let orientation = decoder.orientation().map_err(decode_error)?;
-    let mut img = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
-    img.apply_orientation(orientation);
-
+    let img = decode_untrusted(bytes)?;
     let side = img.width().min(img.height());
-    if side < MIN_SIDE {
-        return Err(AvatarImageError::TooSmall);
-    }
     let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
     let flat = flatten_on_white(&square);
 
     let main_side = side.min(MAIN_SIZE);
-    let main = resize(&flat, main_side);
-    let thumb = resize(&main, side.min(THUMB_SIZE));
+    let main = resize(&flat, main_side, main_side);
+    let thumb_side = side.min(THUMB_SIZE);
+    let thumb = resize(&main, thumb_side, thumb_side);
     Ok(ProcessedAvatar {
         main: encode_jpeg(&main)?,
         main_side,
@@ -87,48 +38,11 @@ pub fn process(bytes: &[u8]) -> Result<ProcessedAvatar, AvatarImageError> {
     })
 }
 
-fn decode_error(e: ImageError) -> AvatarImageError {
-    match e {
-        ImageError::Limits(l)
-            if matches!(l.kind(), LimitErrorKind::DimensionError | LimitErrorKind::InsufficientMemory) =>
-        {
-            AvatarImageError::TooLarge
-        }
-        ImageError::Unsupported(_) => AvatarImageError::UnsupportedFormat,
-        _ => AvatarImageError::Corrupt,
-    }
-}
-
-/// Ghép lên nền trắng theo alpha (JPEG không có kênh trong suốt; nền đen mặc định trông lỗi).
-fn flatten_on_white(img: &DynamicImage) -> RgbImage {
-    let rgba = img.to_rgba8();
-    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let [r, g, b, a] = rgba.get_pixel(x, y).0;
-        let blend = |c: u8| ((u16::from(c) * u16::from(a) + 255 * (255 - u16::from(a))) / 255) as u8;
-        Rgb([blend(r), blend(g), blend(b)])
-    })
-}
-
-fn resize(img: &RgbImage, side: u32) -> RgbImage {
-    if img.width() == side {
-        return img.clone();
-    }
-    image::imageops::resize(img, side, side, FilterType::Lanczos3)
-}
-
-fn encode_jpeg(img: &RgbImage) -> Result<Vec<u8>, AvatarImageError> {
-    let mut out = Vec::new();
-    JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
-        .encode_image(img)
-        .map_err(|e| AvatarImageError::Encode(e.to_string()))?;
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use image::{
-        ImageEncoder, Rgba, RgbaImage,
-        codecs::{png::PngEncoder, webp::WebPEncoder},
+        ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage,
+        codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
     };
 
     use super::*;

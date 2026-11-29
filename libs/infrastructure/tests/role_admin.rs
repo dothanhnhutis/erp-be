@@ -1,4 +1,4 @@
-//! Quản trị vai trò: danh sách, tạo/sửa (thay tập quyền), xoá mềm (chặn khi còn user),
+//! Quản trị vai trò: danh sách, tạo/sửa (thay tập quyền), xoá thật (chặn khi còn user),
 //! bảo vệ vai trò hệ thống.
 //! Chạy: cargo test -p infrastructure --test role_admin  (cần DATABASE_URL)
 
@@ -185,14 +185,15 @@ async fn sorts_by_counts_status_and_name(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
-async fn delete_is_blocked_while_assigned(pool: PgPool) {
+async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
+    sync_system(&pool).await.unwrap();
     let repo = PgRoleRepo::new(pool.clone());
-    let role = repo.create(new_role("Thủ kho", &[]), "TEST").await.unwrap();
+    let role = repo.create(new_role("Thủ kho", &[codes::USER_VIEW]), "TEST").await.unwrap();
     let (u1, u2) = (insert_user(&pool, "u1@erp.vn").await, insert_user(&pool, "u2@erp.vn").await);
     assign(&pool, u1, role.id).await;
     assign(&pool, u2, role.id).await;
 
-    assert_eq!(repo.soft_delete(role.id, "TEST").await.unwrap(), RoleDeletion::InUse { users: 2 });
+    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::InUse { users: 2 });
 
     // User đã xoá mềm không còn tính; gỡ user còn lại → xoá được.
     sqlx::query("UPDATE users SET deleted_at = NOW() WHERE id = $1")
@@ -200,18 +201,72 @@ async fn delete_is_blocked_while_assigned(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(repo.soft_delete(role.id, "TEST").await.unwrap(), RoleDeletion::InUse { users: 1 });
+    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::InUse { users: 1 });
     sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
         .bind(u2)
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(repo.soft_delete(role.id, "TEST").await.unwrap(), RoleDeletion::Deleted);
+    let actor = Uuid::now_v7().to_string();
+    assert_eq!(repo.delete(role.id, &actor).await.unwrap(), RoleDeletion::Deleted);
 
+    // Xoá thật: dòng role, quyền của role và lượt gán của user đã xoá mềm đều biến mất.
+    let left: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM roles WHERE id = $1), \
+                (SELECT count(*) FROM role_permissions WHERE role_id = $1), \
+                (SELECT count(*) FROM user_roles WHERE role_id = $1)",
+    )
+    .bind(role.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, (0, 0, 0));
     assert!(repo.find(role.id).await.unwrap().is_none());
-    assert_eq!(repo.soft_delete(role.id, "TEST").await.unwrap(), RoleDeletion::NotFound);
-    // Tên dùng lại được sau khi xoá mềm.
+    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::NotFound);
+
+    // Lịch sử còn trong audit: dòng DELETE kèm dữ liệu cũ, ghi đúng người xoá.
+    let (old_name, changed_by): (String, String) = sqlx::query_as(
+        "SELECT old_data->>'name', changed_by FROM audit_logs \
+         WHERE table_name = 'roles' AND action = 'DELETE' AND record_id = $1",
+    )
+    .bind(role.id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((old_name.as_str(), changed_by.as_str()), ("Thủ kho", actor.as_str()));
+
+    // Tên dùng lại được sau khi xoá.
     repo.create(new_role("Thủ kho", &[]), "TEST").await.unwrap();
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn delete_reports_reference_from_other_tables(pool: PgPool) {
+    let repo = PgRoleRepo::new(pool.clone());
+    let role = repo.create(new_role("Duyệt phiếu", &[]), "TEST").await.unwrap();
+    // Giả lập bảng nghiệp vụ sau này trỏ tới vai trò bằng khoá ngoại RESTRICT.
+    sqlx::query(
+        "CREATE TABLE demo_approval (id uuid PRIMARY KEY DEFAULT uuidv7(), \
+         role_id uuid NOT NULL REFERENCES roles (id) ON DELETE RESTRICT)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO demo_approval (role_id) VALUES ($1)")
+        .bind(role.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::Referenced);
+    assert!(repo.find(role.id).await.unwrap().is_some(), "rollback → vai trò vẫn còn");
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn role_name_is_unique(pool: PgPool) {
+    let repo = PgRoleRepo::new(pool.clone());
+    repo.create(new_role("Kế toán", &[]), "TEST").await.unwrap();
+    let err = repo.create(new_role("Kế toán", &[]), "TEST").await.unwrap_err();
+    assert!(matches!(&err, RepoError::UniqueViolation(c) if c == "uq_roles_name"), "{err:?}");
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
@@ -220,7 +275,7 @@ async fn system_role_is_protected(pool: PgPool) {
     let repo = PgRoleRepo::new(pool.clone());
     let sa = system_role_id(&pool, SUPER_ADMIN.code).await.unwrap().unwrap();
 
-    assert_eq!(repo.soft_delete(sa, "TEST").await.unwrap(), RoleDeletion::System);
+    assert_eq!(repo.delete(sa, "TEST").await.unwrap(), RoleDeletion::System);
 
     // Đổi tên được; vô hiệu hoá bị trigger DB chặn → CheckViolation.
     let renamed = repo
@@ -236,7 +291,7 @@ async fn system_role_is_protected(pool: PgPool) {
     assert!(matches!(&err, RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED), "{err:?}");
 
     // SQL trực tiếp (ngoài app) cũng bị chặn.
-    let err = sqlx::query("UPDATE roles SET deleted_at = NOW() WHERE id = $1")
+    let err = sqlx::query("DELETE FROM roles WHERE id = $1")
         .bind(sa)
         .execute(&pool)
         .await

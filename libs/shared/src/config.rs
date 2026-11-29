@@ -90,6 +90,8 @@ pub struct AppConfig {
     /// Xoá file avatar cũ khỏi storage sau bao lâu (`AVATAR_DELETE_DELAY_SECS`, mặc định 1 giờ):
     /// client đang giữ URL cũ (danh sách đang mở) vẫn hiện được ảnh trong lúc đó.
     pub avatar_delete_delay_secs: u32,
+    /// Phiếu nhập được nhận vượt số đặt của dòng PO tối đa bao nhiêu % (0–100, mặc định 0).
+    pub gr_over_receipt_pct: u32,
 }
 
 #[derive(Debug, Error)]
@@ -147,6 +149,17 @@ fn optional_u32(key: &'static str, default: u32) -> Result<u32, ConfigError> {
             value: raw.clone(),
             source,
         })
+}
+
+/// Phần trăm 0–100.
+fn percent(value: u32, key: &'static str) -> Result<u32, ConfigError> {
+    if value > 100 {
+        return Err(ConfigError::InvalidValue {
+            key,
+            value: value.to_string(),
+        });
+    }
+    Ok(value)
 }
 
 /// `CORS_ALLOWED_ORIGINS`: danh sách origin `scheme://host[:port]`, ngăn cách bằng dấu phẩy
@@ -294,6 +307,10 @@ impl AppConfig {
             cors_allowed_origins: parse_cors_origins(&optional("CORS_ALLOWED_ORIGINS", "")?)?,
             storage: StorageConfig::from_env()?,
             avatar_delete_delay_secs: optional_u32("AVATAR_DELETE_DELAY_SECS", 3600)?,
+            gr_over_receipt_pct: percent(
+                optional_u32("GR_OVER_RECEIPT_PCT", 0)?,
+                "GR_OVER_RECEIPT_PCT",
+            )?,
             db_url: database_url()?,
             redis_url: required("REDIS_URL")?,
         })
@@ -374,6 +391,8 @@ pub struct WorkerConfig {
     pub log_filter: String,
     pub database_url: String,
     pub rabbitmq_url: String,
+    /// `REDIS_URL` (dùng chung với API): publish thông báo trong app lên kênh pub/sub.
+    pub redis_url: String,
     /// Gốc URL frontend, dùng dựng link trong email (vd `https://erp.example.com`).
     pub web_app_url: String,
     pub activation_token_ttl: Duration,
@@ -393,6 +412,7 @@ impl WorkerConfig {
                 .unwrap_or_else(|| "info,erp_worker=debug,sqlx=warn,lapin=warn".to_owned()),
             database_url: database_url()?,
             rabbitmq_url: env.req("RABBITMQ_URL")?,
+            redis_url: env.req("REDIS_URL")?,
             web_app_url: env.req("WEB_APP_URL")?,
             activation_token_ttl: Duration::seconds(
                 env.parse_or("ACTIVATION_TOKEN_TTL_SECS", 72 * 3600_i64)?,
@@ -408,9 +428,10 @@ impl WorkerConfig {
 
 /// Lưu trữ file kiểu S3: Cloudflare R2 (production) hoặc emulator S3 như Floci (dev).
 ///
-/// Hiện chỉ có bucket public (avatar), đọc thẳng qua `public_base_url` (custom domain gắn vào
-/// bucket R2). File private (hồ sơ, chứng từ) sau này dùng bucket riêng + URL ký tạm thời —
-/// R2 đặt quyền public ở mức bucket, không theo từng file.
+/// - Bucket public (avatar, ảnh hàng hoá): đọc thẳng qua `public_base_url` (custom domain gắn
+///   vào bucket R2).
+/// - Bucket private (tài liệu hàng hoá): không gắn domain, chỉ đọc qua URL ký tạm thời. R2 đặt
+///   quyền public ở mức bucket, không theo từng file, nên phải là bucket riêng.
 #[derive(Clone, PartialEq, Eq)]
 pub struct StorageConfig {
     /// `STORAGE_ENDPOINT`, vd `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, `http://localhost:4566`.
@@ -424,6 +445,8 @@ pub struct StorageConfig {
     /// `STORAGE_PUBLIC_BASE_URL`: gốc URL công khai của bucket public, không có `/` cuối
     /// (vd `https://cdn.example.com`, dev: `http://localhost:4566/erp-public`).
     pub public_base_url: String,
+    /// `STORAGE_PRIVATE_BUCKET` (mặc định `erp-private`).
+    pub private_bucket: String,
 }
 
 impl fmt::Debug for StorageConfig {
@@ -435,6 +458,7 @@ impl fmt::Debug for StorageConfig {
             .field("secret_access_key", &"***")
             .field("public_bucket", &self.public_bucket)
             .field("public_base_url", &self.public_base_url)
+            .field("private_bucket", &self.private_bucket)
             .finish()
     }
 }
@@ -461,6 +485,9 @@ impl StorageConfig {
             secret_access_key: env.req("STORAGE_SECRET_ACCESS_KEY")?,
             public_bucket: env.req("STORAGE_PUBLIC_BUCKET")?,
             public_base_url: http_url("STORAGE_PUBLIC_BASE_URL")?,
+            private_bucket: env
+                .opt("STORAGE_PRIVATE_BUCKET")
+                .unwrap_or_else(|| "erp-private".to_owned()),
         })
     }
 }
@@ -632,6 +659,7 @@ mod tests {
         assert_eq!(cfg.region, "auto");
         assert_eq!(cfg.endpoint, "http://localhost:4566");
         assert_eq!(cfg.public_base_url, "https://cdn.example.com");
+        assert_eq!(cfg.private_bucket, "erp-private");
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("bi-mat") && dbg.contains("***"), "{dbg}");
     }

@@ -96,6 +96,36 @@ pub mod policy {
             window_secs: 60 * 60,
         }],
     };
+
+    /// Upload ảnh / tài liệu hàng hoá (chung một bucket): tốn CPU xử lý + ghi storage.
+    pub static ITEM_FILE_UPLOAD: RoutePolicy = RoutePolicy {
+        name: "item_file_upload",
+        rules: &[Rule {
+            scope: User,
+            limit: 60,
+            window_secs: 60 * 60,
+        }],
+    };
+
+    /// Upload COA của lô NCC (PDF giữ nguyên, ảnh được xử lý lại): tốn CPU + ghi storage.
+    pub static COA_UPLOAD: RoutePolicy = RoutePolicy {
+        name: "coa_upload",
+        rules: &[Rule {
+            scope: User,
+            limit: 60,
+            window_secs: 60 * 60,
+        }],
+    };
+
+    /// Upload file hoá đơn của phiếu nhập (như COA): tốn CPU + ghi storage.
+    pub static INVOICE_FILE_UPLOAD: RoutePolicy = RoutePolicy {
+        name: "invoice_file_upload",
+        rules: &[Rule {
+            scope: User,
+            limit: 60,
+            window_secs: 60 * 60,
+        }],
+    };
 }
 
 /// State của middleware: AppState (config, limiter) + chính sách của route.

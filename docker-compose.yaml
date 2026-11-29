@@ -76,16 +76,38 @@ services:
 
   # S3 giả lập cho dev/test (production dùng Cloudflare R2 — cùng API S3, chỉ đổi STORAGE_*).
   # Bucket dev tạo bằng `erp-seeder storage`.
+  # KHÔNG mount /var/run/docker.sock: có socket, API không xác thực ở cổng 4566 tạo được
+  # container tuỳ ý (Lambda/ECS...) với toàn quyền Docker của máy.
   floci:
     container_name: floci_container
     image: floci/floci:2.4.0
     restart: always
     ports:
-      - 4566:4566
+      - 127.0.0.1:4566:4566 # API không xác thực → chỉ mở cho máy này
     environment:
       - FLOCI_STORAGE_MODE=hybrid # ghi đĩa bất đồng bộ ~5 giây/lần, đủ cho dev
+      - FLOCI_SERVICES_UI_ENABLED=false # console chạy ở service floci-ui bên dưới
     volumes:
       - floci_data:/app/data
+    networks:
+      - mynet
+
+  # Web console của Floci: http://localhost:4500 (xem bucket, file avatar...).
+  # Trình duyệt chỉ gọi /api của chính console; console gọi Floci qua mạng nội bộ.
+  floci-ui:
+    container_name: floci_ui_container
+    image: floci/floci-ui:0.7.0 # bản Floci 2.4.0 dùng; ghim tag, không dùng latest
+    restart: unless-stopped
+    depends_on:
+      - floci
+    ports:
+      - 127.0.0.1:4500:4500 # chỉ mở cho máy này
+    environment:
+      - FLOCI_ENDPOINT=http://floci:4566
+      - AWS_ENDPOINT_URL=http://floci:4566
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
     networks:
       - mynet
 

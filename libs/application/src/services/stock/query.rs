@@ -1,0 +1,101 @@
+//! Tra cứu tồn hiện tại, sổ kho, thẻ kho, báo cáo nhập – xuất – tồn (chỉ đọc).
+
+use domain::{
+    permissions::StockView,
+    repositories::stock::{StockCardQuery, StockQueryRepo},
+};
+use uuid::Uuid;
+
+use super::check_date_range;
+use crate::{
+    authz::Granted,
+    dto::{
+        pagination::{Page, page_request},
+        stock::{
+            BalanceListQuery, BalanceResponse, MovementListQuery, MovementResponse,
+            StockCardParams, StockCardResponse, StockSummaryQuery, StockSummaryRowResponse,
+        },
+    },
+    errors::AppError,
+    services::catalog::item::ITEM_NOT_FOUND,
+};
+
+pub struct StockQueryService<R: StockQueryRepo> {
+    repo: R,
+}
+
+impl<R: StockQueryRepo> StockQueryService<R> {
+    pub fn new(repo: R) -> Self {
+        Self { repo }
+    }
+
+    /// `GET /stock/balances`
+    pub async fn balances(
+        &self,
+        _granted: Granted<StockView>,
+        query: BalanceListQuery,
+    ) -> Result<Page<BalanceResponse>, AppError> {
+        let (filter, page) = query.into_filter();
+        let result = self.repo.balances(&filter, page).await?;
+        Ok(Page::new(
+            result.items.into_iter().map(Into::into).collect(),
+            page,
+            result.total,
+        ))
+    }
+
+    /// `GET /stock/movements`
+    pub async fn movements(
+        &self,
+        _granted: Granted<StockView>,
+        query: MovementListQuery,
+    ) -> Result<Page<MovementResponse>, AppError> {
+        check_date_range(query.from, query.to)?;
+        let (filter, page) = query.into_filter();
+        let result = self.repo.movements(&filter, page).await?;
+        Ok(Page::new(
+            result.items.into_iter().map(Into::into).collect(),
+            page,
+            result.total,
+        ))
+    }
+
+    /// `GET /stock/items/{item_id}/card`
+    pub async fn stock_card(
+        &self,
+        _granted: Granted<StockView>,
+        item_id: Uuid,
+        params: StockCardParams,
+    ) -> Result<StockCardResponse, AppError> {
+        check_date_range(Some(params.from), Some(params.to))?;
+        let page = page_request(params.page, params.page_size);
+        let query = StockCardQuery {
+            item_id,
+            from: params.from,
+            to: params.to,
+            scope: params.scope(),
+        };
+        let card = self
+            .repo
+            .stock_card(query, page)
+            .await?
+            .ok_or_else(|| AppError::NotFound(ITEM_NOT_FOUND.into()))?;
+        Ok(StockCardResponse::new(card, params.from, params.to, page))
+    }
+
+    /// `GET /stock/summary`
+    pub async fn summary(
+        &self,
+        _granted: Granted<StockView>,
+        query: StockSummaryQuery,
+    ) -> Result<Page<StockSummaryRowResponse>, AppError> {
+        check_date_range(Some(query.from), Some(query.to))?;
+        let (filter, page) = query.into_filter();
+        let result = self.repo.summary(&filter, page).await?;
+        Ok(Page::new(
+            result.items.into_iter().map(Into::into).collect(),
+            page,
+            result.total,
+        ))
+    }
+}

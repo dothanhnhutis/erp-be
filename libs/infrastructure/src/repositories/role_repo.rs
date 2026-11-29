@@ -20,7 +20,7 @@ use sqlx::{
 use crate::{
     persistence::error::map_sqlx_error,
     postgres::{
-        query::{contains_pattern, order_by},
+        query::{Where, contains_pattern, order_by},
         tx::begin_as,
     },
 };
@@ -44,7 +44,6 @@ const PERMISSION_CODES_FOR_USER: &str = r#"
     JOIN roles r ON r.id = ur.role_id
     WHERE ur.user_id = $1
       AND r.status = 'ACTIVE'
-      AND r.deleted_at IS NULL
 "#;
 
 const ASSIGNABLE_ROLES: &str = r#"
@@ -58,7 +57,6 @@ const ASSIGNABLE_ROLES: &str = r#"
     LEFT JOIN permissions p ON p.id = rp.permission_id
     WHERE r.id = ANY($1)
       AND r.status = 'ACTIVE'
-      AND r.deleted_at IS NULL
     GROUP BY r.id
 "#;
 
@@ -132,12 +130,13 @@ impl TryFrom<RoleRow> for RoleRecord {
 }
 
 fn push_role_filters(qb: &mut QueryBuilder<Postgres>, f: &RoleFilter) {
-    qb.push(" WHERE r.deleted_at IS NULL");
+    let mut cond = Where::default();
     if let Some(status) = f.status {
-        qb.push(" AND r.status = ").push_bind(status.as_str());
+        cond.next(qb).push("r.status = ").push_bind(status.as_str());
     }
     if let Some(q) = &f.q {
-        qb.push(" AND r.name ILIKE ")
+        cond.next(qb)
+            .push("r.name ILIKE ")
             .push_bind(contains_pattern(q))
             .push(" ESCAPE '\\'");
     }
@@ -165,7 +164,7 @@ async fn fetch_role<'e, E>(executor: E, id: uuid::Uuid) -> Result<Option<RoleRec
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let sql = format!("{SELECT_ROLE_RECORD} WHERE r.id = $1 AND r.deleted_at IS NULL");
+    let sql = format!("{SELECT_ROLE_RECORD} WHERE r.id = $1");
     let row: Option<RoleRow> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(executor)
@@ -257,7 +256,7 @@ impl RoleAdminRepo for PgRoleRepo {
     ) -> Result<Option<RoleRecord>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
         let locked: Option<i32> =
-            sqlx::query_scalar("SELECT 1 FROM roles WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
+            sqlx::query_scalar("SELECT 1 FROM roles WHERE id = $1 FOR UPDATE")
                 .bind(id)
                 .fetch_optional(&mut *tx)
                 .await
@@ -290,11 +289,11 @@ impl RoleAdminRepo for PgRoleRepo {
         Ok(record)
     }
 
-    async fn soft_delete(&self, id: uuid::Uuid, actor: &str) -> Result<RoleDeletion, RepoError> {
+    async fn delete(&self, id: uuid::Uuid, actor: &str) -> Result<RoleDeletion, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
         // Khoá dòng role: gán role này cho user (ASSIGN_ROLES ... FOR SHARE) phải chờ.
         let code: Option<Option<String>> =
-            sqlx::query_scalar("SELECT code FROM roles WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
+            sqlx::query_scalar("SELECT code FROM roles WHERE id = $1 FOR UPDATE")
                 .bind(id)
                 .fetch_optional(&mut *tx)
                 .await
@@ -319,11 +318,20 @@ impl RoleAdminRepo for PgRoleRepo {
             });
         }
 
-        sqlx::query("UPDATE roles SET deleted_at = NOW() WHERE id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(map_sqlx_error)?;
+        // Còn lại chỉ là lượt gán của user đã xoá mềm (không khôi phục được) → xoá cùng role.
+        // Audit ghi lại từng dòng bị xoá.
+        for sql in [
+            "DELETE FROM user_roles WHERE role_id = $1",
+            "DELETE FROM role_permissions WHERE role_id = $1",
+            "DELETE FROM roles WHERE id = $1",
+        ] {
+            match sqlx::query(sql).bind(id).execute(&mut *tx).await.map_err(map_sqlx_error) {
+                Ok(_) => {}
+                // Bảng khác (thêm sau) còn trỏ tới role → không xoá được.
+                Err(RepoError::ForeignKeyViolation(_)) => return Ok(RoleDeletion::Referenced),
+                Err(e) => return Err(e),
+            }
+        }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(RoleDeletion::Deleted)
     }

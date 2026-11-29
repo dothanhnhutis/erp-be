@@ -35,12 +35,12 @@ enum Command {
         #[arg(long)]
         revert: bool,
     },
-    /// Đồng bộ permission + role hệ thống (idempotent, chạy mỗi lần deploy)
+    /// Đồng bộ permission, role hệ thống và đơn vị tính chuẩn (idempotent, chạy mỗi lần deploy)
     System,
     /// Tạo super admin đầu tiên nếu chưa có (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD)
     Admin,
-    /// Tạo bucket public nếu chưa có (STORAGE_*). Dành cho emulator S3 khi dev; trên R2 bucket
-    /// tạo ở dashboard và token chỉ có quyền đọc/ghi object.
+    /// Tạo bucket public và private nếu chưa có (STORAGE_*). Dành cho emulator S3 khi dev; trên
+    /// R2 bucket tạo ở dashboard và token chỉ có quyền đọc/ghi object.
     Storage,
     /// Dữ liệu giả cho dev (cấm khi APP_ENV=production)
     #[cfg(feature = "dev-fixtures")]
@@ -115,10 +115,20 @@ async fn main() -> Result<()> {
 async fn storage() -> Result<()> {
     let cfg = StorageConfig::from_env()?;
     let created = S3Storage::new(&cfg)
-        .ensure_public_bucket()
+        .ensure_buckets()
         .await
-        .with_context(|| format!("không tạo được bucket {} ({})", cfg.public_bucket, cfg.endpoint))?;
-    tracing::info!(bucket = %cfg.public_bucket, created, "storage: bucket public sẵn sàng");
+        .with_context(|| {
+            format!(
+                "không tạo được bucket {} / {} ({})",
+                cfg.public_bucket, cfg.private_bucket, cfg.endpoint
+            )
+        })?;
+    tracing::info!(
+        public = %cfg.public_bucket,
+        private = %cfg.private_bucket,
+        ?created,
+        "storage: bucket sẵn sàng"
+    );
     Ok(())
 }
 
@@ -186,7 +196,10 @@ async fn system(pool: &PgPool) -> Result<()> {
         orphan_permissions = report.orphan_permissions.len(),
         roles_created = report.roles_created,
         grants_added = report.grants_added,
-        "system: đã đồng bộ permission + role hệ thống"
+        uoms_created = report.uoms_created,
+        uoms_conflicting = report.uoms_conflicting.len(),
+        orphan_uoms = report.orphan_uoms.len(),
+        "system: đã đồng bộ permission, role hệ thống và đơn vị tính chuẩn"
     );
     Ok(())
 }

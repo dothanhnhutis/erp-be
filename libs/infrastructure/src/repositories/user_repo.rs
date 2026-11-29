@@ -64,11 +64,10 @@ const ASSIGN_ROLES: &str = r#"
     FROM roles r
     WHERE r.id = ANY($2)
       AND r.status = 'ACTIVE'
-      AND r.deleted_at IS NULL
     FOR SHARE OF r
 "#;
 
-/// User + vai trò (chưa xoá) dạng JSON, sắp theo tên vai trò. Ghép thêm WHERE / ORDER BY.
+/// User + vai trò dạng JSON, sắp theo tên vai trò. Ghép thêm WHERE / ORDER BY.
 const SELECT_USER_WITH_ROLES: &str = r#"
     SELECT u.id, u.email, u.password_hash, u.username, u.status,
            u.deactivated_at, u.created_at, u.updated_at,
@@ -82,7 +81,7 @@ const SELECT_USER_WITH_ROLES: &str = r#"
                ) AS roles
         FROM user_roles ur
         JOIN roles ro ON ro.id = ur.role_id
-        WHERE ur.user_id = u.id AND ro.deleted_at IS NULL
+        WHERE ur.user_id = u.id
     ) r ON TRUE
     LEFT JOIN LATERAL (
         SELECT ua.file_id, f.destination

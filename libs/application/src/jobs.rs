@@ -15,6 +15,13 @@ pub mod topics {
     pub const EMAIL_PASSWORD_CHANGED: &str = "email.password_changed";
     /// Xoá file khỏi bucket public (`domain::outbox::DeletePublicObjectsJob`).
     pub use domain::outbox::STORAGE_DELETE_PUBLIC;
+    /// Xoá file khỏi bucket private (`domain::outbox::DeletePrivateObjectsJob`).
+    pub use domain::outbox::STORAGE_DELETE_PRIVATE;
+
+    /// Gửi email cho người nhận của một thông báo (`domain::outbox::NotificationEmailJob`).
+    pub use domain::outbox::EMAIL_NOTIFICATION;
+    /// Tạo thông báo trong app (`domain::outbox::CreateNotificationJob`).
+    pub use domain::outbox::NOTIFICATION_CREATE;
 
     /// Mọi topic worker phải khai báo queue và consume.
     pub const ALL: &[&str] = &[
@@ -22,6 +29,9 @@ pub mod topics {
         EMAIL_PASSWORD_RESET,
         EMAIL_PASSWORD_CHANGED,
         STORAGE_DELETE_PUBLIC,
+        STORAGE_DELETE_PRIVATE,
+        NOTIFICATION_CREATE,
+        EMAIL_NOTIFICATION,
     ];
 }
 

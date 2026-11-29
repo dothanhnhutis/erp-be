@@ -7,3 +7,4 @@ pub mod pagination;
 pub mod permissions;
 pub mod repositories;
 pub mod storage;
+pub mod uoms;

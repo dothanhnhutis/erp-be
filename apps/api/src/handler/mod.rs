@@ -1,3 +1,9 @@
 pub mod auth;
+pub mod catalog;
+pub mod notification;
+pub mod purchasing;
 pub mod role;
+pub mod stock;
+pub mod upload;
 pub mod user;
+pub mod warehouse;

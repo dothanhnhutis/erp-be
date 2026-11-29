@@ -4,8 +4,25 @@ use redis::ServerErrorKind;
 use redis::{self};
 use sqlx::error::ErrorKind;
 
+/// SQLSTATE `restrict_violation`: khoá ngoại `ON DELETE/UPDATE RESTRICT` chặn. sqlx không xếp
+/// mã này vào `ErrorKind::ForeignKeyViolation` (chỉ `23503`, của NO ACTION) nên phải tự nhận.
+const RESTRICT_VIOLATION: &str = "23001";
+
+/// SQLSTATE `numeric_value_out_of_range`: số vượt độ chính xác của cột `NUMERIC` (vd tổng tiền
+/// do trigger cộng dồn, cột generated).
+const NUMERIC_VALUE_OUT_OF_RANGE: &str = "22003";
+
 pub fn map_sqlx_error(err: sqlx::Error) -> RepoError {
     if let Some(db) = err.as_database_error() {
+        match db.code().as_deref() {
+            Some(RESTRICT_VIOLATION) => {
+                return RepoError::ForeignKeyViolation(
+                    db.constraint().unwrap_or_default().to_owned(),
+                );
+            }
+            Some(NUMERIC_VALUE_OUT_OF_RANGE) => return RepoError::NumericOverflow,
+            _ => {}
+        }
         match db.kind() {
             ErrorKind::UniqueViolation => {
                 return RepoError::UniqueViolation(db.constraint().unwrap_or_default().to_owned());

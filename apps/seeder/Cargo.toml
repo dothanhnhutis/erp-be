@@ -17,6 +17,7 @@ application.workspace = true
 domain.workspace = true
 
 sqlx.workspace = true
+rust_decimal.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 dotenvy.workspace = true

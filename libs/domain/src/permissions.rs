@@ -54,6 +54,43 @@ define_permissions! {
     RoleCreate        => ROLE_CREATE         : "Tạo vai trò";
     RoleUpdate        => ROLE_UPDATE         : "Cập nhật vai trò và quyền của vai trò";
     RoleDelete        => ROLE_DELETE         : "Xoá vai trò";
+
+    WarehouseView     => WAREHOUSE_VIEW      : "Xem kho, khu vực, vị trí";
+    WarehouseCreate   => WAREHOUSE_CREATE    : "Tạo kho, khu vực, vị trí";
+    WarehouseUpdate   => WAREHOUSE_UPDATE    : "Cập nhật, bật/tắt kho, khu vực, vị trí";
+    WarehouseDelete   => WAREHOUSE_DELETE    : "Xoá kho, khu vực, vị trí chưa được sử dụng";
+
+    ItemView          => ITEM_VIEW           : "Xem hàng hoá, đơn vị tính, quy đổi; xem ảnh, tải tài liệu (MSDS, TDS...)";
+    ItemCreate        => ITEM_CREATE         : "Tạo hàng hoá, đơn vị tính";
+    ItemUpdate        => ITEM_UPDATE         : "Cập nhật, bật/tắt hàng hoá, đơn vị tính; khai báo quy đổi; upload, sửa, xoá ảnh và tài liệu";
+    ItemDelete        => ITEM_DELETE         : "Xoá hàng hoá, đơn vị tính chưa được sử dụng";
+
+    VendorView        => VENDOR_VIEW         : "Xem nhà cung cấp và danh sách hàng của nhà cung cấp";
+    VendorCreate      => VENDOR_CREATE       : "Tạo nhà cung cấp";
+    VendorUpdate      => VENDOR_UPDATE       : "Cập nhật, bật/tắt nhà cung cấp; sửa danh sách hàng của nhà cung cấp";
+    VendorDelete      => VENDOR_DELETE       : "Xoá nhà cung cấp chưa có phiếu mua hàng";
+
+    PurchaseOrderView    => PURCHASE_ORDER_VIEW    : "Xem phiếu mua hàng";
+    PurchaseOrderCreate  => PURCHASE_ORDER_CREATE  : "Tạo phiếu mua hàng";
+    PurchaseOrderUpdate  => PURCHASE_ORDER_UPDATE  : "Sửa phiếu mua hàng nháp và các dòng; sửa ngày giao, ghi chú phiếu đã xác nhận";
+    PurchaseOrderDelete  => PURCHASE_ORDER_DELETE  : "Xoá phiếu mua hàng nháp";
+    PurchaseOrderConfirm => PURCHASE_ORDER_CONFIRM : "Xác nhận (duyệt) và huỷ phiếu mua hàng";
+
+    StockView         => STOCK_VIEW          : "Xem tồn kho, sổ kho, thẻ kho, báo cáo nhập – xuất – tồn; xem lô, lô NCC, tải COA";
+    LotUpdate         => LOT_UPDATE          : "Tạo, sửa, xoá lô NCC; upload COA; gắn lô NCC cho lô";
+    LotQc             => LOT_QC              : "Duyệt / loại / tạm giữ lô (QC); nhận thông báo lô chờ kiểm nghiệm";
+
+    StockOpeningView   => STOCK_OPENING_VIEW   : "Xem phiếu tồn đầu kỳ";
+    StockOpeningCreate => STOCK_OPENING_CREATE : "Tạo phiếu tồn đầu kỳ";
+    StockOpeningUpdate => STOCK_OPENING_UPDATE : "Sửa phiếu tồn đầu kỳ nháp và các dòng";
+    StockOpeningDelete => STOCK_OPENING_DELETE : "Xoá phiếu tồn đầu kỳ nháp";
+    StockOpeningPost   => STOCK_OPENING_POST   : "Ghi sổ và huỷ phiếu tồn đầu kỳ (tạo lô, ghi tồn và giá vốn)";
+
+    GoodsReceiptView   => GOODS_RECEIPT_VIEW   : "Xem phiếu nhập kho; tải file hoá đơn";
+    GoodsReceiptCreate => GOODS_RECEIPT_CREATE : "Tạo phiếu nhập kho (theo phiếu mua hàng hoặc mua trực tiếp)";
+    GoodsReceiptUpdate => GOODS_RECEIPT_UPDATE : "Sửa phiếu nhập kho nháp và các dòng; khai báo lô NCC kèm dòng; sửa số hoá đơn, upload file hoá đơn";
+    GoodsReceiptDelete => GOODS_RECEIPT_DELETE : "Xoá phiếu nhập kho nháp";
+    GoodsReceiptPost   => GOODS_RECEIPT_POST   : "Ghi sổ và huỷ phiếu nhập kho (tạo lô, ghi tồn và giá vốn, cập nhật số đã nhận của phiếu mua hàng)";
 }
 
 /// Role hệ thống: định danh bằng `roles.code` (NOT NULL), id do DB sinh.

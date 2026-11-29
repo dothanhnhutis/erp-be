@@ -22,6 +22,8 @@ use crate::{
 pub const ROLE_NOT_FOUND: &str = "Không tìm thấy vai trò";
 pub const ROLE_NAME_REQUIRED: &str = "Vui lòng nhập tên vai trò";
 pub const PERMISSION_ESCALATION: &str = "Không thể cấp quyền vượt quá quyền của bạn";
+pub const ROLE_REFERENCED: &str =
+    "Vai trò đang được dữ liệu khác tham chiếu; hãy vô hiệu hoá thay vì xoá";
 pub const ROLE_TOO_POWERFUL: &str =
     "Không thể thao tác trên vai trò có quyền vượt quá quyền của bạn";
 
@@ -30,7 +32,7 @@ pub const ROLE_TOO_POWERFUL: &str =
 /// - Chống leo thang: chỉ tạo / sửa / xoá vai trò có tập quyền (cũ và mới) ⊆ quyền của actor.
 /// - Vai trò hệ thống (`code` có giá trị): chỉ đổi tên + mô tả.
 /// - Đổi quyền / trạng thái → `bump_version` cache quyền: mọi user có vai trò này nhận quyền mới ngay.
-/// - Xoá: chặn khi còn user (chưa xoá) đang được gán.
+/// - Xoá thật (lịch sử còn trong audit_logs): chặn khi còn user (chưa xoá) đang được gán.
 pub struct RoleService<RR, PC>
 where
     RR: RoleAdminRepo,
@@ -151,9 +153,9 @@ where
         }
         ensure_within(actor, &current)?;
 
-        match self.repo.soft_delete(id, &actor.audit_id()).await? {
+        match self.repo.delete(id, &actor.audit_id()).await? {
             RoleDeletion::Deleted => {
-                tracing::info!(actor = %actor.audit_id(), role_id = %id, "đã xoá mềm vai trò");
+                tracing::info!(actor = %actor.audit_id(), role_id = %id, "đã xoá vai trò");
                 Ok(())
             }
             RoleDeletion::NotFound => Err(AppError::NotFound(ROLE_NOT_FOUND.into())),
@@ -161,6 +163,7 @@ where
             RoleDeletion::InUse { users } => Err(AppError::Conflict(format!(
                 "Vai trò đang được gán cho {users} người dùng; hãy gỡ vai trò khỏi họ trước khi xoá"
             ))),
+            RoleDeletion::Referenced => Err(AppError::Conflict(ROLE_REFERENCED.into())),
         }
     }
 
@@ -296,7 +299,7 @@ mod tests {
             self.patches.lock().unwrap().push(patch);
             Ok(self.role.clone())
         }
-        async fn soft_delete(&self, _: Uuid, _: &str) -> Result<RoleDeletion, RepoError> {
+        async fn delete(&self, _: Uuid, _: &str) -> Result<RoleDeletion, RepoError> {
             Ok(self.deletion.unwrap_or(RoleDeletion::Deleted))
         }
         async fn list_permissions(&self) -> Result<Vec<PermissionInfo>, RepoError> {
@@ -471,6 +474,16 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(&err, AppError::Conflict(m) if m.contains("3 người dùng")), "{err:?}");
+
+        let referenced = FakeRoles {
+            deletion: Some(RoleDeletion::Referenced),
+            ..with_role(record(None, &[]))
+        };
+        let err = service(referenced)
+            .delete(grant(&actor), &actor, Uuid::now_v7())
+            .await
+            .unwrap_err();
+        assert!(matches!(&err, AppError::Conflict(m) if m == ROLE_REFERENCED), "{err:?}");
 
         let err = service(FakeRoles::default())
             .delete(grant(&actor), &actor, Uuid::now_v7())

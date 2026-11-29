@@ -1,5 +1,15 @@
 pub mod cached_session;
+pub mod currency;
+pub mod goods_receipt;
+pub mod item;
+pub mod item_file;
+pub mod notification;
 pub mod password_token;
+pub mod purchase_order;
 pub mod role;
 pub mod session;
+pub mod stock;
+pub mod stock_opening;
 pub mod user;
+pub mod vendor;
+pub mod warehouse;

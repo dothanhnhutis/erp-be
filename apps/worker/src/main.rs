@@ -1,5 +1,5 @@
 //! erp-worker: chuyển `outbox_events` lên RabbitMQ (relay) và xử lý job (email kích hoạt,
-//! đặt lại mật khẩu, báo đã đổi mật khẩu...).
+//! đặt lại mật khẩu, báo đã đổi mật khẩu, tạo thông báo trong app + publish lên Redis...).
 //!
 //! ```text
 //! Postgres outbox ──relay──▶ RabbitMQ erp.jobs ──consumer──▶ jobs::dispatch ──▶ SMTP
@@ -18,14 +18,19 @@ use anyhow::{Context, Result, anyhow};
 use application::{
     jobs::topics,
     services::{
-        activation_service::ActivationService, password_reset_service::PasswordResetService,
+        activation_service::ActivationService, notification::NotificationDispatcher,
+        password_reset_service::PasswordResetService,
     },
 };
 use infrastructure::{
+    cache::connect::init_redis,
     mail::build_mailer,
-    messaging::rabbitmq,
+    messaging::{notification_bus::RedisNotificationPublisher, rabbitmq},
     postgres::pool::create_db_pool,
-    repositories::{password_token_repo::PgPasswordTokenRepo, user_repo::PgUserRepo},
+    repositories::{
+        notification::PgNotificationRepo, password_token_repo::PgPasswordTokenRepo,
+        user_repo::PgUserRepo,
+    },
     storage::s3::S3Storage,
 };
 use lapin::{Connection, options::ConfirmSelectOptions};
@@ -55,6 +60,10 @@ async fn main() -> Result<()> {
         .context("kết nối database")?;
     // Cấu hình mail sai → dừng ngay lúc khởi động, không đợi tới lúc gửi.
     let mailer = build_mailer(&config.mail).context("cấu hình gửi mail")?;
+    // Publish thông báo trong app; `ConnectionManager` tự kết nối lại khi Redis tạm mất.
+    let redis = init_redis(&config.redis_url)
+        .await
+        .context("kết nối Redis")?;
 
     let ctx = Arc::new(JobContext {
         activation: ActivationService::new(
@@ -64,6 +73,10 @@ async fn main() -> Result<()> {
         password_reset: PasswordResetService::new(
             PgUserRepo::new(pool.clone()),
             PgPasswordTokenRepo::new(pool.clone()),
+        ),
+        notifications: NotificationDispatcher::new(
+            PgNotificationRepo::new(pool.clone()),
+            RedisNotificationPublisher::new(redis),
         ),
         mailer,
         storage: S3Storage::new(&config.storage),

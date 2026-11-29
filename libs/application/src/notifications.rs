@@ -133,6 +133,70 @@ pub fn password_changed_email(to: &str, changed_at: DateTime<Utc>) -> EmailMessa
     }
 }
 
+/// Link mở trang chứng từ của thông báo trên erp-web: `{web_app_url}{path}`.
+pub fn notification_url(web_app_url: &str, path: &str) -> String {
+    format!("{}{path}", web_app_url.trim_end_matches('/'))
+}
+
+/// Email cho một thông báo trong app: tiêu đề = tiêu đề thông báo, nút mở chứng từ (nếu có).
+pub fn notification_email(
+    to: &str,
+    username: Option<&str>,
+    title: &str,
+    body: &str,
+    url: Option<&str>,
+) -> EmailMessage {
+    let greeting = match username {
+        Some(name) if !name.trim().is_empty() => format!("Xin chào {},", name.trim()),
+        _ => "Xin chào,".to_owned(),
+    };
+    let link_text = url
+        .map(|u| format!("Mở chứng từ: {u}\n\n"))
+        .unwrap_or_default();
+    let text = format!(
+        "{greeting}\n\n\
+         {title}\n\n\
+         {body}\n\n\
+         {link_text}\
+         Bạn nhận email này vì đang bật email cho loại thông báo này. \
+         Tắt trong phần Tuỳ chọn thông báo của ERP.\n"
+    );
+
+    let (greeting_h, title_h, body_h) = (
+        escape_html(&greeting),
+        escape_html(title),
+        escape_html(body),
+    );
+    let button = url
+        .map(|u| {
+            let u = escape_html(u);
+            format!(
+                r#"<p><a href="{u}" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px">Mở chứng từ</a></p>
+  <p>Hoặc mở liên kết: <a href="{u}">{u}</a></p>"#
+            )
+        })
+        .unwrap_or_default();
+    let html = format!(
+        r#"<!doctype html>
+<html lang="vi">
+<body style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;line-height:1.5">
+  <p>{greeting_h}</p>
+  <p><strong>{title_h}</strong></p>
+  <p style="white-space:pre-line">{body_h}</p>
+  {button}
+  <p style="color:#6b7280;font-size:13px">Bạn nhận email này vì đang bật email cho loại thông báo này. Tắt trong phần Tuỳ chọn thông báo của ERP.</p>
+</body>
+</html>"#
+    );
+
+    EmailMessage {
+        to: to.to_owned(),
+        subject: title.to_owned(),
+        html,
+        text,
+    }
+}
+
 fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -183,6 +247,28 @@ mod tests {
         assert!(msg.html.contains(&format!(r#"href="{url}""#)));
         assert!(msg.html.contains("a&lt;b&gt;@erp.vn"));
         assert!(msg.text.contains("30 phút"));
+    }
+
+    #[test]
+    fn notification_email_links_document_and_escapes_html() {
+        let url = notification_url("https://erp.vn/", "/goods-receipts/abc");
+        assert_eq!(url, "https://erp.vn/goods-receipts/abc");
+        let msg = notification_email(
+            "qc@erp.vn",
+            Some("Lan"),
+            "2 lô chờ kiểm nghiệm – phiếu nhập GR2611-0001",
+            "LOT2611-0001 <GLY>",
+            Some(&url),
+        );
+        assert_eq!(msg.subject, "2 lô chờ kiểm nghiệm – phiếu nhập GR2611-0001");
+        assert!(msg.text.starts_with("Xin chào Lan,"));
+        assert!(msg.text.contains(&url));
+        assert!(msg.html.contains(&format!(r#"href="{url}""#)));
+        assert!(msg.html.contains("LOT2611-0001 &lt;GLY&gt;"));
+
+        let plain = notification_email("qc@erp.vn", None, "T", "B", None);
+        assert!(plain.text.starts_with("Xin chào,"));
+        assert!(!plain.html.contains("href="));
     }
 
     #[test]

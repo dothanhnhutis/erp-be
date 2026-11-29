@@ -2,6 +2,7 @@
 //! Bootstrap admin và dữ liệu giả nằm ở `apps/seeder`.
 
 pub mod system;
+pub mod uoms;
 
 use sqlx::{Postgres, Transaction};
 

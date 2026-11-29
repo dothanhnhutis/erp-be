@@ -60,7 +60,7 @@ pub async fn update_role_handler(
     ))
 }
 
-/// `DELETE /roles/{id}` — xoá mềm → 204; còn user đang dùng → 409.
+/// `DELETE /roles/{id}` — xoá thật → 204; còn user đang dùng → 409.
 pub async fn delete_role_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

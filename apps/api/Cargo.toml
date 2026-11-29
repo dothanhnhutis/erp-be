@@ -17,6 +17,7 @@ ipnet.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 tokio.workspace = true
+futures-lite.workspace = true
 tower-http.workspace = true
 sqlx.workspace = true
 

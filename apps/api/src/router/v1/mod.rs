@@ -1,6 +1,11 @@
 mod auth;
+mod item;
+mod notification;
+mod purchasing;
 mod role;
+mod stock;
 mod user;
+mod warehouse;
 
 use crate::{middlewares::auth_middleware, state::AppState};
 use axum::{Router, extract::FromRef, middleware::from_fn_with_state};
@@ -16,6 +21,26 @@ where
         .nest("/users", user::create_routes(state.clone()))
         .nest("/roles", role::create_routes())
         .nest("/permissions", role::create_permission_routes())
+        .nest("/warehouse", warehouse::create_routes())
+        .nest("/uoms", item::create_uom_routes())
+        .nest("/items", item::create_item_routes(state.clone()))
+        .nest("/vendors", purchasing::create_vendor_routes())
+        .nest(
+            "/purchase-orders",
+            purchasing::create_purchase_order_routes(),
+        )
+        .nest("/stock", stock::create_stock_routes())
+        .nest("/lots", stock::create_lot_routes())
+        .nest(
+            "/vendor-lots",
+            stock::create_vendor_lot_routes(state.clone()),
+        )
+        .nest("/stock-openings", stock::create_stock_opening_routes())
+        .nest(
+            "/goods-receipts",
+            stock::create_goods_receipt_routes(state.clone()),
+        )
+        .nest("/notifications", notification::create_notification_routes())
         .nest("/auth", auth::create_private_routes())
         .route_layer(from_fn_with_state(state, auth_middleware::require_auth));
 

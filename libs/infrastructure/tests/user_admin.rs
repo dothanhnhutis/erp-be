@@ -277,7 +277,7 @@ async fn update_replaces_roles_and_rejects_unassignable(pool: PgPool) {
     assert_eq!(updated.roles.iter().map(|r| r.id).collect::<Vec<_>>(), [r2]);
 
     // Vai trò đã xoá → không gán được, toàn bộ thay đổi rollback.
-    sqlx::query("UPDATE roles SET deleted_at = NOW() WHERE id = $1")
+    sqlx::query("DELETE FROM roles WHERE id = $1")
         .bind(r1)
         .execute(&pool)
         .await
@@ -452,7 +452,7 @@ async fn assigning_waits_for_role_deletion_then_fails(pool: PgPool) {
         .execute(&mut *deleting)
         .await
         .unwrap();
-    sqlx::query("UPDATE roles SET deleted_at = NOW() WHERE id = $1")
+    sqlx::query("DELETE FROM roles WHERE id = $1")
         .bind(role)
         .execute(&mut *deleting)
         .await

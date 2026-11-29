@@ -1,3 +1,12 @@
+pub mod goods_receipt;
+pub mod item;
+pub mod item_file;
+pub mod notification;
+pub mod purchasing;
+pub mod stock;
+pub mod stock_opening;
+pub mod warehouse;
+
 use chrono::{DateTime, Utc};
 
 use serde::Deserialize;
@@ -39,6 +48,10 @@ pub enum RepoError {
     #[error("vi phạm ràng buộc kiểm tra: {0}")]
     CheckViolation(String), // mang tên constraint, vd CHK_ROLES_SYSTEM_PROTECTED
 
+    /// Số vượt độ chính xác của cột `NUMERIC` (SQLSTATE 22003), vd tổng tiền do trigger cộng dồn.
+    #[error("giá trị số vượt giới hạn")]
+    NumericOverflow,
+
     #[error("dữ liệu không hợp lệ: {0}")]
     Mapping(#[from] DomainError), // row -> entity fail (vd InvalidUserStatus)
 
@@ -57,7 +70,7 @@ pub trait UserRepo {
         id: uuid::Uuid,
     ) -> impl Future<Output = Result<Option<User>, RepoError>> + Send;
 
-    /// Một transaction: tạo user PENDING_PASSWORD, gán role (chỉ role ACTIVE, chưa xoá)
+    /// Một transaction: tạo user PENDING_PASSWORD, gán role (chỉ role ACTIVE)
     /// và ghi `outbox`. `actor` ghi vào audit (`ich_app.current_user_id`).
     ///
     /// - Role không còn gán được → `RepoError::ForeignKeyViolation(FK_USER_ROLES_ROLE)`.
@@ -139,7 +152,7 @@ pub struct UserFilter {
     pub sort: Vec<SortKey<UserSort>>,
 }
 
-/// Vai trò (chưa xoá) mà user đang được gán.
+/// Vai trò mà user đang được gán.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleRef {
     pub id: Uuid,
@@ -374,6 +387,8 @@ pub enum RoleDeletion {
     System,
     /// Còn `users` người dùng (chưa xoá) đang được gán.
     InUse { users: u64 },
+    /// Bảng khác còn trỏ tới vai trò (khoá ngoại chặn xoá).
+    Referenced,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,7 +398,7 @@ pub struct PermissionInfo {
 }
 
 pub trait RoleAdminRepo: Send + Sync {
-    /// Chỉ vai trò chưa xoá. Thứ tự: các khoá `sort`, rồi `id` cùng chiều khoá đầu.
+    /// Thứ tự: các khoá `sort`, rồi `id` cùng chiều khoá đầu.
     fn list(
         &self,
         filter: &RoleFilter,
@@ -400,7 +415,7 @@ pub trait RoleAdminRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<RoleRecord, RepoError>> + Send;
 
-    /// `None` nếu không tồn tại / đã xoá. Vai trò hệ thống bị DB chặn đổi trạng thái →
+    /// `None` nếu không tồn tại. Vai trò hệ thống bị DB chặn đổi trạng thái →
     /// `CheckViolation(CHK_ROLES_SYSTEM_PROTECTED)`.
     fn update(
         &self,
@@ -409,8 +424,9 @@ pub trait RoleAdminRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<Option<RoleRecord>, RepoError>> + Send;
 
-    /// Khoá dòng role, đếm user (chưa xoá) đang dùng, rồi mới đặt `deleted_at`.
-    fn soft_delete(
+    /// Xoá thật (lịch sử còn trong audit_logs). Khoá dòng role, đếm user (chưa xoá) đang được
+    /// gán; không còn ai thì xoá role cùng `role_permissions` và lượt gán của user đã xoá mềm.
+    fn delete(
         &self,
         id: Uuid,
         actor: &str,
@@ -494,13 +510,13 @@ pub mod revoke_reason {
 
 pub trait RoleRepo: Send + Sync {
     /// Mã permission của một user (JOIN user_roles→role_permissions→permissions),
-    /// chỉ tính role đang ACTIVE và chưa xoá mềm.
+    /// chỉ tính role đang ACTIVE.
     fn find_permission_codes_for_user(
         &self,
         user_id: uuid::Uuid,
     ) -> impl Future<Output = Result<Vec<String>, RepoError>> + Send;
 
-    /// Các role trong `ids` còn gán được (ACTIVE, chưa xoá mềm) kèm mã permission của từng role.
+    /// Các role trong `ids` còn gán được (tồn tại, ACTIVE) kèm mã permission của từng role.
     /// Id không tồn tại / không gán được sẽ vắng mặt trong kết quả.
     fn find_assignable(
         &self,

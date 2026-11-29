@@ -11,9 +11,17 @@ pub struct SyncReport {
     pub roles_created: u64,
     /// Số cặp role_permissions được gán thêm.
     pub grants_added: u64,
+    /// Số đơn vị tính chuẩn được tạo mới.
+    pub uoms_created: u64,
+    /// Mã đơn vị chuẩn đã có trong DB nhưng không phải đơn vị hệ thống, hoặc khác nhóm / tỉ lệ
+    /// — KHÔNG tự sửa, chỉ báo.
+    pub uoms_conflicting: Vec<String>,
+    /// Đơn vị hệ thống có trong DB nhưng không còn trong code — KHÔNG tự xoá, chỉ báo.
+    pub orphan_uoms: Vec<String>,
 }
 
-/// Đồng bộ danh mục permission + role hệ thống từ `domain::permissions` xuống DB.
+/// Đồng bộ danh mục permission + role hệ thống (`domain::permissions`) và đơn vị tính chuẩn
+/// (`domain::uoms`) xuống DB.
 /// Idempotent, chạy trong 1 transaction, an toàn khi chạy lại mỗi lần deploy.
 pub async fn sync_system(pool: &PgPool) -> Result<SyncReport, sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -78,6 +86,12 @@ pub async fn sync_system(pool: &PgPool) -> Result<SyncReport, sqlx::Error> {
             .rows_affected();
         }
     }
+
+    // 3. Đơn vị tính chuẩn.
+    let uoms = super::uoms::sync_standard_uoms(&mut tx).await?;
+    report.uoms_created = uoms.created;
+    report.uoms_conflicting = uoms.conflicting;
+    report.orphan_uoms = uoms.orphans;
 
     tx.commit().await?;
     Ok(report)

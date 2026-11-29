@@ -32,7 +32,10 @@ sqlx = { version = "0.9.0", features = [
     "chrono",
     "json",
     "macros",
+    "rust_decimal",
 ] }
+# Số thập phân chính xác cho cột NUMERIC (tỉ lệ / hệ số quy đổi đơn vị tính)
+rust_decimal = "1.43.0"
 
 # 3. Serialization & Validation
 serde = { version = "1.0.229", features = ["derive"] }

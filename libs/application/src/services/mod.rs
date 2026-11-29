@@ -2,11 +2,17 @@ pub mod account_service;
 pub mod activation_service;
 pub mod auth_service;
 pub mod avatar_service;
+pub mod catalog;
 pub mod guards;
+pub mod master_data;
+pub mod notification;
 pub mod password_reset_service;
+pub mod purchasing;
 pub mod role_service;
 pub mod session_service;
+pub mod stock;
 pub mod user_service;
+pub mod warehouse;
 
 use chrono::{DateTime, Utc};
 use domain::entities::user::User;

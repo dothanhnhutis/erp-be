@@ -6,40 +6,65 @@ use application::services::{
     avatar_service::AvatarService,
     activation_service::ActivationService,
     auth_service::{AuthService, AuthServiceInit},
+    catalog::{item::ItemService, item_file::ItemFileService, uom::UomService},
+    notification::NotificationService,
     password_reset_service::PasswordResetService,
+    purchasing::{purchase_order::PurchaseOrderService, vendor::VendorService},
     role_service::RoleService,
     session_service::SessionService,
+    stock::{
+        lot::LotService, opening::StockOpeningService, query::StockQueryService,
+        receipt::GoodsReceiptService, vendor_lot::VendorLotService,
+    },
     user_service::UserService,
+    warehouse::{bin::BinService, location::LocationService, zone::ZoneService},
 };
 use axum::extract::FromRef;
+use tokio::sync::watch;
 
 use infrastructure::{
     cache::{
         connect::init_redis, permission::RedisPermissionCache, rate_limit::RedisRateLimiter,
         session::RedisSessionCache,
     },
+    messaging::notification_bus::{RedisNotificationPublisher, spawn_subscriber},
     postgres::pool::create_db_pool,
     repositories::{
-        avatar_repo::PgAvatarRepo, password_token_repo::PgPasswordTokenRepo,
-        role_repo::PgRoleRepo, session_repo::PgSessionRepo, user_repo::PgUserRepo,
+        avatar_repo::PgAvatarRepo,
+        catalog::{item::PgItemRepo, item_file::PgItemFileRepo, uom::PgUomRepo},
+        notification::PgNotificationRepo,
+        password_token_repo::PgPasswordTokenRepo,
+        purchasing::{purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo},
+        role_repo::PgRoleRepo,
+        session_repo::PgSessionRepo,
+        stock::{
+            lot::PgLotRepo, opening::PgStockOpeningRepo, query::PgStockQueryRepo,
+            receipt::PgGoodsReceiptRepo, vendor_lot::PgVendorLotRepo,
+        },
+        user_repo::PgUserRepo,
+        warehouse::{bin::PgBinRepo, location::PgLocationRepo, zone::PgZoneRepo},
     },
     storage::s3::S3Storage,
 };
 use shared::config::{AppConfig, SessionConfig, TokenConfig};
 
+use crate::notifications::hub::NotificationHub;
+
+pub type AppAuthService = AuthService<
+    PgUserRepo,
+    PgSessionRepo,
+    PgRoleRepo,
+    RedisSessionCache,
+    RedisPermissionCache,
+    RedisRateLimiter,
+>;
+
+pub type NotificationSvc = NotificationService<PgNotificationRepo, RedisNotificationPublisher>;
+
 #[derive(Clone, FromRef)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
-    pub auth_service: Arc<
-        AuthService<
-            PgUserRepo,
-            PgSessionRepo,
-            PgRoleRepo,
-            RedisSessionCache,
-            RedisPermissionCache,
-            RedisRateLimiter,
-        >,
-    >,
+    pub auth_service: Arc<AppAuthService>,
     pub user_service: Arc<UserService<PgUserRepo, PgRoleRepo, RedisPermissionCache>>,
     pub account_service: Arc<AccountService<PgUserRepo, RedisRateLimiter>>,
     pub session_service: Arc<SessionService<PgSessionRepo, PgUserRepo, PgRoleRepo>>,
@@ -47,12 +72,30 @@ pub struct AppState {
     pub role_service: Arc<RoleService<PgRoleRepo, RedisPermissionCache>>,
     pub activation_service: Arc<ActivationService<PgUserRepo, PgPasswordTokenRepo>>,
     pub password_reset_service: Arc<PasswordResetService<PgUserRepo, PgPasswordTokenRepo>>,
+    pub location_service: Arc<LocationService<PgLocationRepo>>,
+    pub zone_service: Arc<ZoneService<PgZoneRepo>>,
+    pub bin_service: Arc<BinService<PgBinRepo>>,
+    pub uom_service: Arc<UomService<PgUomRepo>>,
+    pub item_service: Arc<ItemService<PgItemRepo>>,
+    pub item_file_service: Arc<ItemFileService<PgItemFileRepo, S3Storage>>,
+    pub vendor_service: Arc<VendorService<PgVendorRepo>>,
+    pub purchase_order_service: Arc<PurchaseOrderService<PgPurchaseOrderRepo>>,
+    pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
+    pub lot_service: Arc<LotService<PgLotRepo>>,
+    pub vendor_lot_service: Arc<VendorLotService<PgVendorLotRepo, S3Storage>>,
+    pub stock_opening_service: Arc<StockOpeningService<PgStockOpeningRepo>>,
+    pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
+    pub notification_service: Arc<NotificationSvc>,
+    /// Sổ kết nối SSE của instance này (nhận tín hiệu từ kênh Redis `erp:notifications`).
+    pub notification_hub: NotificationHub,
+    /// `true` khi API đang tắt: các stream SSE đóng để graceful shutdown không bị treo.
+    pub shutdown: watch::Receiver<bool>,
     /// Bộ đếm cho middleware rate limit (bọc `ConnectionManager` → clone rẻ).
     pub rate_limiter: RedisRateLimiter,
 }
 
 impl AppState {
-    pub async fn new(config: &AppConfig) -> Self {
+    pub async fn new(config: &AppConfig, shutdown: watch::Receiver<bool>) -> Self {
         let pg_pool = create_db_pool(&config.db_url)
             .await
             .expect("không kết nối được database");
@@ -92,7 +135,7 @@ impl AppState {
         let avatar_service = Arc::new(AvatarService::new(
             PgAvatarRepo::new(pg_pool.clone()),
             S3Storage::new(&config.storage),
-            public_urls,
+            public_urls.clone(),
             config.avatar_delete_delay_secs,
         ));
         let account_service = Arc::new(AccountService::new(
@@ -116,6 +159,46 @@ impl AppState {
             PgUserRepo::new(pg_pool.clone()),
             PgPasswordTokenRepo::new(pg_pool.clone()),
         ));
+        let location_service = Arc::new(LocationService::new(PgLocationRepo::new(pg_pool.clone())));
+        let zone_service = Arc::new(ZoneService::new(PgZoneRepo::new(pg_pool.clone())));
+        let bin_service = Arc::new(BinService::new(PgBinRepo::new(pg_pool.clone())));
+        let uom_service = Arc::new(UomService::new(PgUomRepo::new(pg_pool.clone())));
+        let item_service = Arc::new(ItemService::new(
+            PgItemRepo::new(pg_pool.clone()),
+            public_urls.clone(),
+        ));
+        let item_file_service = Arc::new(ItemFileService::new(
+            PgItemFileRepo::new(pg_pool.clone()),
+            S3Storage::new(&config.storage),
+            public_urls,
+        ));
+        let vendor_service = Arc::new(VendorService::new(PgVendorRepo::new(pg_pool.clone())));
+        let purchase_order_service = Arc::new(PurchaseOrderService::new(PgPurchaseOrderRepo::new(
+            pg_pool.clone(),
+        )));
+        let stock_query_service = Arc::new(StockQueryService::new(PgStockQueryRepo::new(
+            pg_pool.clone(),
+        )));
+        let lot_service = Arc::new(LotService::new(PgLotRepo::new(pg_pool.clone())));
+        let vendor_lot_service = Arc::new(VendorLotService::new(
+            PgVendorLotRepo::new(pg_pool.clone()),
+            S3Storage::new(&config.storage),
+        ));
+        let stock_opening_service = Arc::new(StockOpeningService::new(PgStockOpeningRepo::new(
+            pg_pool.clone(),
+        )));
+        let goods_receipt_service = Arc::new(GoodsReceiptService::new(
+            PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
+            S3Storage::new(&config.storage),
+        ));
+        let notification_service = Arc::new(NotificationService::new(
+            PgNotificationRepo::new(pg_pool.clone()),
+            RedisNotificationPublisher::new(redis_conn.clone()),
+        ));
+        // Kết nối pub/sub riêng (không dùng chung `ConnectionManager`), tự kết nối lại.
+        let signals =
+            spawn_subscriber(&config.redis_url, shutdown.clone()).expect("REDIS_URL không hợp lệ");
+        let notification_hub = NotificationHub::start(notification_service.clone(), signals);
 
         Self {
             config: Arc::new(config.to_owned()),
@@ -127,6 +210,22 @@ impl AppState {
             role_service,
             activation_service,
             password_reset_service,
+            location_service,
+            zone_service,
+            bin_service,
+            uom_service,
+            item_service,
+            item_file_service,
+            vendor_service,
+            purchase_order_service,
+            stock_query_service,
+            lot_service,
+            vendor_lot_service,
+            stock_opening_service,
+            goods_receipt_service,
+            notification_service,
+            notification_hub,
+            shutdown,
             rate_limiter,
         }
     }

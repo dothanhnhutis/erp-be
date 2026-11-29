@@ -1,8 +1,16 @@
 pub mod account;
 pub mod auth;
 pub mod avatar;
+pub mod goods_receipt;
+pub mod item;
+pub mod item_file;
+pub mod notification;
 pub mod pagination;
 pub mod password_reset;
+pub mod purchasing;
 pub mod role;
 pub mod session;
+pub mod stock;
+pub mod stock_opening;
 pub mod user;
+pub mod warehouse;
