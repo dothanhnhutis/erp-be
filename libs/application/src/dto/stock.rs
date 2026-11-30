@@ -12,9 +12,10 @@ use domain::{
     entities::{
         item::ItemType,
         stock::{
-            BalanceRecord, CoaFile, LotBalance, LotDetail, LotRecord, LotStatus, LotSummary,
-            MovementRecord, MovementType, PartialDate, StockBinRef, StockCard, StockCardEntry,
-            StockDocKind, StockDocRef, StockSummaryRow, StockTotals, VendorLotRecord, VendorLotRef,
+            BalanceRecord, CoaFile, LotBalance, LotDetail, LotRecord, LotStatus, LotStatusEvent,
+            LotSummary, MovementRecord, MovementType, PartialDate, StockBinRef, StockCard,
+            StockCardEntry, StockDocKind, StockDocRef, StockSummaryRow, StockTotals,
+            VendorLotRecord, VendorLotRef,
         },
         warehouse::BinType,
     },
@@ -278,6 +279,15 @@ impl VendorLotListQuery {
 pub struct UpdateLotRequest {
     #[serde(default, deserialize_with = "nullable")]
     pub vendor_lot_id: Option<Option<Uuid>>,
+}
+
+/// `POST /lots/{id}/release` | `/reject` | `/hold`. `notes`: kết luận QC (duyệt, tuỳ chọn) hoặc
+/// lý do (loại / tạm giữ, bắt buộc). Body có thể bỏ trống khi duyệt.
+#[derive(Debug, Default, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct LotQcRequest {
+    #[validate(length(max = 1000, message = "Ghi chú QC tối đa 1000 ký tự"))]
+    pub notes: Option<String>,
 }
 
 /// `POST /vendor-lots`. `vendor_id` vắng = mua trực tiếp / tiểu ngạch.
@@ -653,12 +663,39 @@ impl From<LotBalance> for LotBalanceResponse {
     }
 }
 
+/// Một dòng hồ sơ QC. `from_status: null` = lô được tạo (ghi sổ phiếu nhập / tồn đầu kỳ).
+#[derive(Debug, Serialize)]
+pub struct LotStatusEventResponse {
+    pub id: Uuid,
+    pub from_status: Option<LotStatus>,
+    pub to_status: LotStatus,
+    pub notes: Option<String>,
+    pub created_by: UserRefResponse,
+    #[serde(serialize_with = "serialize_dt_to_3millis")]
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<LotStatusEvent> for LotStatusEventResponse {
+    fn from(e: LotStatusEvent) -> Self {
+        Self {
+            id: e.id,
+            from_status: e.from_status,
+            to_status: e.to_status,
+            notes: e.notes,
+            created_by: e.created_by.into(),
+            created_at: e.created_at,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct LotDetailResponse {
     #[serde(flatten)]
     pub lot: LotResponse,
     /// Vị trí còn tồn.
     pub balances: Vec<LotBalanceResponse>,
+    /// Hồ sơ QC, cũ nhất trước.
+    pub qc_events: Vec<LotStatusEventResponse>,
 }
 
 impl From<LotDetail> for LotDetailResponse {
@@ -666,6 +703,7 @@ impl From<LotDetail> for LotDetailResponse {
         Self {
             lot: d.lot.into(),
             balances: d.balances.into_iter().map(Into::into).collect(),
+            qc_events: d.qc_events.into_iter().map(Into::into).collect(),
         }
     }
 }

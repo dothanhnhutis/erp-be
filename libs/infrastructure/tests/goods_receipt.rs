@@ -1250,4 +1250,72 @@ async fn receipts_without_lots_awaiting_qc_do_not_notify(pool: PgPool) {
     let p = done(fx.post(d.receipt.id).await);
     assert_eq!(p.lines[0].lot.as_ref().unwrap().status, LotStatus::Released);
     assert!(notification_jobs(&fx.pool, p.receipt.id).await.is_empty());
+    // Lô tạo thẳng RELEASED (hàng không cần QC) vẫn có dòng "tạo lô" trong hồ sơ QC.
+    let events: Vec<(Option<String>, String, Option<String>)> = sqlx::query_as(
+        "SELECT from_status, to_status, notes FROM lot_status_events WHERE lot_id = $1",
+    )
+    .bind(p.lines[0].lot.as_ref().unwrap().id)
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [(
+            None,
+            "RELEASED".to_owned(),
+            Some(format!("Phiếu nhập {}", p.receipt.gr_number))
+        )]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn posting_creates_packages_per_line_and_cancel_voids_them(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let (_, _, lines) = fx
+        .po(
+            fx.v1,
+            "VND",
+            "1",
+            "CONFIRMED",
+            &[(fx.chai, fx.pcs, "12", "1000")],
+        )
+        .await;
+    let mut line = fx.po_line(lines[0], "12", fx.p01);
+    line.package_count = Some(4);
+    let d = fx.draft(fx.po_receipt(fx.v1, vec![line])).await;
+    let p = done(fx.post(d.receipt.id).await);
+    let lot = p.lines[0].lot.as_ref().unwrap();
+    let packages: Vec<(String, Decimal, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT package_code, qty_base, status, gr_line_id FROM packages \
+         WHERE lot_id = $1 ORDER BY seq_no",
+    )
+    .bind(lot.id)
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        packages,
+        (1..=4)
+            .map(|i| (
+                format!("{}-{i:03}", lot.lot_code),
+                dec("3"),
+                "ACTIVE".to_owned(),
+                Some(p.lines[0].id)
+            ))
+            .collect::<Vec<_>>()
+    );
+
+    done(fx.cancel(p.receipt.id).await);
+    let void: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT status, void_reason FROM packages WHERE lot_id = $1")
+            .bind(lot.id)
+            .fetch_all(&fx.pool)
+            .await
+            .unwrap();
+    let reason = format!("Huỷ phiếu {}", p.receipt.gr_number);
+    assert!(
+        void.iter()
+            .all(|(s, r)| s == "VOID" && r.as_deref() == Some(reason.as_str())),
+        "{void:?}"
+    );
 }

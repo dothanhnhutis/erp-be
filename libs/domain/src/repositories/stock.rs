@@ -12,7 +12,7 @@ use crate::{
         item::ItemType,
         stock::{
             BalanceRecord, LotDetail, LotRecord, LotStatus, MovementRecord, MovementType,
-            PartialDate, StockCard, StockSummaryRow, VendorLotRecord,
+            PartialDate, QcAction, StockCard, StockSummaryRow, VendorLotRecord,
         },
         warehouse::BinType,
     },
@@ -258,6 +258,21 @@ pub enum LotWrite<T> {
     QcDone,
 }
 
+/// Kết quả duyệt / loại / tạm giữ lô.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LotQcWrite<T> {
+    Done(T),
+    NotFound,
+    /// Thao tác không làm được từ trạng thái hiện tại (vd duyệt lô đã duyệt).
+    WrongStatus(LotStatus),
+    /// Duyệt hàng quản lý theo lô: chưa gắn lô NCC.
+    VendorLotMissing,
+    /// Duyệt hàng quản lý theo lô: lô NCC chưa có COA.
+    CoaMissing,
+    /// Duyệt: lô đã hết hạn (ngày hết hạn theo lô NCC).
+    Expired(PartialDate),
+}
+
 // ---------------------------------------------------------------- trait
 
 pub trait StockQueryRepo: Send + Sync {
@@ -305,6 +320,20 @@ pub trait LotRepo: Send + Sync {
         vendor_lot_id: Option<Uuid>,
         actor: &str,
     ) -> impl Future<Output = Result<LotWrite<LotDetail>, RepoError>> + Send;
+
+    /// Duyệt / loại / tạm giữ. Một transaction: khoá lô `FOR UPDATE` (+ lô NCC `FOR SHARE`) →
+    /// kiểm luật → đổi trạng thái + người / thời điểm + `qc_notes` → ghi `lot_status_events` →
+    /// xếp job thông báo (`LOT_RELEASED` / `LOT_REJECTED` / `LOT_QC_PENDING`).
+    /// - Duyệt: hàng quản lý theo lô phải có lô NCC kèm COA; lô chưa hết hạn.
+    /// - Khoá lô `FOR UPDATE` → chạy nối tiếp với phiếu chuyển kho đang ghi sổ (khoá lô `FOR SHARE`).
+    fn change_status(
+        &self,
+        lot_id: Uuid,
+        action: QcAction,
+        user_id: Uuid,
+        notes: Option<String>,
+        actor: &str,
+    ) -> impl Future<Output = Result<LotQcWrite<LotDetail>, RepoError>> + Send;
 }
 
 pub trait VendorLotRepo: Send + Sync {

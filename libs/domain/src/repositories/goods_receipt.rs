@@ -223,6 +223,8 @@ pub enum PoRejection {
 /// Vì sao một dòng không ghi / ghi sổ được.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrLineRejection {
+    /// Lượng quá nhỏ để chia thành ngần ấy thùng (chỉ kiểm lúc ghi sổ).
+    PackageCountTooHigh,
     ItemNotFound,
     ItemInactive,
     /// Hàng không quản lý tồn kho (vd nước RO tự sản xuất).

@@ -33,6 +33,7 @@ use crate::{
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text},
         purchasing::purchase_order::{INVALID_QTY, TOO_MANY_LINES},
+        stock::receipt::{PACKAGE_SPLIT_FAILED, package_count},
         user_service::NOTHING_TO_UPDATE,
     },
 };
@@ -116,6 +117,7 @@ fn rejection_reason(r: OpeningLineRejection) -> String {
         }
         OpeningLineRejection::LotCodeTaken => "mã lô đã có trong hệ thống".into(),
         OpeningLineRejection::LotCodeOtherItem => "mã lô đã dùng cho hàng hoá khác".into(),
+        OpeningLineRejection::PackageCountTooHigh => PACKAGE_SPLIT_FAILED.into(),
         OpeningLineRejection::LotMismatch(first) => format!(
             "cùng mã lô với dòng {first} nhưng khác giá vốn, trạng thái QC hoặc lô NCC \
              (các dòng cùng mã lô gộp thành một lô)"
@@ -214,6 +216,7 @@ fn new_line(req: OpeningLineRequest) -> Result<NewOpeningLine, AppError> {
         vendor_lot_id: req.vendor_lot_id,
         lot_status: req.lot_status.unwrap_or(LotStatus::Released),
         unit_cost_vnd: unit_cost(req.unit_cost_vnd)?,
+        package_count: req.package_count.map(package_count).transpose()?,
         notes: req.notes.as_deref().and_then(normalize_optional_text),
     })
 }
@@ -363,6 +366,10 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
             vendor_lot_id: req.vendor_lot_id,
             lot_status: req.lot_status,
             unit_cost_vnd: req.unit_cost_vnd.map(unit_cost).transpose()?,
+            package_count: req
+                .package_count
+                .map(|p| p.map(package_count).transpose())
+                .transpose()?,
             notes: req.notes.as_deref().map(normalize_optional_text),
         };
         if patch.is_empty() {
@@ -676,6 +683,10 @@ mod tests {
             (
                 json!({"lines": [line(json!({"lot_code": "LOT2611-0007"}))]}),
                 LOT_CODE_RESERVED,
+            ),
+            (
+                json!({"lines": [line(json!({"package_count": 1001}))]}),
+                crate::services::stock::receipt::INVALID_PACKAGE_COUNT,
             ),
         ] {
             let err = svc

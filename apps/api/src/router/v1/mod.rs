@@ -36,6 +36,15 @@ where
             stock::create_vendor_lot_routes(state.clone()),
         )
         .nest("/stock-openings", stock::create_stock_opening_routes())
+        .nest("/stock-transfers", stock::create_stock_transfer_routes())
+        .nest("/stock-issues", stock::create_stock_issue_routes())
+        .nest(
+            "/stock-adjustments",
+            stock::create_stock_adjustment_routes(),
+        )
+        .nest("/stock-counts", stock::create_stock_count_routes())
+        .nest("/packages", stock::create_package_routes())
+        .nest("/labels", stock::create_label_routes())
         .nest(
             "/goods-receipts",
             stock::create_goods_receipt_routes(state.clone()),

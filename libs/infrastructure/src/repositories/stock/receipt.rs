@@ -21,6 +21,7 @@ use domain::{
         },
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
+        package::split_packages,
         purchase_order::{PoStatus, UserRef},
         stock::{CoaFile, LotStatus, MovementType, StockDocStatus},
     },
@@ -49,8 +50,8 @@ use sqlx::{
 use super::{
     BIN_COLUMNS, BinCols, ITEM_COLUMNS, ItemCols,
     ledger::{
-        NewLot, NewMovement, Reversal, Source, create_lot, lock_bins, post_movements,
-        reverse_source,
+        NewLot, NewMovement, Reversal, Source, create_lot, create_packages, lock_bins,
+        post_movements, reverse_source, void_packages,
     },
     partial_date, user_ref,
     vendor_lot::INSERT_FILE,
@@ -1401,6 +1402,7 @@ struct PostLine {
     vendor_lot_id: Option<Uuid>,
     received_qty_base: Decimal,
     line_amount: Decimal,
+    package_count: Option<i32>,
 }
 
 /// Cộng (`sign` = 1) / trừ (`sign` = −1) số đã nhận của phiếu vào dòng PO, rồi tính lại trạng
@@ -1883,7 +1885,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         }
         let lines: Vec<PostLine> = sqlx::query_as(
             "SELECT id, line_no, po_line_id, item_id, storage_bin_id, vendor_lot_id, \
-             received_qty_base, line_amount FROM goods_receipt_lines \
+             received_qty_base, line_amount, package_count FROM goods_receipt_lines \
              WHERE gr_id = $1 ORDER BY line_no",
         )
         .bind(id)
@@ -1917,8 +1919,24 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         };
         let checks =
             check_lines(&mut tx, locked.ctx, scope, self.over_receipt_pct, &inputs).await?;
-        if !checks.rejected.is_empty() {
-            let mut rejected = checks.rejected;
+        // Chia thùng theo `package_count` (lượng quá nhỏ → không chia được).
+        let mut packages: HashMap<Uuid, Vec<Decimal>> = HashMap::new();
+        let mut rejected = checks.rejected;
+        for line in &lines {
+            let Some(count) = line.package_count else {
+                continue;
+            };
+            match split_packages(line.received_qty_base, count.max(0) as u32) {
+                Some(parts) => {
+                    packages.insert(line.id, parts);
+                }
+                None if !rejected.iter().any(|(no, _)| *no == line.line_no) => {
+                    rejected.push((line.line_no, GrLineRejection::PackageCountTooHigh));
+                }
+                None => {}
+            }
+        }
+        if !rejected.is_empty() {
             rejected.sort_by_key(|(no, _)| *no);
             return Ok(GrWrite::LinesRejected(rejected));
         }
@@ -1948,6 +1966,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         .collect();
 
         let qc_notes = format!("Hàng không cần kiểm nhập — phiếu nhập {}", locked.number);
+        let created_note = format!("Phiếu nhập {}", locked.number);
         let mut moves = Vec::with_capacity(lines.len());
         let mut lot_ids = Vec::with_capacity(lines.len());
         let mut qc_pending = false;
@@ -1974,9 +1993,13 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                     received_at: locked.received_at,
                     qc_by: user_id,
                     qc_notes: (status == LotStatus::Released).then_some(qc_notes.as_str()),
+                    created_note: &created_note,
                 },
             )
             .await?;
+            if let Some(parts) = packages.get(&line.id) {
+                create_packages(&mut tx, lot_id, Some((SOURCE, line.id)), parts, user_id).await?;
+            }
             lot_ids.push(lot_id);
             moves.push(NewMovement {
                 movement_type: MovementType::Receipt,
@@ -2056,6 +2079,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             Reversal::Shortfall(short) => return Ok(GrWrite::Shortfall(short)),
         }
         apply_to_orders(&mut tx, id, &po_ids, Decimal::NEGATIVE_ONE).await?;
+        void_packages(&mut tx, SOURCE, id, user_id, &notes).await?;
         sqlx::query(
             "UPDATE goods_receipts SET status = 'CANCELLED', cancelled_by = $2, \
              cancelled_at = now(), cancel_reason = $3 WHERE id = $1",

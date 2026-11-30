@@ -1,16 +1,23 @@
-//! Lô nội bộ: danh sách, chi tiết (tồn theo vị trí), gắn / gỡ lô NCC.
+//! Lô nội bộ: danh sách, chi tiết (tồn theo vị trí + hồ sơ QC), gắn / gỡ lô NCC, duyệt / loại /
+//! tạm giữ (QC).
 
 use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
-    entities::stock::{
-        LotBalance, LotDetail, LotRecord, LotStatus, StockDocKind, StockDocRef, VendorLotRef,
+    entities::{
+        notification::{NotificationEntity, NotificationType},
+        purchase_order::UserRef,
+        stock::{
+            LotBalance, LotDetail, LotRecord, LotStatus, LotStatusEvent, QcAction, StockDocKind,
+            StockDocRef, VendorLotRef,
+        },
     },
     errors::DomainError,
+    outbox::CreateNotificationJob,
     pagination::{PageRequest, Paged},
     repositories::{
         RepoError,
-        stock::{LotFilter, LotRepo, LotSort, LotWrite},
+        stock::{LotFilter, LotQcWrite, LotRepo, LotSort, LotWrite},
     },
 };
 use rust_decimal::Decimal;
@@ -23,7 +30,8 @@ use sqlx::{
 };
 
 use super::{
-    BIN_COLUMNS, BinCols, ITEM_COLUMNS, ItemCols, TODAY_VN, partial_date, user_ref, vendor_ref,
+    BIN_COLUMNS, BinCols, ITEM_COLUMNS, ItemCols, TODAY_VN, ledger::record_status_event,
+    partial_date, user_ref, vendor_ref,
 };
 use crate::{
     persistence::error::map_sqlx_error,
@@ -31,7 +39,7 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
-    repositories::catalog::count,
+    repositories::{catalog::count, notification},
 };
 
 #[derive(Clone)]
@@ -201,6 +209,71 @@ impl TryFrom<LotRow> for LotRecord {
     }
 }
 
+const SELECT_EVENTS: &str = "SELECT e.id, e.from_status, e.to_status, e.notes, e.created_at, \
+     u.id AS user_id, u.username, u.email \
+     FROM lot_status_events e JOIN users u ON u.id = e.created_by \
+     WHERE e.lot_id = $1 ORDER BY e.created_at, e.id";
+
+/// Lô cần cho QC, khoá `FOR UPDATE` (lô NCC khoá riêng: không khoá được phía NULL của LEFT JOIN).
+const LOCK_FOR_QC: &str = "SELECT l.status, l.vendor_lot_id, i.is_lot_managed \
+     FROM lots l JOIN items i ON i.id = l.item_id WHERE l.id = $1 FOR UPDATE OF l";
+
+/// Lô NCC khoá `FOR SHARE`: COA / hạn không bị gỡ / sửa giữa lúc kiểm và lúc duyệt.
+static LOCK_VENDOR_LOT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT coa_file_id IS NOT NULL, expiry_date, expiry_date_precision, \
+         COALESCE(expiry_date <= {TODAY_VN}, FALSE) \
+         FROM vendor_lots WHERE id = $1 FOR SHARE"
+    )
+});
+
+/// Đổi trạng thái + người / thời điểm của lần duyệt / loại gần nhất (`$3` = người, `$4` = ghi chú).
+/// Tạm giữ giữ nguyên thông tin lần duyệt / loại trước (CHECK chỉ đòi có khi đang ở trạng thái đó).
+const SET_STATUS: &str = r#"
+    UPDATE lots
+    SET status = $2::VARCHAR,
+        released_at = CASE WHEN $2::VARCHAR = 'RELEASED' THEN now() ELSE released_at END,
+        released_by = CASE WHEN $2::VARCHAR = 'RELEASED' THEN $3::UUID ELSE released_by END,
+        rejected_at = CASE WHEN $2::VARCHAR = 'REJECTED' THEN now() ELSE rejected_at END,
+        rejected_by = CASE WHEN $2::VARCHAR = 'REJECTED' THEN $3::UUID ELSE rejected_by END,
+        qc_notes = $4
+    WHERE id = $1
+"#;
+
+#[derive(sqlx::FromRow)]
+struct EventRow {
+    id: Uuid,
+    from_status: Option<String>,
+    to_status: String,
+    notes: Option<String>,
+    created_at: DateTime<Utc>,
+    user_id: Uuid,
+    username: Option<String>,
+    email: String,
+}
+
+impl TryFrom<EventRow> for LotStatusEvent {
+    type Error = DomainError;
+    fn try_from(r: EventRow) -> Result<Self, Self::Error> {
+        Ok(LotStatusEvent {
+            id: r.id,
+            from_status: r
+                .from_status
+                .as_deref()
+                .map(LotStatus::from_str)
+                .transpose()?,
+            to_status: LotStatus::from_str(&r.to_status)?,
+            notes: r.notes,
+            created_by: UserRef {
+                id: r.user_id,
+                username: r.username,
+                email: r.email,
+            },
+            created_at: r.created_at,
+        })
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct LotBalanceRow {
     qty_base: Decimal,
@@ -271,7 +344,10 @@ fn lot_order_by(f: &LotFilter) -> String {
     )
 }
 
-async fn fetch_detail(conn: &mut PgConnection, id: Uuid) -> Result<Option<LotDetail>, RepoError> {
+pub(crate) async fn fetch_detail(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<LotDetail>, RepoError> {
     let mut qb = QueryBuilder::<Postgres>::new(SELECT_LOTS.as_str());
     qb.push(" WHERE l.id = ").push_bind(id);
     let row: Option<LotRow> = qb
@@ -283,6 +359,11 @@ async fn fetch_detail(conn: &mut PgConnection, id: Uuid) -> Result<Option<LotDet
         return Ok(None);
     };
     let balances: Vec<LotBalanceRow> = sqlx::query_as(SELECT_LOT_BALANCES.as_str())
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    let events: Vec<EventRow> = sqlx::query_as(SELECT_EVENTS)
         .bind(id)
         .fetch_all(&mut *conn)
         .await
@@ -300,6 +381,10 @@ async fn fetch_detail(conn: &mut PgConnection, id: Uuid) -> Result<Option<LotDet
                 })
             })
             .collect::<Result<_, DomainError>>()?,
+        qc_events: events
+            .into_iter()
+            .map(LotStatusEvent::try_from)
+            .collect::<Result<_, _>>()?,
     }))
 }
 
@@ -406,5 +491,77 @@ impl LotRepo for PgLotRepo {
             .ok_or(RepoError::NotFound)?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(LotWrite::Done(detail))
+    }
+
+    async fn change_status(
+        &self,
+        lot_id: Uuid,
+        action: QcAction,
+        user_id: Uuid,
+        notes: Option<String>,
+        actor: &str,
+    ) -> Result<LotQcWrite<LotDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let current: Option<(String, Option<Uuid>, bool)> = sqlx::query_as(LOCK_FOR_QC)
+            .bind(lot_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        let Some((status, vendor_lot_id, lot_managed)) = current else {
+            return Ok(LotQcWrite::NotFound);
+        };
+        let from = LotStatus::from_str(&status)?;
+        if !action.allowed_from(from) {
+            return Ok(LotQcWrite::WrongStatus(from));
+        }
+
+        if action == QcAction::Release {
+            let vendor_lot: Option<(bool, Option<NaiveDate>, Option<String>, bool)> =
+                match vendor_lot_id {
+                    None => None,
+                    Some(id) => sqlx::query_as(LOCK_VENDOR_LOT.as_str())
+                        .bind(id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?,
+                };
+            match &vendor_lot {
+                None if lot_managed => return Ok(LotQcWrite::VendorLotMissing),
+                Some((false, ..)) if lot_managed => return Ok(LotQcWrite::CoaMissing),
+                Some((_, date, precision, true)) => {
+                    if let Some(expiry) = partial_date(*date, precision.as_deref())? {
+                        return Ok(LotQcWrite::Expired(expiry));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let to = action.target();
+        sqlx::query(SET_STATUS)
+            .bind(lot_id)
+            .bind(to.as_str())
+            .bind(user_id)
+            .bind(notes.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        record_status_event(&mut tx, lot_id, Some(from), to, notes.as_deref(), user_id).await?;
+        let kind = match action {
+            QcAction::Release => NotificationType::LotReleased,
+            QcAction::Reject => NotificationType::LotRejected,
+            QcAction::Hold => NotificationType::LotQcPending,
+        };
+        notification::enqueue(
+            &mut tx,
+            &CreateNotificationJob::new(kind, NotificationEntity::Lot, lot_id, Some(user_id)),
+        )
+        .await?;
+
+        let detail = fetch_detail(&mut tx, lot_id)
+            .await?
+            .ok_or(RepoError::NotFound)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(LotQcWrite::Done(detail))
     }
 }

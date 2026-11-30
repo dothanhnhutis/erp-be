@@ -95,6 +95,8 @@ pub struct OpeningLineRequest {
     /// Vắng mặt → `RELEASED`.
     pub lot_status: Option<LotStatus>,
     pub unit_cost_vnd: Decimal,
+    /// Số thùng (1–1000): ghi sổ tạo thùng + mã thùng để in nhãn.
+    pub package_count: Option<i32>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
@@ -135,6 +137,9 @@ pub struct UpdateOpeningLineRequest {
     pub vendor_lot_id: Option<Option<Uuid>>,
     pub lot_status: Option<LotStatus>,
     pub unit_cost_vnd: Option<Decimal>,
+    /// `null` = bỏ số thùng.
+    #[serde(default, deserialize_with = "nullable")]
+    pub package_count: Option<Option<i32>>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
@@ -225,6 +230,7 @@ pub struct StockOpeningLineResponse {
     pub value_vnd: Decimal,
     /// Lô đã tạo / gắn khi ghi sổ.
     pub lot: Option<LotCodeResponse>,
+    pub package_count: Option<i32>,
     pub notes: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -251,6 +257,7 @@ impl From<StockOpeningLineRecord> for StockOpeningLineResponse {
             unit_cost_vnd: r.unit_cost_vnd.normalize(),
             value_vnd: r.value_vnd.normalize(),
             lot: r.lot.map(Into::into),
+            package_count: r.package_count,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,

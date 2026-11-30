@@ -1,9 +1,10 @@
-//! Lô nội bộ: tra cứu + gắn / gỡ lô NCC. Lô chỉ sinh ra khi ghi sổ phiếu nhập / tồn đầu kỳ;
-//! trạng thái QC đổi qua luồng QC riêng.
+//! Lô nội bộ: tra cứu + gắn / gỡ lô NCC + QC (duyệt / loại / tạm giữ). Lô chỉ sinh ra khi ghi
+//! sổ phiếu nhập / tồn đầu kỳ; sau đó chỉ QC (quyền `LOT_QC`) đổi được trạng thái.
 
 use domain::{
-    permissions::{LotUpdate, StockView},
-    repositories::stock::{LotRepo, LotWrite},
+    entities::stock::{LotStatus, PartialDate, QcAction},
+    permissions::{LotQc, LotUpdate, StockView},
+    repositories::stock::{LotQcWrite, LotRepo, LotWrite},
 };
 use uuid::Uuid;
 
@@ -12,10 +13,10 @@ use crate::{
     authz::{Actor, Granted},
     dto::{
         pagination::Page,
-        stock::{LotDetailResponse, LotListQuery, LotResponse, UpdateLotRequest},
+        stock::{LotDetailResponse, LotListQuery, LotQcRequest, LotResponse, UpdateLotRequest},
     },
     errors::AppError,
-    services::user_service::NOTHING_TO_UPDATE,
+    services::{master_data::normalize_optional_text, user_service::NOTHING_TO_UPDATE},
 };
 
 pub const VENDOR_LOT_MISSING: &str = "Lô NCC không tồn tại";
@@ -24,6 +25,46 @@ pub const VENDOR_LOT_OTHER_VENDOR: &str =
     "Lô NCC thuộc nhà cung cấp khác với nhà cung cấp trên phiếu nhập";
 pub const LOT_QC_DONE: &str =
     "Lô đã qua QC, không đổi hoặc gỡ lô NCC được (chỉ gắn được khi lô chưa có lô NCC)";
+pub const QC_REASON_REQUIRED: &str = "Vui lòng nhập lý do (tối đa 1000 ký tự)";
+pub const QC_USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới duyệt / loại / tạm giữ lô";
+pub const QC_VENDOR_LOT_MISSING: &str =
+    "Hàng quản lý theo lô: gắn lô NCC (kèm COA) cho lô trước khi duyệt";
+pub const QC_COA_MISSING: &str = "Lô NCC của lô chưa có COA; upload COA trước khi duyệt";
+
+pub(crate) fn lot_status_label(status: LotStatus) -> &'static str {
+    match status {
+        LotStatus::Quarantine => "chờ QC",
+        LotStatus::Released => "đã duyệt",
+        LotStatus::Rejected => "không đạt",
+    }
+}
+
+fn qc_action_label(action: QcAction) -> &'static str {
+    match action {
+        QcAction::Release => "duyệt",
+        QcAction::Reject => "loại",
+        QcAction::Hold => "tạm giữ",
+    }
+}
+
+fn qc_wrong_status(action: QcAction, status: LotStatus) -> AppError {
+    let mut message = format!(
+        "Không {} được lô đang ở trạng thái {}",
+        qc_action_label(action),
+        lot_status_label(status)
+    );
+    if action == QcAction::Release && status == LotStatus::Rejected {
+        message.push_str("; hãy tạm giữ (đưa về chờ QC) để kiểm lại trước khi duyệt");
+    }
+    AppError::Conflict(message)
+}
+
+fn qc_expired(expiry: PartialDate) -> AppError {
+    AppError::Conflict(format!(
+        "Lô đã hết hạn (hạn dùng {expiry}); không duyệt được — loại lô, hoặc sửa hạn của lô NCC \
+         nếu nhập sai"
+    ))
+}
 
 pub struct LotService<R: LotRepo> {
     repo: R,
@@ -94,6 +135,43 @@ impl<R: LotRepo> LotService<R> {
         tracing::info!(actor = %actor.audit_id(), lot_id = %id, ?vendor_lot_id, "đã đổi lô NCC của lô");
         Ok(detail.into())
     }
+
+    /// `POST /lots/{id}/release` | `/reject` | `/hold`.
+    pub async fn qc(
+        &self,
+        _granted: Granted<LotQc>,
+        actor: &Actor,
+        id: Uuid,
+        action: QcAction,
+        req: LotQcRequest,
+    ) -> Result<LotDetailResponse, AppError> {
+        let user_id = actor
+            .user_id()
+            .ok_or_else(|| AppError::Forbidden(QC_USER_REQUIRED.into()))?;
+        let notes = req.notes.as_deref().and_then(normalize_optional_text);
+        if notes.is_none() && action.notes_required() {
+            return Err(AppError::Validation(QC_REASON_REQUIRED.into()));
+        }
+        let detail = match self
+            .repo
+            .change_status(id, action, user_id, notes, &actor.audit_id())
+            .await?
+        {
+            LotQcWrite::Done(detail) => detail,
+            LotQcWrite::NotFound => return Err(AppError::NotFound(LOT_NOT_FOUND.into())),
+            LotQcWrite::WrongStatus(status) => return Err(qc_wrong_status(action, status)),
+            LotQcWrite::VendorLotMissing => {
+                return Err(AppError::Conflict(QC_VENDOR_LOT_MISSING.into()));
+            }
+            LotQcWrite::CoaMissing => return Err(AppError::Conflict(QC_COA_MISSING.into())),
+            LotQcWrite::Expired(expiry) => return Err(qc_expired(expiry)),
+        };
+        tracing::info!(
+            actor = %actor.audit_id(), lot_id = %id, lot_code = %detail.lot.lot_code,
+            status = detail.lot.status.as_str(), "QC đã đổi trạng thái lô"
+        );
+        Ok(detail.into())
+    }
 }
 
 #[cfg(test)]
@@ -114,6 +192,8 @@ mod tests {
     struct FakeLots {
         calls: Mutex<Vec<(Uuid, Option<Uuid>)>>,
         result: LotWrite<()>,
+        qc_calls: Mutex<Vec<(QcAction, Option<String>)>>,
+        qc_result: LotQcWrite<()>,
     }
 
     impl LotRepo for FakeLots {
@@ -139,6 +219,25 @@ mod tests {
                 _ => LotWrite::VendorLotNotFound,
             })
         }
+
+        async fn change_status(
+            &self,
+            _: Uuid,
+            action: QcAction,
+            _: Uuid,
+            notes: Option<String>,
+            _: &str,
+        ) -> Result<LotQcWrite<LotDetail>, RepoError> {
+            self.qc_calls.lock().unwrap().push((action, notes));
+            Ok(match self.qc_result.clone() {
+                LotQcWrite::Done(()) => panic!("fake không dựng chi tiết lô"),
+                LotQcWrite::NotFound => LotQcWrite::NotFound,
+                LotQcWrite::WrongStatus(s) => LotQcWrite::WrongStatus(s),
+                LotQcWrite::VendorLotMissing => LotQcWrite::VendorLotMissing,
+                LotQcWrite::CoaMissing => LotQcWrite::CoaMissing,
+                LotQcWrite::Expired(d) => LotQcWrite::Expired(d),
+            })
+        }
     }
 
     fn grant() -> Granted<LotUpdate> {
@@ -146,10 +245,134 @@ mod tests {
     }
 
     fn service(result: LotWrite<()>) -> LotService<FakeLots> {
+        qc_service(result, LotQcWrite::NotFound)
+    }
+
+    fn qc_service(result: LotWrite<()>, qc_result: LotQcWrite<()>) -> LotService<FakeLots> {
         LotService::new(FakeLots {
             calls: Mutex::new(Vec::new()),
             result,
+            qc_calls: Mutex::new(Vec::new()),
+            qc_result,
         })
+    }
+
+    fn with_qc(qc_result: LotQcWrite<()>) -> LotService<FakeLots> {
+        qc_service(LotWrite::NotFound, qc_result)
+    }
+
+    fn qc_grant() -> Granted<LotQc> {
+        Actor::System.require().unwrap()
+    }
+
+    fn notes(n: &str) -> LotQcRequest {
+        LotQcRequest {
+            notes: Some(n.into()),
+        }
+    }
+
+    fn conflict(err: AppError) -> String {
+        match err {
+            AppError::Conflict(m) => m,
+            other => panic!("cần 409, nhận {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn qc_needs_a_user_and_a_reason_to_reject_or_hold() {
+        let svc = with_qc(LotQcWrite::NotFound);
+        let user = Actor::user(Uuid::now_v7(), []);
+        let id = Uuid::now_v7();
+        let err = svc
+            .qc(
+                qc_grant(),
+                &Actor::System,
+                id,
+                QcAction::Release,
+                LotQcRequest::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Forbidden(m) if m == QC_USER_REQUIRED));
+        for action in [QcAction::Reject, QcAction::Hold] {
+            let err = svc
+                .qc(qc_grant(), &user, id, action, notes("   "))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AppError::Validation(m) if m == QC_REASON_REQUIRED));
+        }
+        assert!(svc.repo.qc_calls.lock().unwrap().is_empty());
+
+        // Duyệt không cần ghi chú; ghi chú được trim.
+        let err = svc
+            .qc(
+                qc_grant(),
+                &user,
+                id,
+                QcAction::Release,
+                LotQcRequest::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(m) if m == LOT_NOT_FOUND));
+        let _ = svc
+            .qc(qc_grant(), &user, id, QcAction::Reject, notes("  sai màu "))
+            .await;
+        assert_eq!(
+            *svc.repo.qc_calls.lock().unwrap(),
+            [
+                (QcAction::Release, None),
+                (QcAction::Reject, Some("sai màu".into()))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn qc_results_map_to_conflicts_with_guidance() {
+        let user = Actor::user(Uuid::now_v7(), []);
+        let id = Uuid::now_v7();
+        let release = |svc: LotService<FakeLots>| {
+            let user = user.clone();
+            async move {
+                svc.qc(
+                    qc_grant(),
+                    &user,
+                    id,
+                    QcAction::Release,
+                    LotQcRequest::default(),
+                )
+                .await
+                .unwrap_err()
+            }
+        };
+        let m = conflict(release(with_qc(LotQcWrite::WrongStatus(LotStatus::Rejected))).await);
+        assert!(
+            m.starts_with("Không duyệt được lô đang ở trạng thái không đạt"),
+            "{m}"
+        );
+        assert!(m.contains("hãy tạm giữ"), "{m}");
+        let m = conflict(release(with_qc(LotQcWrite::WrongStatus(LotStatus::Released))).await);
+        assert_eq!(m, "Không duyệt được lô đang ở trạng thái đã duyệt");
+        assert_eq!(
+            conflict(release(with_qc(LotQcWrite::VendorLotMissing)).await),
+            QC_VENDOR_LOT_MISSING
+        );
+        assert_eq!(
+            conflict(release(with_qc(LotQcWrite::CoaMissing)).await),
+            QC_COA_MISSING
+        );
+        let expiry = PartialDate::parse("2026-10").unwrap();
+        let m = conflict(release(with_qc(LotQcWrite::Expired(expiry))).await);
+        assert!(m.contains("hạn dùng 2026-10"), "{m}");
+
+        let err = with_qc(LotQcWrite::WrongStatus(LotStatus::Quarantine))
+            .qc(qc_grant(), &user, id, QcAction::Hold, notes("khiếu nại"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            conflict(err),
+            "Không tạm giữ được lô đang ở trạng thái chờ QC"
+        );
     }
 
     #[tokio::test]

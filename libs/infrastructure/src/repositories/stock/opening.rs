@@ -13,6 +13,7 @@ use domain::{
     entities::{
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
+        package::split_packages,
         stock::{LotStatus, MovementType, StockDocStatus, VendorLotRef},
         stock_opening::{
             LotCodeRef, StockOpeningDetail, StockOpeningLineRecord, StockOpeningRecord,
@@ -42,8 +43,8 @@ use sqlx::{
 use super::{
     BIN_COLUMNS, BinCols, ITEM_COLUMNS, ItemCols,
     ledger::{
-        NewLot, NewMovement, Reversal, Source, create_lot, lock_bins, post_movements,
-        reverse_source, vn_day_start,
+        NewLot, NewMovement, Reversal, Source, create_lot, create_packages, lock_bins,
+        post_movements, record_status_event, reverse_source, vn_day_start, void_packages,
     },
     partial_date, user_ref, vendor_ref,
 };
@@ -98,7 +99,8 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT ol.id, ol.opening_id, ol.line_no, ol.uom_id, ol.uom_code, ol.uom_name, \
          ol.conversion_factor, ol.qty, ol.qty_base, ol.lot_code, ol.lot_status, ol.unit_cost_vnd, \
-         round(ol.qty_base * ol.unit_cost_vnd, 2) AS value_vnd, ol.notes, ol.created_at, \
+         round(ol.qty_base * ol.unit_cost_vnd, 2) AS value_vnd, ol.package_count, ol.notes, \
+         ol.created_at, \
          ol.updated_at, pl.id AS posted_lot_id, pl.lot_code AS posted_lot_code, \
          vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.mfg_date, \
          vl.mfg_date_precision, vl.expiry_date, vl.expiry_date_precision, \
@@ -122,12 +124,13 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
 const INSERT_LINE: &str = r#"
     INSERT INTO stock_opening_lines
         (opening_id, line_no, item_id, storage_bin_id, uom_id, uom_code, uom_name,
-         conversion_factor, qty, lot_code, vendor_lot_id, lot_status, unit_cost_vnd, notes)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         conversion_factor, qty, lot_code, vendor_lot_id, lot_status, unit_cost_vnd, notes,
+         package_count)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 "#;
 
-/// Đổi đơn vị thì đổi cả bản chụp (`$4`–`$7` cùng có hoặc cùng NULL). `$9` / `$11` / `$15` =
-/// có đổi mã lô / lô NCC / ghi chú không (giá trị NULL = xoá).
+/// Đổi đơn vị thì đổi cả bản chụp (`$4`–`$7` cùng có hoặc cùng NULL). `$9` / `$11` / `$15` /
+/// `$17` = có đổi mã lô / lô NCC / ghi chú / số thùng không (giá trị NULL = xoá).
 const UPDATE_LINE: &str = r#"
     UPDATE stock_opening_lines
     SET storage_bin_id = COALESCE($3::UUID, storage_bin_id),
@@ -140,7 +143,8 @@ const UPDATE_LINE: &str = r#"
         vendor_lot_id = CASE WHEN $11::BOOLEAN THEN $12::UUID ELSE vendor_lot_id END,
         lot_status = COALESCE($13::VARCHAR, lot_status),
         unit_cost_vnd = COALESCE($14::NUMERIC, unit_cost_vnd),
-        notes = CASE WHEN $15::BOOLEAN THEN $16::TEXT ELSE notes END
+        notes = CASE WHEN $15::BOOLEAN THEN $16::TEXT ELSE notes END,
+        package_count = CASE WHEN $17::BOOLEAN THEN $18::INT ELSE package_count END
     WHERE id = $2 AND opening_id = $1
 "#;
 
@@ -241,6 +245,7 @@ struct LineRow {
     lot_status: String,
     unit_cost_vnd: Decimal,
     value_vnd: Decimal,
+    package_count: Option<i32>,
     notes: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -306,6 +311,7 @@ impl TryFrom<LineRow> for StockOpeningLineRecord {
             unit_cost_vnd: r.unit_cost_vnd,
             value_vnd: r.value_vnd,
             lot,
+            package_count: r.package_count,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -611,6 +617,7 @@ async fn insert_line(
         .bind(line.lot_status.as_str())
         .bind(line.unit_cost_vnd)
         .bind(line.notes.as_deref())
+        .bind(line.package_count)
         .execute(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -631,6 +638,7 @@ struct PostLine {
     vendor_lot_id: Option<Uuid>,
     lot_status: String,
     unit_cost_vnd: Decimal,
+    package_count: Option<i32>,
 }
 
 /// Dòng đầu tiên mang mã lô: các dòng sau cùng mã phải khớp.
@@ -937,6 +945,8 @@ impl StockOpeningRepo for PgStockOpeningRepo {
             .bind(patch.unit_cost_vnd)
             .bind(patch.notes.is_some())
             .bind(patch.notes.as_ref().and_then(|n| n.as_deref()))
+            .bind(patch.package_count.is_some())
+            .bind(patch.package_count.flatten())
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
@@ -989,7 +999,7 @@ impl StockOpeningRepo for PgStockOpeningRepo {
         }
         let rows: Vec<PostLine> = sqlx::query_as(
             "SELECT id, line_no, item_id, storage_bin_id, qty_base, lot_code, vendor_lot_id, \
-             lot_status, unit_cost_vnd FROM stock_opening_lines \
+             lot_status, unit_cost_vnd, package_count FROM stock_opening_lines \
              WHERE opening_id = $1 ORDER BY line_no",
         )
         .bind(id)
@@ -1027,6 +1037,22 @@ impl StockOpeningRepo for PgStockOpeningRepo {
                 .into_iter()
                 .filter(|(no, _)| !bad.contains(no)),
         );
+        // Chia thùng theo `package_count` (lượng quá nhỏ → không chia được).
+        let mut packages: HashMap<Uuid, Vec<Decimal>> = HashMap::new();
+        for (line, _) in &lines {
+            let Some(count) = line.package_count else {
+                continue;
+            };
+            match split_packages(line.qty_base, count.max(0) as u32) {
+                Some(parts) => {
+                    packages.insert(line.id, parts);
+                }
+                None if !rejected.iter().any(|(no, _)| *no == line.line_no) => {
+                    rejected.push((line.line_no, OpeningLineRejection::PackageCountTooHigh));
+                }
+                None => {}
+            }
+        }
         if !rejected.is_empty() {
             rejected.sort_by_key(|(no, _)| *no);
             return Ok(OpeningWrite::LinesRejected(rejected));
@@ -1047,6 +1073,7 @@ impl StockOpeningRepo for PgStockOpeningRepo {
                 received_at: at,
                 qc_by: user_id,
                 qc_notes: (*status != LotStatus::Quarantine).then_some(qc_notes.as_str()),
+                created_note: &qc_notes,
             };
             let lot_id = match line.lot_code.as_deref() {
                 Some(code) => match lot_by_code.get(code) {
@@ -1065,6 +1092,10 @@ impl StockOpeningRepo for PgStockOpeningRepo {
                 },
                 None => create_lot(&mut tx, &lot).await?.0,
             };
+            // Dòng cùng mã lô: STT thùng nối tiếp nhau trong lô.
+            if let Some(parts) = packages.get(&line.id) {
+                create_packages(&mut tx, lot_id, Some((SOURCE, line.id)), parts, user_id).await?;
+            }
             line_ids.push(line.id);
             lot_ids.push(lot_id);
             moves.push(NewMovement {
@@ -1132,6 +1163,7 @@ impl StockOpeningRepo for PgStockOpeningRepo {
             Reversal::BinsCounting(bins) => return Ok(OpeningWrite::BinsCounting(bins)),
             Reversal::Shortfall(short) => return Ok(OpeningWrite::Shortfall(short)),
         }
+        void_packages(&mut tx, SOURCE, id, user_id, &notes).await?;
         sqlx::query(
             "UPDATE stock_openings SET status = 'CANCELLED', cancelled_by = $2, \
              cancelled_at = now(), cancel_reason = $3 WHERE id = $1",
@@ -1149,6 +1181,7 @@ impl StockOpeningRepo for PgStockOpeningRepo {
     }
 }
 
+/// Kèm một dòng "khởi tạo lại" (`from = None`) trong hồ sơ QC.
 async fn reset_lot(conn: &mut PgConnection, id: Uuid, lot: &NewLot<'_>) -> Result<(), RepoError> {
     sqlx::query(RESET_LOT)
         .bind(id)
@@ -1161,5 +1194,13 @@ async fn reset_lot(conn: &mut PgConnection, id: Uuid, lot: &NewLot<'_>) -> Resul
         .execute(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
-    Ok(())
+    record_status_event(
+        conn,
+        id,
+        None,
+        lot.status,
+        Some(lot.created_note),
+        lot.qc_by,
+    )
+    .await
 }

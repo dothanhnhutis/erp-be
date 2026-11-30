@@ -21,6 +21,9 @@ use domain::{
             CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED, CHK_STOCK_BALANCES_QTY,
             CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG, UQ_VENDOR_LOTS_ITEM_VENDOR_CODE,
         },
+        stock_issue::{
+            CHK_STOCK_ISSUES_BATCH_REF, CHK_STOCK_ISSUES_RETURN_VENDOR, FK_STOCK_ISSUES_VENDOR,
+        },
         stock_opening::UQ_LOTS_LOT_CODE,
         warehouse::{
             FK_BINS_ZONE, FK_ZONES_LOCATION, UQ_BINS_ZONE_CODE, UQ_LOCATIONS_CODE,
@@ -31,6 +34,7 @@ use domain::{
 use thiserror::Error;
 
 use crate::services::stock::{
+    issue::{BATCH_REF_REQUIRED, RETURN_TARGET_REQUIRED},
     receipt::{INVOICE_CHECK_FAILED, SELLER_REQUIRED},
     vendor_lot::EXPIRY_NOT_AFTER_MFG,
 };
@@ -116,6 +120,10 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidNotificationType(m)
             | DomainError::InvalidNotificationSeverity(m)
             | DomainError::InvalidNotificationEntity(m)
+            | DomainError::InvalidPackageStatus(m)
+            | DomainError::InvalidIssueType(m)
+            | DomainError::InvalidAdjustmentReason(m)
+            | DomainError::InvalidCountStatus(m)
             | DomainError::InvalidPasswordTokenType(m)
             | DomainError::RevokedPasswordToken(m) => AppError::Validation(m),
             DomainError::Conflict(m) => AppError::Conflict(m),
@@ -164,7 +172,8 @@ impl From<RepoError> for AppError {
                     FK_PURCHASE_ORDER_LINES_UOM => "Đơn vị tính không tồn tại",
                     FK_VENDOR_ITEMS_VENDOR
                     | FK_PURCHASE_ORDERS_VENDOR
-                    | FK_ITEM_DOCUMENTS_VENDOR => "Nhà cung cấp không tồn tại",
+                    | FK_ITEM_DOCUMENTS_VENDOR
+                    | FK_STOCK_ISSUES_VENDOR => "Nhà cung cấp không tồn tại",
                     _ => "Tham chiếu không hợp lệ",
                 };
                 AppError::Validation(msg.into())
@@ -194,6 +203,13 @@ impl From<RepoError> for AppError {
             }
             RepoError::CheckViolation(c) if c == CHK_GOODS_RECEIPTS_SELLER => {
                 AppError::Validation(SELLER_REQUIRED.into())
+            }
+            // Sửa phiếu xuất làm thiếu số lô sản xuất / bên nhận hàng trả.
+            RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_BATCH_REF => {
+                AppError::Validation(BATCH_REF_REQUIRED.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_RETURN_VENDOR => {
+                AppError::Validation(RETURN_TARGET_REQUIRED.into())
             }
             RepoError::CheckViolation(c) if c == CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG => {
                 AppError::Validation(EXPIRY_NOT_AFTER_MFG.into())

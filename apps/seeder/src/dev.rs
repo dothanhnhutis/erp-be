@@ -37,7 +37,8 @@ const SAMPLE_ROLES: &[SampleRole] = &[
         ],
     },
     // Kế toán ghi sổ tồn đầu kỳ (giá vốn); thủ kho lập phiếu. Phiếu nhập: thủ kho lập + ghi sổ
-    // (nhận hàng thực tế), kế toán xem (giá vốn, hoá đơn).
+    // (nhận hàng thực tế), kế toán xem (giá vốn, hoá đơn). Điều chỉnh / kiểm kê: thủ kho lập +
+    // đếm (đếm mù), kế toán duyệt ghi sổ.
     SampleRole {
         name: "Kế toán",
         description: "Phòng kế toán",
@@ -47,6 +48,12 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::STOCK_OPENING_VIEW,
             codes::STOCK_OPENING_POST,
             codes::GOODS_RECEIPT_VIEW,
+            codes::STOCK_TRANSFER_VIEW,
+            codes::STOCK_ISSUE_VIEW,
+            codes::STOCK_ADJUSTMENT_VIEW,
+            codes::STOCK_ADJUSTMENT_POST,
+            codes::STOCK_COUNT_VIEW,
+            codes::STOCK_COUNT_POST,
             codes::PURCHASE_ORDER_VIEW,
         ],
     },
@@ -71,6 +78,25 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::GOODS_RECEIPT_UPDATE,
             codes::GOODS_RECEIPT_DELETE,
             codes::GOODS_RECEIPT_POST,
+            codes::STOCK_TRANSFER_VIEW,
+            codes::STOCK_TRANSFER_CREATE,
+            codes::STOCK_TRANSFER_UPDATE,
+            codes::STOCK_TRANSFER_DELETE,
+            codes::STOCK_TRANSFER_POST,
+            codes::STOCK_ISSUE_VIEW,
+            codes::STOCK_ISSUE_CREATE,
+            codes::STOCK_ISSUE_UPDATE,
+            codes::STOCK_ISSUE_DELETE,
+            codes::STOCK_ISSUE_POST,
+            codes::STOCK_ADJUSTMENT_VIEW,
+            codes::STOCK_ADJUSTMENT_CREATE,
+            codes::STOCK_ADJUSTMENT_UPDATE,
+            codes::STOCK_ADJUSTMENT_DELETE,
+            codes::STOCK_COUNT_VIEW,
+            codes::STOCK_COUNT_CREATE,
+            codes::STOCK_COUNT_UPDATE,
+            codes::STOCK_COUNT_DELETE,
+            codes::LABEL_PRINT,
         ],
     },
     // Không có PURCHASE_ORDER_CONFIRM: người lập phiếu khác người duyệt.
@@ -90,7 +116,8 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::GOODS_RECEIPT_VIEW,
         ],
     },
-    // Nhận thông báo lô chờ kiểm nghiệm; duyệt / loại lô (endpoint QC ở đợt sau).
+    // Nhận thông báo lô chờ kiểm nghiệm; duyệt / loại / tạm giữ lô; in nhãn trạng thái QC. Không
+    // chuyển kho: thủ kho cất hàng sau khi nhận thông báo lô đã duyệt / không đạt.
     SampleRole {
         name: "QC",
         description: "Kiểm soát chất lượng: kiểm nghiệm, duyệt / loại lô",
@@ -98,6 +125,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::ITEM_VIEW,
             codes::STOCK_VIEW,
             codes::LOT_QC,
+            codes::LABEL_PRINT,
             codes::GOODS_RECEIPT_VIEW,
             codes::STOCK_OPENING_VIEW,
         ],
@@ -417,7 +445,8 @@ pub async fn reset(pool: &PgPool) -> Result<()> {
                  stock_adjustment_lines, stock_adjustments, stock_count_lines, stock_counts,
                  stock_issue_lines, stock_issues, stock_transfer_lines, stock_transfers,
                  stock_opening_lines, stock_openings,
-                 goods_receipt_lines, goods_receipts, lots, vendor_lots,
+                 label_prints, packages,
+                 goods_receipt_lines, goods_receipts, lot_status_events, lots, vendor_lots,
                  user_avatars, password_tokens, user_sessions, user_roles,
                  role_permissions, files, users, roles, permissions, audit_logs,
                  storage_bins, warehouse_zones, locations,

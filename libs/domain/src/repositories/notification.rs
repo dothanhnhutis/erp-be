@@ -7,11 +7,15 @@
 //! - [`NotificationPublisher`]: đẩy id lên kênh Redis sau khi commit.
 
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::{
-    entities::notification::{
-        NotificationEntity, NotificationEvent, NotificationRecord, NotificationType,
+    entities::{
+        notification::{
+            NotificationEntity, NotificationEvent, NotificationRecord, NotificationType,
+        },
+        warehouse::BinType,
     },
     pagination::{PageRequest, Paged},
     repositories::RepoError,
@@ -39,6 +43,32 @@ pub enum NotificationFacts {
         vendor_name: String,
         expected_delivery_date: Option<NaiveDate>,
         line_count: i64,
+    },
+    /// Lô vừa được duyệt / loại / tạm giữ và vẫn đang ở trạng thái đó.
+    LotQc {
+        lot_code: String,
+        item_code: String,
+        item_name: String,
+        /// Tổng tồn (đơn vị chính).
+        qty_base: Decimal,
+        base_uom_code: String,
+        /// Vị trí còn tồn (`kho/khu/vị trí`, loại vị trí), theo đường dẫn.
+        bins: Vec<(String, BinType)>,
+        /// `mã – tên` NCC của phiếu nhập tạo ra lô.
+        vendor: Option<String>,
+        /// Số chứng từ tạo ra lô (phiếu nhập / tồn đầu kỳ).
+        source_number: Option<String>,
+        /// Lý do / kết luận của lần QC gần nhất.
+        notes: Option<String>,
+    },
+    /// Phiếu kiểm kê vẫn đang đếm và mọi dòng đã có số đếm.
+    StockCountCounted {
+        count_number: String,
+        /// Phạm vi `kho[/khu[/vị trí]]`.
+        scope: String,
+        line_count: i64,
+        /// Số dòng lệch (đếm ≠ sổ).
+        diff_line_count: i64,
     },
 }
 

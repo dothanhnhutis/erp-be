@@ -159,6 +159,64 @@ impl std::str::FromStr for LotStatus {
     }
 }
 
+/// Thao tác QC trên lô (quyền `LOT_QC`) — cách DUY NHẤT đổi trạng thái lô sau khi tạo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QcAction {
+    /// Chờ QC → đạt.
+    Release,
+    /// Chờ QC / đã duyệt (kiểm lại không đạt) → không đạt.
+    Reject,
+    /// Đã duyệt / không đạt → chờ QC (khiếu nại, cần kiểm lại).
+    Hold,
+}
+
+impl QcAction {
+    pub fn target(self) -> LotStatus {
+        match self {
+            QcAction::Release => LotStatus::Released,
+            QcAction::Reject => LotStatus::Rejected,
+            QcAction::Hold => LotStatus::Quarantine,
+        }
+    }
+
+    /// Lô đang ở `from` có làm được thao tác này không. Lô không đạt muốn duyệt lại phải
+    /// tạm giữ (về chờ QC) trước — để có một lần kiểm lại được ghi nhận.
+    pub fn allowed_from(self, from: LotStatus) -> bool {
+        match self {
+            QcAction::Release => from == LotStatus::Quarantine,
+            QcAction::Reject => from != LotStatus::Rejected,
+            QcAction::Hold => from != LotStatus::Quarantine,
+        }
+    }
+
+    /// Bắt buộc ghi lý do (loại, tạm giữ); duyệt thì tuỳ chọn.
+    pub fn notes_required(self) -> bool {
+        !matches!(self, QcAction::Release)
+    }
+}
+
+/// Vị trí ĐẾN của phiếu chuyển kho theo trạng thái QC của lô (đóng luồng QC):
+/// chờ QC → tạm trữ; đã duyệt → bảo quản; không đạt → hàng trả về / loại bỏ.
+pub fn transfer_bin_allowed(status: LotStatus, bin_type: BinType) -> bool {
+    match status {
+        LotStatus::Quarantine => bin_type == BinType::Temporary,
+        LotStatus::Released => bin_type == BinType::Preservation,
+        LotStatus::Rejected => matches!(bin_type, BinType::Returns | BinType::Disposal),
+    }
+}
+
+/// Một dòng hồ sơ QC của lô (`lot_status_events`, chỉ ghi thêm).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotStatusEvent {
+    pub id: Uuid,
+    /// `None` = lô được tạo (ghi sổ phiếu nhập / tồn đầu kỳ) hoặc khởi tạo lại.
+    pub from_status: Option<LotStatus>,
+    pub to_status: LotStatus,
+    pub notes: Option<String>,
+    pub created_by: UserRef,
+    pub created_at: DateTime<Utc>,
+}
+
 /// Loại bút toán sổ kho (khớp CHECK `chk_inventory_movements_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -416,6 +474,8 @@ pub struct LotDetail {
     pub lot: LotRecord,
     /// Chỉ vị trí còn tồn, theo mã kho / khu / vị trí.
     pub balances: Vec<LotBalance>,
+    /// Hồ sơ QC, cũ nhất trước.
+    pub qc_events: Vec<LotStatusEvent>,
 }
 
 /// Lô rút gọn trong dòng tồn / sổ kho.
@@ -561,5 +621,39 @@ mod tests {
         assert!(StockDocStatus::from_str("COUNTING").is_err());
         assert!(LotStatus::from_str("released").is_err());
         assert!(MovementType::from_str("PRODUCTION_IN").is_err());
+    }
+
+    #[test]
+    fn qc_actions_follow_the_status_graph() {
+        use LotStatus::*;
+        let from = |a: QcAction| {
+            LotStatus::ALL
+                .into_iter()
+                .filter(|s| a.allowed_from(*s))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(from(QcAction::Release), [Quarantine]);
+        assert_eq!(from(QcAction::Reject), [Quarantine, Released]);
+        assert_eq!(from(QcAction::Hold), [Released, Rejected]);
+        for a in [QcAction::Release, QcAction::Reject, QcAction::Hold] {
+            // Không bao giờ "đổi" sang chính trạng thái đang có.
+            assert!(!a.allowed_from(a.target()));
+        }
+        assert!(!QcAction::Release.notes_required());
+        assert!(QcAction::Reject.notes_required() && QcAction::Hold.notes_required());
+    }
+
+    #[test]
+    fn transfer_destination_must_match_lot_status() {
+        use BinType::*;
+        let allowed = |s| {
+            [Temporary, Preservation, Disposal, Returns]
+                .into_iter()
+                .filter(|b| transfer_bin_allowed(s, *b))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(allowed(LotStatus::Quarantine), [Temporary]);
+        assert_eq!(allowed(LotStatus::Released), [Preservation]);
+        assert_eq!(allowed(LotStatus::Rejected), [Disposal, Returns]);
     }
 }

@@ -213,6 +213,7 @@ impl Fx {
             vendor_lot_id: None,
             lot_status: LotStatus::Released,
             unit_cost_vnd: dec(cost),
+            package_count: None,
             notes: None,
         }
     }

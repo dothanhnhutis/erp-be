@@ -1,8 +1,15 @@
-//! Lô nội bộ: xem (quyền `STOCK_VIEW`), gắn / gỡ lô NCC (quyền `LOT_UPDATE`).
+//! Lô nội bộ: xem (quyền `STOCK_VIEW`), gắn / gỡ lô NCC (quyền `LOT_UPDATE`), duyệt / loại /
+//! tạm giữ (quyền `LOT_QC`).
 
-use application::dto::stock::{LotListQuery, UpdateLotRequest};
+use application::{
+    authz::{Actor, Granted},
+    dto::stock::{LotDetailResponse, LotListQuery, LotQcRequest, UpdateLotRequest},
+};
 use axum::{Json, extract::State, response::IntoResponse};
-use domain::permissions::{LotUpdate, StockView};
+use domain::{
+    entities::stock::QcAction,
+    permissions::{LotQc, LotUpdate, StockView},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -45,4 +52,55 @@ pub async fn update_lot_handler(
     Ok(Json(
         state.lot_service.update(granted, &actor, id, body).await?,
     ))
+}
+
+async fn qc(
+    state: AppState,
+    actor: Actor,
+    granted: Granted<LotQc>,
+    id: Uuid,
+    action: QcAction,
+    body: LotQcRequest,
+) -> Result<Json<LotDetailResponse>, ApiError> {
+    Ok(Json(
+        state
+            .lot_service
+            .qc(granted, &actor, id, action, body)
+            .await?,
+    ))
+}
+
+/// `POST /lots/{id}/release` `{"notes": "…"?}` — chờ QC → đã duyệt. Hàng quản lý theo lô phải
+/// có lô NCC kèm COA; lô hết hạn không duyệt được (409).
+pub async fn release_lot_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<LotQcRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    qc(state, actor, granted, id, QcAction::Release, body).await
+}
+
+/// `POST /lots/{id}/reject` `{"notes": "lý do"}` — chờ QC / đã duyệt → không đạt.
+pub async fn reject_lot_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<LotQcRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    qc(state, actor, granted, id, QcAction::Reject, body).await
+}
+
+/// `POST /lots/{id}/hold` `{"notes": "lý do"}` — đã duyệt / không đạt → chờ QC (khiếu nại,
+/// kiểm lại).
+pub async fn hold_lot_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<LotQcRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    qc(state, actor, granted, id, QcAction::Hold, body).await
 }

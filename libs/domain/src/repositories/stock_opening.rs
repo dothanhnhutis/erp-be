@@ -73,6 +73,8 @@ pub struct NewOpeningLine {
     pub vendor_lot_id: Option<Uuid>,
     pub lot_status: LotStatus,
     pub unit_cost_vnd: Decimal,
+    /// Số thùng (tạo thùng + mã thùng lúc ghi sổ).
+    pub package_count: Option<i32>,
     pub notes: Option<String>,
 }
 
@@ -108,6 +110,7 @@ pub struct OpeningLinePatch {
     pub vendor_lot_id: Option<Option<Uuid>>,
     pub lot_status: Option<LotStatus>,
     pub unit_cost_vnd: Option<Decimal>,
+    pub package_count: Option<Option<i32>>,
     pub notes: Option<Option<String>>,
 }
 
@@ -120,6 +123,7 @@ impl OpeningLinePatch {
             && self.vendor_lot_id.is_none()
             && self.lot_status.is_none()
             && self.unit_cost_vnd.is_none()
+            && self.package_count.is_none()
             && self.notes.is_none()
     }
 }
@@ -151,6 +155,8 @@ pub enum OpeningLineRejection {
     LotCodeOtherItem,
     /// Cùng mã lô với dòng `n` nhưng khác giá vốn, trạng thái hoặc lô NCC (chỉ kiểm lúc ghi sổ).
     LotMismatch(i32),
+    /// Lượng quá nhỏ để chia thành ngần ấy thùng (chỉ kiểm lúc ghi sổ).
+    PackageCountTooHigh,
 }
 
 /// Kết quả thao tác ghi trên phiếu tồn đầu kỳ.

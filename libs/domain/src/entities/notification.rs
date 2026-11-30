@@ -16,18 +16,30 @@ pub enum NotificationType {
     LotQcPending,
     /// PO vừa được xác nhận → kho chuẩn bị nhận hàng.
     PoConfirmed,
+    /// QC duyệt lô → cất hàng sang vị trí bảo quản.
+    LotReleased,
+    /// QC loại lô → chuyển khu hàng trả về / loại bỏ, báo mua hàng.
+    LotRejected,
+    /// Phiếu kiểm kê đã đếm đủ mọi dòng → chờ ghi sổ.
+    StockCountCounted,
 }
 
 impl NotificationType {
     pub const ALL: &'static [NotificationType] = &[
         NotificationType::LotQcPending,
         NotificationType::PoConfirmed,
+        NotificationType::LotReleased,
+        NotificationType::LotRejected,
+        NotificationType::StockCountCounted,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             NotificationType::LotQcPending => "LOT_QC_PENDING",
             NotificationType::PoConfirmed => "PO_CONFIRMED",
+            NotificationType::LotReleased => "LOT_RELEASED",
+            NotificationType::LotRejected => "LOT_REJECTED",
+            NotificationType::StockCountCounted => "STOCK_COUNT_COUNTED",
         }
     }
 
@@ -36,6 +48,9 @@ impl NotificationType {
         match self {
             NotificationType::LotQcPending => "Lô chờ kiểm nghiệm (QC)",
             NotificationType::PoConfirmed => "Phiếu mua hàng đã xác nhận",
+            NotificationType::LotReleased => "Lô đã được QC duyệt (cần cất hàng)",
+            NotificationType::LotRejected => "Lô không đạt QC",
+            NotificationType::StockCountCounted => "Phiếu kiểm kê đã đếm xong (chờ ghi sổ)",
         }
     }
 
@@ -44,21 +59,31 @@ impl NotificationType {
         match self {
             NotificationType::LotQcPending => &[codes::LOT_QC],
             NotificationType::PoConfirmed => &[codes::GOODS_RECEIPT_CREATE],
+            NotificationType::LotReleased => &[codes::STOCK_TRANSFER_CREATE],
+            NotificationType::LotRejected => {
+                &[codes::STOCK_TRANSFER_CREATE, codes::PURCHASE_ORDER_CREATE]
+            }
+            NotificationType::StockCountCounted => &[codes::STOCK_COUNT_POST],
         }
     }
 
     pub fn severity(self) -> Severity {
         match self {
             NotificationType::LotQcPending => Severity::Warning,
-            NotificationType::PoConfirmed => Severity::Info,
+            NotificationType::PoConfirmed
+            | NotificationType::LotReleased
+            | NotificationType::StockCountCounted => Severity::Info,
+            NotificationType::LotRejected => Severity::Warning,
         }
     }
 
     /// Gửi email khi người nhận chưa chọn bật / tắt cho loại này.
     pub fn email_by_default(self) -> bool {
         match self {
-            NotificationType::LotQcPending => true,
-            NotificationType::PoConfirmed => false,
+            NotificationType::LotQcPending | NotificationType::LotRejected => true,
+            NotificationType::PoConfirmed
+            | NotificationType::LotReleased
+            | NotificationType::StockCountCounted => false,
         }
     }
 
@@ -117,6 +142,7 @@ pub enum NotificationEntity {
     GoodsReceipt,
     StockOpening,
     PurchaseOrder,
+    StockCount,
 }
 
 impl NotificationEntity {
@@ -126,6 +152,7 @@ impl NotificationEntity {
             NotificationEntity::GoodsReceipt => "GOODS_RECEIPT",
             NotificationEntity::StockOpening => "STOCK_OPENING",
             NotificationEntity::PurchaseOrder => "PURCHASE_ORDER",
+            NotificationEntity::StockCount => "STOCK_COUNT",
         }
     }
 
@@ -136,6 +163,7 @@ impl NotificationEntity {
             NotificationEntity::GoodsReceipt => "goods-receipts",
             NotificationEntity::StockOpening => "stock-openings",
             NotificationEntity::PurchaseOrder => "purchase-orders",
+            NotificationEntity::StockCount => "stock-counts",
         };
         format!("/{base}/{id}")
     }
@@ -149,6 +177,7 @@ impl std::str::FromStr for NotificationEntity {
             "GOODS_RECEIPT" => Ok(NotificationEntity::GoodsReceipt),
             "STOCK_OPENING" => Ok(NotificationEntity::StockOpening),
             "PURCHASE_ORDER" => Ok(NotificationEntity::PurchaseOrder),
+            "STOCK_COUNT" => Ok(NotificationEntity::StockCount),
             other => Err(DomainError::InvalidNotificationEntity(other.to_owned())),
         }
     }
@@ -235,5 +264,9 @@ mod tests {
         );
         assert!(NotificationType::LotQcPending.received_by(|c| c == codes::LOT_QC));
         assert!(!NotificationType::PoConfirmed.received_by(|c| c == codes::LOT_QC));
+        // Loại lô: thủ kho (chuyển khu) hoặc mua hàng (báo NCC) đều nhận.
+        assert!(NotificationType::LotRejected.received_by(|c| c == codes::PURCHASE_ORDER_CREATE));
+        assert!(NotificationType::LotRejected.received_by(|c| c == codes::STOCK_TRANSFER_CREATE));
+        assert!(!NotificationType::LotReleased.received_by(|c| c == codes::PURCHASE_ORDER_CREATE));
     }
 }

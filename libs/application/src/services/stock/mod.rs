@@ -1,10 +1,15 @@
-//! Kho: tra cứu tồn / sổ kho / thẻ kho / nhập – xuất – tồn, lô nội bộ, lô NCC + COA, chứng từ
-//! kho (tồn đầu kỳ, phiếu nhập).
+//! Kho: tra cứu tồn / sổ kho / thẻ kho / nhập – xuất – tồn, lô nội bộ (kèm QC), lô NCC + COA,
+//! chứng từ kho (tồn đầu kỳ, phiếu nhập, chuyển kho, xuất kho, điều chỉnh, kiểm kê).
 
+pub mod adjustment;
+pub mod count;
+pub mod issue;
 pub mod lot;
 pub mod opening;
+pub mod package;
 pub mod query;
 pub mod receipt;
+pub mod transfer;
 pub mod vendor_lot;
 
 use chrono::{FixedOffset, NaiveDate, Utc};
@@ -46,7 +51,7 @@ pub(crate) fn doc_status_label(status: StockDocStatus) -> &'static str {
 }
 
 /// `"a, b, c và 3 chỗ khác"` (tối đa [`MAX_LISTED`] mục).
-fn listed(items: Vec<String>) -> String {
+pub(crate) fn listed(items: Vec<String>) -> String {
     let more = items.len().saturating_sub(MAX_LISTED);
     let mut text = items
         .into_iter()
@@ -59,20 +64,34 @@ fn listed(items: Vec<String>) -> String {
     text
 }
 
+/// `"GLY lô L1 tại K1/NL/A01: cần 100, còn 80; …"`.
+fn shortfall_list(short: &[StockShortfall]) -> String {
+    listed(
+        short
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} lô {} tại {}: cần {}, còn {}",
+                    s.item_code, s.lot_code, s.bin_path, s.needed_qty_base, s.available_qty_base
+                )
+            })
+            .collect(),
+    )
+}
+
 /// 409: hàng đã xuất / chuyển bớt nên không đảo được bút toán.
 pub(crate) fn shortfall_error(action: &str, short: &[StockShortfall]) -> AppError {
-    let items = short
-        .iter()
-        .map(|s| {
-            format!(
-                "{} lô {} tại {}: cần {}, còn {}",
-                s.item_code, s.lot_code, s.bin_path, s.needed_qty_base, s.available_qty_base
-            )
-        })
-        .collect();
     AppError::Conflict(format!(
         "Không {action} được vì hàng đã xuất / chuyển bớt — {}",
-        listed(items)
+        shortfall_list(short)
+    ))
+}
+
+/// 409: ghi sổ chứng từ xuất / chuyển mà vị trí không đủ tồn.
+pub(crate) fn not_enough_stock_error(short: &[StockShortfall]) -> AppError {
+    AppError::Conflict(format!(
+        "Không đủ tồn để ghi sổ — {}",
+        shortfall_list(short)
     ))
 }
 

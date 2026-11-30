@@ -77,7 +77,7 @@ define_permissions! {
     PurchaseOrderConfirm => PURCHASE_ORDER_CONFIRM : "Xác nhận (duyệt) và huỷ phiếu mua hàng";
 
     StockView         => STOCK_VIEW          : "Xem tồn kho, sổ kho, thẻ kho, báo cáo nhập – xuất – tồn; xem lô, lô NCC, tải COA";
-    LotUpdate         => LOT_UPDATE          : "Tạo, sửa, xoá lô NCC; upload COA; gắn lô NCC cho lô";
+    LotUpdate         => LOT_UPDATE          : "Tạo, sửa, xoá lô NCC; upload COA; gắn lô NCC cho lô; chia lại thùng của lô (trước lần in nhãn đầu)";
     LotQc             => LOT_QC              : "Duyệt / loại / tạm giữ lô (QC); nhận thông báo lô chờ kiểm nghiệm";
 
     StockOpeningView   => STOCK_OPENING_VIEW   : "Xem phiếu tồn đầu kỳ";
@@ -91,6 +91,32 @@ define_permissions! {
     GoodsReceiptUpdate => GOODS_RECEIPT_UPDATE : "Sửa phiếu nhập kho nháp và các dòng; khai báo lô NCC kèm dòng; sửa số hoá đơn, upload file hoá đơn";
     GoodsReceiptDelete => GOODS_RECEIPT_DELETE : "Xoá phiếu nhập kho nháp";
     GoodsReceiptPost   => GOODS_RECEIPT_POST   : "Ghi sổ và huỷ phiếu nhập kho (tạo lô, ghi tồn và giá vốn, cập nhật số đã nhận của phiếu mua hàng)";
+
+    StockTransferView   => STOCK_TRANSFER_VIEW   : "Xem phiếu chuyển kho";
+    StockTransferCreate => STOCK_TRANSFER_CREATE : "Tạo phiếu chuyển kho; nhận thông báo lô đã duyệt / không đạt cần chuyển vị trí";
+    StockTransferUpdate => STOCK_TRANSFER_UPDATE : "Sửa phiếu chuyển kho nháp và các dòng";
+    StockTransferDelete => STOCK_TRANSFER_DELETE : "Xoá phiếu chuyển kho nháp";
+    StockTransferPost   => STOCK_TRANSFER_POST   : "Ghi sổ và huỷ phiếu chuyển kho (đổi vị trí của lô)";
+
+    StockIssueView   => STOCK_ISSUE_VIEW   : "Xem phiếu xuất kho";
+    StockIssueCreate => STOCK_ISSUE_CREATE : "Tạo phiếu xuất kho (sản xuất, mẫu QC, bán, trả NCC, huỷ hàng)";
+    StockIssueUpdate => STOCK_ISSUE_UPDATE : "Sửa phiếu xuất kho nháp và các dòng";
+    StockIssueDelete => STOCK_ISSUE_DELETE : "Xoá phiếu xuất kho nháp";
+    StockIssuePost   => STOCK_ISSUE_POST   : "Ghi sổ và huỷ phiếu xuất kho (trừ tồn)";
+
+    StockAdjustmentView   => STOCK_ADJUSTMENT_VIEW   : "Xem phiếu điều chỉnh tồn";
+    StockAdjustmentCreate => STOCK_ADJUSTMENT_CREATE : "Tạo phiếu điều chỉnh tồn (hỏng, mất, tìm thấy, hết hạn)";
+    StockAdjustmentUpdate => STOCK_ADJUSTMENT_UPDATE : "Sửa phiếu điều chỉnh tồn nháp và các dòng";
+    StockAdjustmentDelete => STOCK_ADJUSTMENT_DELETE : "Xoá phiếu điều chỉnh tồn nháp";
+    StockAdjustmentPost   => STOCK_ADJUSTMENT_POST   : "Ghi sổ và huỷ phiếu điều chỉnh tồn";
+
+    StockCountView   => STOCK_COUNT_VIEW   : "Xem phiếu kiểm kê (không thấy tồn sổ nếu không có quyền ghi sổ kiểm kê)";
+    StockCountCreate => STOCK_COUNT_CREATE : "Tạo phiếu kiểm kê";
+    StockCountUpdate => STOCK_COUNT_UPDATE : "Sửa phiếu kiểm kê nháp; bắt đầu đếm (khoá vị trí); nhập số đếm, thêm lô tìm thấy";
+    StockCountDelete => STOCK_COUNT_DELETE : "Xoá phiếu kiểm kê nháp";
+    StockCountPost   => STOCK_COUNT_POST   : "Xem tồn sổ + chênh lệch; ghi sổ, huỷ phiếu kiểm kê; nhận thông báo phiếu đã đếm xong";
+
+    LabelPrint        => LABEL_PRINT         : "In nhãn thùng, nhãn trạng thái QC của lô, nhãn vị trí (in lại phải ghi lý do)";
 }
 
 /// Role hệ thống: định danh bằng `roles.code` (NOT NULL), id do DB sinh.

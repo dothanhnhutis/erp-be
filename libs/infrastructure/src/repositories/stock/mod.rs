@@ -5,14 +5,19 @@
 //! `l` = lots, `vl` = vendor_lots, `lv` = vendors (NCC của lô NCC), `i` = items,
 //! `bu` = uoms (đơn vị chính), `sb` = storage_bins, `z` = warehouse_zones, `lo` = locations.
 
+pub mod adjustment;
+pub mod count;
+pub mod issue;
 mod ledger;
 pub mod lot;
 pub mod opening;
+pub mod package;
 pub mod query;
 pub mod receipt;
+pub mod transfer;
 pub mod vendor_lot;
 
-use std::str::FromStr;
+use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 
 use domain::{
     entities::{
@@ -23,13 +28,18 @@ use domain::{
         warehouse::{BinType, ParentRef},
     },
     errors::DomainError,
+    repositories::RepoError,
 };
-use sqlx::types::{
-    chrono::{DateTime, NaiveDate, Utc},
-    uuid::Uuid,
+use sqlx::{
+    PgConnection,
+    types::{
+        chrono::{DateTime, NaiveDate, Utc},
+        uuid::Uuid,
+    },
 };
 
 use super::purchasing::item_ref;
+use crate::persistence::error::map_sqlx_error;
 
 /// Hôm nay theo giờ Việt Nam (hạn dùng, ngày nghiệp vụ).
 pub(crate) const TODAY_VN: &str = "(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE";
@@ -117,6 +127,34 @@ impl TryFrom<BinCols> for StockBinRef {
             },
         })
     }
+}
+
+static SELECT_BINS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {BIN_COLUMNS} FROM storage_bins sb \
+         JOIN warehouse_zones z ON z.id = sb.zone_id \
+         JOIN locations lo ON lo.id = z.location_id \
+         WHERE sb.id = ANY($1)"
+    )
+});
+
+/// Vị trí (kèm khu + kho) theo id — cho dòng chứng từ có hơn một vị trí (chuyển kho).
+pub(crate) async fn fetch_bins(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, StockBinRef>, RepoError> {
+    let rows: Vec<BinCols> = sqlx::query_as(SELECT_BINS.as_str())
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    rows.into_iter()
+        .map(|c| {
+            let bin = StockBinRef::try_from(c)?;
+            Ok((bin.id, bin))
+        })
+        .collect::<Result<_, DomainError>>()
+        .map_err(RepoError::from)
 }
 
 #[derive(sqlx::FromRow)]

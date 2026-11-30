@@ -2,9 +2,14 @@ pub mod goods_receipt;
 pub mod item;
 pub mod item_file;
 pub mod notification;
+pub mod package;
 pub mod purchasing;
 pub mod stock;
+pub mod stock_adjustment;
+pub mod stock_count;
+pub mod stock_issue;
 pub mod stock_opening;
+pub mod stock_transfer;
 pub mod warehouse;
 
 use chrono::{DateTime, Utc};

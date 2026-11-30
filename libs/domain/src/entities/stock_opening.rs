@@ -86,6 +86,8 @@ pub struct StockOpeningLineRecord {
     pub value_vnd: Decimal,
     /// Lô đã tạo / gắn lúc ghi sổ.
     pub lot: Option<LotCodeRef>,
+    /// Số thùng (tạo thùng lúc ghi sổ).
+    pub package_count: Option<i32>,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

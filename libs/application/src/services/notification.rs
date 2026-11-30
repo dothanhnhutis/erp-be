@@ -9,7 +9,10 @@
 use std::collections::HashSet;
 
 use domain::{
-    entities::notification::{NotificationEntity, NotificationEvent, NotificationType},
+    entities::{
+        notification::{NotificationEntity, NotificationEvent, NotificationType},
+        warehouse::BinType,
+    },
     outbox::CreateNotificationJob,
     repositories::notification::{
         NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
@@ -56,6 +59,7 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::GoodsReceipt => "phiếu nhập",
         NotificationEntity::StockOpening => "phiếu tồn đầu kỳ",
         NotificationEntity::PurchaseOrder => "phiếu mua hàng",
+        NotificationEntity::StockCount => "phiếu kiểm kê",
         NotificationEntity::Lot => "lô",
     }
 }
@@ -81,6 +85,67 @@ fn lot_lines(lots: &[PendingLot]) -> String {
     }
     if listed < lots.len() {
         body.push_str(&format!("\n… và {} lô khác.", lots.len() - listed));
+    }
+    body
+}
+
+/// Số vị trí liệt kê tối đa trong nội dung thông báo về lô.
+const MAX_LISTED_BINS: usize = 10;
+
+/// Nội dung thông báo lô vừa duyệt / loại / tạm giữ: hàng, tồn, vị trí, việc cần làm tiếp
+/// (theo loại vị trí đang chứa lô), chứng từ nhập, NCC, ghi chú QC.
+#[allow(clippy::too_many_arguments)]
+fn lot_qc_body(
+    kind: NotificationType,
+    item: (&str, &str),
+    qty: String,
+    bins: &[(String, BinType)],
+    vendor: Option<&str>,
+    source_number: Option<&str>,
+    notes: Option<&str>,
+) -> String {
+    let mut body = format!("Hàng: {} – {}\nTồn hiện có: {qty}", item.0, item.1);
+    if !bins.is_empty() {
+        let mut listed: Vec<&str> = bins
+            .iter()
+            .take(MAX_LISTED_BINS)
+            .map(|(p, _)| p.as_str())
+            .collect::<Vec<_>>();
+        let more = bins.len().saturating_sub(MAX_LISTED_BINS);
+        let more = (more > 0).then(|| format!("và {more} vị trí khác"));
+        listed.extend(more.as_deref());
+        body.push_str(&format!("\nĐang ở: {}", listed.join(", ")));
+    }
+    let needs = |ok: fn(BinType) -> bool| bins.iter().any(|(_, t)| !ok(*t));
+    let hint = match kind {
+        NotificationType::LotReleased if needs(|t| t != BinType::Temporary) => {
+            Some("Cần chuyển sang vị trí bảo quản.")
+        }
+        NotificationType::LotRejected
+            if needs(|t| matches!(t, BinType::Returns | BinType::Disposal)) =>
+        {
+            Some("Cần chuyển sang khu hàng trả về / loại bỏ, rồi trả NCC hoặc huỷ.")
+        }
+        NotificationType::LotQcPending if needs(|t| t == BinType::Temporary) => {
+            Some("Cần chuyển về khu tạm trữ, không xuất dùng cho tới khi QC kết luận.")
+        }
+        _ => None,
+    };
+    if let Some(hint) = hint {
+        body.push_str(&format!("\n{hint}"));
+    }
+    if let Some(src) = source_number {
+        body.push_str(&format!("\nChứng từ nhập: {src}"));
+    }
+    if let Some(vendor) = vendor {
+        body.push_str(&format!("\nNhà cung cấp: {vendor}"));
+    }
+    if let Some(notes) = notes {
+        let label = match kind {
+            NotificationType::LotReleased => "Kết luận QC",
+            _ => "Lý do",
+        };
+        body.push_str(&format!("\n{label}: {notes}"));
     }
     body
 }
@@ -125,6 +190,54 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                 json!({ "po_number": po_number, "vendor_code": vendor_code }),
             )
         }
+        NotificationFacts::LotQc {
+            lot_code,
+            item_code,
+            item_name,
+            qty_base,
+            base_uom_code,
+            bins,
+            vendor,
+            source_number,
+            notes,
+        } => {
+            let title = match job.kind {
+                NotificationType::LotReleased => {
+                    format!("Lô {lot_code} ({item_code}) đã được QC duyệt")
+                }
+                NotificationType::LotRejected => {
+                    format!("Lô {lot_code} ({item_code}) không đạt QC")
+                }
+                _ => format!("Lô {lot_code} ({item_code}) được đưa về chờ kiểm nghiệm"),
+            };
+            (
+                title,
+                lot_qc_body(
+                    job.kind,
+                    (item_code, item_name),
+                    format!("{qty_base} {base_uom_code}"),
+                    bins,
+                    vendor.as_deref(),
+                    source_number.as_deref(),
+                    notes.as_deref(),
+                ),
+                json!({ "lot_code": lot_code, "item_code": item_code }),
+            )
+        }
+        NotificationFacts::StockCountCounted {
+            count_number,
+            scope,
+            line_count,
+            diff_line_count,
+        } => (
+            format!("Phiếu kiểm kê {count_number} đã đếm xong"),
+            format!(
+                "Phạm vi: {scope}\n\
+                 Số dòng đã đếm: {line_count} ({diff_line_count} dòng lệch so với sổ)\n\
+                 Phiếu đang chờ ghi sổ."
+            ),
+            json!({ "count_number": count_number }),
+        ),
     };
     NewNotification {
         id: job.id,
@@ -469,6 +582,75 @@ mod tests {
         assert!(n.body.contains("05/12/2026"));
         assert!(n.body.contains("Số dòng hàng: 3"));
         assert_eq!(n.data["po_number"], "PO2611-0001");
+    }
+
+    #[test]
+    fn lot_qc_tells_what_to_do_next_from_the_bins() {
+        let facts = |bins: &[(&str, BinType)], notes: Option<&str>| NotificationFacts::LotQc {
+            lot_code: "LOT2611-0007".into(),
+            item_code: "GLY".into(),
+            item_name: "Glycerin".into(),
+            qty_base: "125.5".parse().unwrap(),
+            base_uom_code: "KG".into(),
+            bins: bins.iter().map(|(p, t)| ((*p).to_owned(), *t)).collect(),
+            vendor: Some("V1 – Hoá chất A".into()),
+            source_number: Some("GR2611-0003".into()),
+            notes: notes.map(str::to_owned),
+        };
+        let job =
+            |kind| CreateNotificationJob::new(kind, NotificationEntity::Lot, Uuid::now_v7(), None);
+        let temp = [("K1/NL/TT", BinType::Temporary)];
+
+        let n = render(
+            &job(NotificationType::LotReleased),
+            &facts(&temp, Some("Đạt")),
+        );
+        assert_eq!(n.title, "Lô LOT2611-0007 (GLY) đã được QC duyệt");
+        assert_eq!(
+            n.body,
+            "Hàng: GLY – Glycerin\nTồn hiện có: 125.5 KG\nĐang ở: K1/NL/TT\n\
+             Cần chuyển sang vị trí bảo quản.\nChứng từ nhập: GR2611-0003\n\
+             Nhà cung cấp: V1 – Hoá chất A\nKết luận QC: Đạt"
+        );
+        assert_eq!(
+            n.data,
+            json!({"lot_code": "LOT2611-0007", "item_code": "GLY"})
+        );
+        assert_eq!(n.entity.unwrap().0, NotificationEntity::Lot);
+
+        // Đã cất hàng rồi → không nhắc chuyển.
+        let kept = [("K1/NL/A01", BinType::Preservation)];
+        let n = render(&job(NotificationType::LotReleased), &facts(&kept, None));
+        assert!(!n.body.contains("Cần chuyển"), "{}", n.body);
+
+        let n = render(
+            &job(NotificationType::LotRejected),
+            &facts(&temp, Some("Sai màu")),
+        );
+        assert_eq!(n.title, "Lô LOT2611-0007 (GLY) không đạt QC");
+        assert!(n.body.contains("khu hàng trả về / loại bỏ"), "{}", n.body);
+        assert!(n.body.ends_with("Lý do: Sai màu"), "{}", n.body);
+
+        let n = render(
+            &job(NotificationType::LotQcPending),
+            &facts(&kept, Some("Khiếu nại")),
+        );
+        assert_eq!(n.title, "Lô LOT2611-0007 (GLY) được đưa về chờ kiểm nghiệm");
+        assert!(n.body.contains("Cần chuyển về khu tạm trữ"), "{}", n.body);
+
+        // Nhiều vị trí: liệt kê 10 rồi "và N vị trí khác"; hết tồn → không có dòng vị trí.
+        let many: Vec<(String, BinType)> = (1..=12)
+            .map(|i| (format!("K1/NL/A{i:02}"), BinType::Preservation))
+            .collect();
+        let refs: Vec<(&str, BinType)> = many.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+        let n = render(
+            &job(NotificationType::LotRejected),
+            &facts(&refs, Some("x")),
+        );
+        assert!(n.body.contains("K1/NL/A10, và 2 vị trí khác"), "{}", n.body);
+        let n = render(&job(NotificationType::LotRejected), &facts(&[], Some("x")));
+        assert!(!n.body.contains("Đang ở"), "{}", n.body);
+        assert!(!n.body.contains("Cần chuyển"), "{}", n.body);
     }
 
     #[derive(Default)]

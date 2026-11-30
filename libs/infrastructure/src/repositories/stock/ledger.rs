@@ -10,6 +10,7 @@ use std::{collections::HashMap, str::FromStr};
 
 use domain::{
     entities::{
+        package::package_code,
         stock::{LotStatus, MovementType, StockShortfall},
         warehouse::{BinType, ZoneType},
     },
@@ -31,12 +32,22 @@ const LOT_DOC_TYPE: &str = "LOT";
 
 /// Dòng chứng từ sinh bút toán. Mỗi đợt thêm chứng từ mới thì thêm biến thể (cùng cột nguồn
 /// trong `inventory_movements`).
+// Tên biến thể = bảng dòng chứng từ (`*_lines`), nên cùng hậu tố `Line`.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
     /// `stock_opening_lines` của `stock_openings`.
     OpeningLine,
     /// `goods_receipt_lines` của `goods_receipts`.
     GrLine,
+    /// `stock_transfer_lines` của `stock_transfers`.
+    TransferLine,
+    /// `stock_issue_lines` của `stock_issues`.
+    IssueLine,
+    /// `stock_adjustment_lines` của `stock_adjustments`.
+    AdjustmentLine,
+    /// `stock_count_lines` của `stock_counts`.
+    CountLine,
 }
 
 impl Source {
@@ -45,6 +56,10 @@ impl Source {
         match self {
             Source::OpeningLine => "opening_line_id",
             Source::GrLine => "gr_line_id",
+            Source::TransferLine => "transfer_line_id",
+            Source::IssueLine => "issue_line_id",
+            Source::AdjustmentLine => "adjustment_line_id",
+            Source::CountLine => "count_line_id",
         }
     }
 
@@ -53,6 +68,10 @@ impl Source {
         match self {
             Source::OpeningLine => ("stock_opening_lines", "opening_id"),
             Source::GrLine => ("goods_receipt_lines", "gr_id"),
+            Source::TransferLine => ("stock_transfer_lines", "transfer_id"),
+            Source::IssueLine => ("stock_issue_lines", "issue_id"),
+            Source::AdjustmentLine => ("stock_adjustment_lines", "adjustment_id"),
+            Source::CountLine => ("stock_count_lines", "count_id"),
         }
     }
 }
@@ -143,8 +162,11 @@ pub(crate) struct NewLot<'a> {
     pub unit_cost_vnd: Decimal,
     pub received_at: DateTime<Utc>,
     /// Lô tạo thẳng ở trạng thái đã duyệt / không đạt: người được ghi là người duyệt / loại.
+    /// Cũng là người của dòng "tạo lô" trong hồ sơ QC.
     pub qc_by: Uuid,
     pub qc_notes: Option<&'a str>,
+    /// Ghi chú dòng "tạo lô" trong hồ sơ QC (vd "Nhập kho GR2611-0001").
+    pub created_note: &'a str,
 }
 
 const INSERT_LOT: &str = r#"
@@ -159,7 +181,32 @@ const INSERT_LOT: &str = r#"
     RETURNING id
 "#;
 
-/// Tạo lô → `(id, mã lô)`. Mã đã có → `UniqueViolation(uq_lots_lot_code)`.
+/// Ghi một dòng hồ sơ QC (`lot_status_events`). `from = None` = lô vừa tạo / khởi tạo lại.
+pub(crate) async fn record_status_event(
+    conn: &mut PgConnection,
+    lot_id: Uuid,
+    from: Option<LotStatus>,
+    to: LotStatus,
+    notes: Option<&str>,
+    user_id: Uuid,
+) -> Result<(), RepoError> {
+    sqlx::query(
+        "INSERT INTO lot_status_events (lot_id, from_status, to_status, notes, created_by) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(lot_id)
+    .bind(from.map(LotStatus::as_str))
+    .bind(to.as_str())
+    .bind(notes)
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
+/// Tạo lô + dòng "tạo lô" trong hồ sơ QC → `(id, mã lô)`. Mã đã có →
+/// `UniqueViolation(uq_lots_lot_code)`.
 pub(crate) async fn create_lot(
     tx: &mut Transaction<'_, Postgres>,
     lot: &NewLot<'_>,
@@ -182,7 +229,88 @@ pub(crate) async fn create_lot(
         .fetch_one(&mut **tx)
         .await
         .map_err(map_sqlx_error)?;
+    record_status_event(tx, id, None, lot.status, Some(lot.created_note), lot.qc_by).await?;
     Ok((id, lot_code))
+}
+
+// ---------------------------------------------------------------- thùng
+
+/// Tạo thùng cho lô với lượng `parts` (đơn vị chính), mã `{lot_code}-{seq:03}` tiếp sau thùng đã
+/// có của lô (kể cả thùng đã huỷ — mã không cấp lại). `line` = dòng chứng từ tạo ra thùng.
+pub(crate) async fn create_packages(
+    conn: &mut PgConnection,
+    lot_id: Uuid,
+    line: Option<(Source, Uuid)>,
+    parts: &[Decimal],
+    user_id: Uuid,
+) -> Result<(), RepoError> {
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let (lot_code, next): (String, i32) = sqlx::query_as(
+        "SELECT l.lot_code, COALESCE((SELECT max(p.seq_no) FROM packages p \
+         WHERE p.lot_id = l.id), 0) + 1 FROM lots l WHERE l.id = $1",
+    )
+    .bind(lot_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let seqs: Vec<i32> = (next..).take(parts.len()).collect();
+    let codes: Vec<String> = seqs.iter().map(|s| package_code(&lot_code, *s)).collect();
+    let (gr_line, opening_line) = match line {
+        Some((Source::GrLine, id)) => (Some(id), None),
+        Some((Source::OpeningLine, id)) => (None, Some(id)),
+        _ => (None, None),
+    };
+    sqlx::query(
+        "INSERT INTO packages (package_code, lot_id, item_id, seq_no, qty_base, gr_line_id, \
+         opening_line_id, created_by) \
+         SELECT t.code, l.id, l.item_id, t.seq, t.qty, $5, $6, $7 \
+         FROM UNNEST($2::VARCHAR[], $3::INT[], $4::NUMERIC[]) AS t (code, seq, qty) \
+         JOIN lots l ON l.id = $1",
+    )
+    .bind(lot_id)
+    .bind(&codes)
+    .bind(&seqs)
+    .bind(parts)
+    .bind(gr_line)
+    .bind(opening_line)
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
+/// Huỷ (VOID) mọi thùng còn hiệu lực của các lô do chứng từ `doc_id` tạo ra (huỷ phiếu nhập /
+/// tồn đầu kỳ).
+pub(crate) async fn void_packages(
+    conn: &mut PgConnection,
+    source: Source,
+    doc_id: Uuid,
+    user_id: Uuid,
+    reason: &str,
+) -> Result<u64, RepoError> {
+    let (lines, doc) = source.lines();
+    let mut qb = QueryBuilder::<Postgres>::new(
+        "UPDATE packages SET status = 'VOID', voided_at = now(), voided_by = ",
+    );
+    qb.push_bind(user_id)
+        .push(", void_reason = ")
+        .push_bind(reason)
+        .push(" WHERE status = 'ACTIVE' AND lot_id IN (SELECT lot_id FROM ")
+        .push(lines)
+        .push(" WHERE ")
+        .push(doc)
+        .push(" = ")
+        .push_bind(doc_id)
+        .push(" AND lot_id IS NOT NULL)");
+    Ok(qb
+        .build()
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?
+        .rows_affected())
 }
 
 // ---------------------------------------------------------------- bút toán
@@ -348,28 +476,9 @@ pub(crate) async fn reverse_source(
     for (lot, bin, qty) in &open {
         *delta.entry((*lot, *bin)).or_default() -= *qty;
     }
-    let mut keys: Vec<(Uuid, Uuid)> = delta.keys().copied().collect();
-    keys.sort_unstable();
-    let (lots, bins): (Vec<Uuid>, Vec<Uuid>) = keys.iter().copied().unzip();
-    let balances: HashMap<(Uuid, Uuid), Decimal> = sqlx::query_as(LOCK_BALANCES)
-        .bind(&lots)
-        .bind(&bins)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(map_sqlx_error)?
-        .into_iter()
-        .map(|(lot, bin, qty): (Uuid, Uuid, Decimal)| ((lot, bin), qty))
-        .collect();
-    let short: Vec<((Uuid, Uuid), Decimal, Decimal)> = keys
-        .iter()
-        .filter_map(|key| {
-            let available = balances.get(key).copied().unwrap_or_default();
-            let change = delta[key];
-            (available + change < Decimal::ZERO).then_some((*key, -change, available))
-        })
-        .collect();
+    let short = check_shortfalls(conn, &delta).await?;
     if !short.is_empty() {
-        return shortfalls(conn, short).await.map(Reversal::Shortfall);
+        return Ok(Reversal::Shortfall(short));
     }
 
     // Bút toán đảo làm tăng tồn ghi trước, để (lô, vị trí) vừa nhận vừa trả trong cùng chứng
@@ -392,6 +501,38 @@ pub(crate) async fn reverse_source(
         .map_err(map_sqlx_error)?
         .rows_affected();
     Ok(Reversal::Done(reversed))
+}
+
+/// Khoá tồn các (lô, vị trí) sắp thay đổi `FOR UPDATE` (theo thứ tự khoá) rồi kiểm tồn + thay
+/// đổi ≥ 0 — báo từng chỗ thiếu thay vì để CHECK của tồn chặn cả chứng từ. Rỗng = đủ tồn.
+pub(crate) async fn check_shortfalls(
+    conn: &mut PgConnection,
+    delta: &HashMap<(Uuid, Uuid), Decimal>,
+) -> Result<Vec<StockShortfall>, RepoError> {
+    let mut keys: Vec<(Uuid, Uuid)> = delta.keys().copied().collect();
+    keys.sort_unstable();
+    let (lots, bins): (Vec<Uuid>, Vec<Uuid>) = keys.iter().copied().unzip();
+    let balances: HashMap<(Uuid, Uuid), Decimal> = sqlx::query_as(LOCK_BALANCES)
+        .bind(&lots)
+        .bind(&bins)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?
+        .into_iter()
+        .map(|(lot, bin, qty): (Uuid, Uuid, Decimal)| ((lot, bin), qty))
+        .collect();
+    let short: Vec<((Uuid, Uuid), Decimal, Decimal)> = keys
+        .iter()
+        .filter_map(|key| {
+            let available = balances.get(key).copied().unwrap_or_default();
+            let change = delta[key];
+            (available + change < Decimal::ZERO).then_some((*key, -change, available))
+        })
+        .collect();
+    if short.is_empty() {
+        return Ok(Vec::new());
+    }
+    shortfalls(conn, short).await
 }
 
 /// Gắn mã hàng / mã lô / vị trí cho các chỗ thiếu tồn, theo mã hàng → mã lô → vị trí.

@@ -13,8 +13,10 @@ use application::services::{
     role_service::RoleService,
     session_service::SessionService,
     stock::{
-        lot::LotService, opening::StockOpeningService, query::StockQueryService,
-        receipt::GoodsReceiptService, vendor_lot::VendorLotService,
+        adjustment::StockAdjustmentService, count::StockCountService, issue::StockIssueService,
+        lot::LotService, opening::StockOpeningService, package::PackageService,
+        query::StockQueryService, receipt::GoodsReceiptService, transfer::StockTransferService,
+        vendor_lot::VendorLotService,
     },
     user_service::UserService,
     warehouse::{bin::BinService, location::LocationService, zone::ZoneService},
@@ -38,8 +40,10 @@ use infrastructure::{
         role_repo::PgRoleRepo,
         session_repo::PgSessionRepo,
         stock::{
-            lot::PgLotRepo, opening::PgStockOpeningRepo, query::PgStockQueryRepo,
-            receipt::PgGoodsReceiptRepo, vendor_lot::PgVendorLotRepo,
+            adjustment::PgStockAdjustmentRepo, count::PgStockCountRepo, issue::PgStockIssueRepo,
+            lot::PgLotRepo, opening::PgStockOpeningRepo, package::PgPackageRepo,
+            query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
+            vendor_lot::PgVendorLotRepo,
         },
         user_repo::PgUserRepo,
         warehouse::{bin::PgBinRepo, location::PgLocationRepo, zone::PgZoneRepo},
@@ -84,6 +88,11 @@ pub struct AppState {
     pub lot_service: Arc<LotService<PgLotRepo>>,
     pub vendor_lot_service: Arc<VendorLotService<PgVendorLotRepo, S3Storage>>,
     pub stock_opening_service: Arc<StockOpeningService<PgStockOpeningRepo>>,
+    pub stock_transfer_service: Arc<StockTransferService<PgStockTransferRepo>>,
+    pub package_service: Arc<PackageService<PgPackageRepo>>,
+    pub stock_issue_service: Arc<StockIssueService<PgStockIssueRepo>>,
+    pub stock_adjustment_service: Arc<StockAdjustmentService<PgStockAdjustmentRepo>>,
+    pub stock_count_service: Arc<StockCountService<PgStockCountRepo>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
     pub notification_service: Arc<NotificationSvc>,
     /// Sổ kết nối SSE của instance này (nhận tín hiệu từ kênh Redis `erp:notifications`).
@@ -187,6 +196,19 @@ impl AppState {
         let stock_opening_service = Arc::new(StockOpeningService::new(PgStockOpeningRepo::new(
             pg_pool.clone(),
         )));
+        let stock_transfer_service = Arc::new(StockTransferService::new(PgStockTransferRepo::new(
+            pg_pool.clone(),
+        )));
+        let package_service = Arc::new(PackageService::new(PgPackageRepo::new(pg_pool.clone())));
+        let stock_issue_service = Arc::new(StockIssueService::new(PgStockIssueRepo::new(
+            pg_pool.clone(),
+        )));
+        let stock_adjustment_service = Arc::new(StockAdjustmentService::new(
+            PgStockAdjustmentRepo::new(pg_pool.clone()),
+        ));
+        let stock_count_service = Arc::new(StockCountService::new(PgStockCountRepo::new(
+            pg_pool.clone(),
+        )));
         let goods_receipt_service = Arc::new(GoodsReceiptService::new(
             PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
             S3Storage::new(&config.storage),
@@ -222,6 +244,11 @@ impl AppState {
             lot_service,
             vendor_lot_service,
             stock_opening_service,
+            stock_transfer_service,
+            package_service,
+            stock_issue_service,
+            stock_adjustment_service,
+            stock_count_service,
             goods_receipt_service,
             notification_service,
             notification_hub,

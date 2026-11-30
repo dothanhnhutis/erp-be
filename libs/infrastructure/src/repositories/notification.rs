@@ -5,9 +5,15 @@
 //!   rollback, không để lại dòng nào.
 //! - Nghiệp vụ gọi [`enqueue`] trong transaction của chính nó để xếp job `notification.create`.
 
+use std::str::FromStr;
+
 use domain::{
-    entities::notification::{
-        NotificationActor, NotificationEntity, NotificationRecord, NotificationType,
+    entities::{
+        notification::{
+            NotificationActor, NotificationEntity, NotificationRecord, NotificationType,
+        },
+        stock::LotStatus,
+        warehouse::BinType,
     },
     outbox::{CreateNotificationJob, NotificationEmailJob},
     pagination::{PageRequest, Paged},
@@ -19,6 +25,7 @@ use domain::{
         },
     },
 };
+use rust_decimal::Decimal;
 use sqlx::{
     PgPool, Postgres, Transaction,
     types::chrono::{DateTime, NaiveDate, Utc},
@@ -181,6 +188,90 @@ const OB_PENDING_LOTS: &str = "\
     JOIN lots l ON l.id = ol.lot_id JOIN items i ON i.id = l.item_id \
     WHERE l.status = 'QUARANTINE' ORDER BY ol.line_no";
 
+/// Lô (`$1`) còn đang ở trạng thái `$2`: hàng, tổng tồn, NCC / người bán và số chứng từ tạo ra
+/// lô (phiếu nhập, hoặc phiếu tồn đầu kỳ chưa huỷ gần nhất), ghi chú QC gần nhất.
+const LOT_QC_FACTS: &str = "\
+    SELECT l.lot_code, i.code, i.name, bu.code, l.qc_notes, \
+        COALESCE((SELECT sum(x.qty_base) FROM stock_balances x WHERE x.lot_id = l.id), 0), \
+        COALESCE(v.code || ' – ' || v.name, g.seller_name), \
+        COALESCE(g.gr_number, (SELECT so.opening_number FROM stock_opening_lines sol \
+                               JOIN stock_openings so ON so.id = sol.opening_id \
+                               WHERE sol.lot_id = l.id \
+                               ORDER BY so.status = 'CANCELLED', so.posted_at DESC LIMIT 1)) \
+    FROM lots l JOIN items i ON i.id = l.item_id JOIN uoms bu ON bu.id = i.base_uom_id \
+    LEFT JOIN goods_receipt_lines gl ON gl.lot_id = l.id \
+    LEFT JOIN goods_receipts g ON g.id = gl.gr_id \
+    LEFT JOIN vendors v ON v.id = g.vendor_id \
+    WHERE l.id = $1 AND l.status = $2";
+
+/// Phiếu kiểm kê đang đếm, đã đếm đủ: số phiếu, phạm vi, số dòng, số dòng lệch.
+const STOCK_COUNT_FACTS: &str = "\
+    SELECT sc.count_number, \
+           lo.code || COALESCE('/' || z.code, '') || COALESCE('/' || sb.code, ''), \
+           (SELECT count(*) FROM stock_count_lines x WHERE x.count_id = sc.id), \
+           (SELECT count(*) FROM stock_count_lines x \
+            WHERE x.count_id = sc.id AND x.diff_qty_base <> 0) \
+    FROM stock_counts sc JOIN locations lo ON lo.id = sc.location_id \
+    LEFT JOIN warehouse_zones z ON z.id = sc.zone_id \
+    LEFT JOIN storage_bins sb ON sb.id = sc.storage_bin_id \
+    WHERE sc.id = $1 AND sc.status = 'COUNTING' AND NOT EXISTS \
+        (SELECT 1 FROM stock_count_lines x \
+         WHERE x.count_id = sc.id AND x.counted_qty_base IS NULL)";
+
+/// Vị trí còn tồn của lô, theo đường dẫn.
+const LOT_QC_BINS: &str = "\
+    SELECT lo.code || '/' || z.code || '/' || sb.code AS path, sb.bin_type \
+    FROM stock_balances x JOIN storage_bins sb ON sb.id = x.storage_bin_id \
+    JOIN warehouse_zones z ON z.id = sb.zone_id JOIN locations lo ON lo.id = z.location_id \
+    WHERE x.lot_id = $1 AND x.qty_base > 0 ORDER BY path";
+
+async fn lot_qc(
+    pool: &PgPool,
+    id: Uuid,
+    status: LotStatus,
+) -> Result<Option<NotificationFacts>, RepoError> {
+    #[allow(clippy::type_complexity)]
+    let row: Option<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Decimal,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(LOT_QC_FACTS)
+        .bind(id)
+        .bind(status.as_str())
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    let Some((lot_code, item_code, item_name, base_uom_code, notes, qty_base, vendor, source)) =
+        row
+    else {
+        return Ok(None);
+    };
+    let bins: Vec<(String, String)> = sqlx::query_as(LOT_QC_BINS)
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(Some(NotificationFacts::LotQc {
+        lot_code,
+        item_code,
+        item_name,
+        qty_base: qty_base.normalize(),
+        base_uom_code,
+        bins: bins
+            .into_iter()
+            .map(|(path, t)| Ok((path, BinType::from_str(&t)?)))
+            .collect::<Result<_, domain::errors::DomainError>>()?,
+        vendor,
+        source_number: source,
+        notes,
+    }))
+}
+
 async fn qc_pending(
     pool: &PgPool,
     number_sql: &'static str,
@@ -243,6 +334,16 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                 )
                 .await
             }
+            // Lô vừa đổi trạng thái QC: chỉ báo nếu lô vẫn đang ở trạng thái đó.
+            (NotificationType::LotQcPending, NotificationEntity::Lot) => {
+                lot_qc(&self.pool, entity_id, LotStatus::Quarantine).await
+            }
+            (NotificationType::LotReleased, NotificationEntity::Lot) => {
+                lot_qc(&self.pool, entity_id, LotStatus::Released).await
+            }
+            (NotificationType::LotRejected, NotificationEntity::Lot) => {
+                lot_qc(&self.pool, entity_id, LotStatus::Rejected).await
+            }
             (NotificationType::PoConfirmed, NotificationEntity::PurchaseOrder) => {
                 let row: Option<(String, String, String, Option<NaiveDate>, i64)> = sqlx::query_as(
                     "SELECT p.po_number, v.code, v.name, p.expected_delivery_date, \
@@ -265,6 +366,24 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                         }
                     },
                 ))
+            }
+            // Chỉ báo khi phiếu vẫn đang đếm và mọi dòng đã có số đếm.
+            (NotificationType::StockCountCounted, NotificationEntity::StockCount) => {
+                let row: Option<(String, String, i64, i64)> = sqlx::query_as(STOCK_COUNT_FACTS)
+                    .bind(entity_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                Ok(
+                    row.map(|(count_number, scope, line_count, diff_line_count)| {
+                        NotificationFacts::StockCountCounted {
+                            count_number,
+                            scope,
+                            line_count,
+                            diff_line_count,
+                        }
+                    }),
+                )
             }
             _ => Ok(None),
         }

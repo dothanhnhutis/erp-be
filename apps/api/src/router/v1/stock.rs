@@ -9,13 +9,40 @@ use axum::{
 use crate::{
     handler::{
         stock::{
-            lot::{get_lot_handler, list_lots_handler, update_lot_handler},
+            adjustment::{
+                add_stock_adjustment_line_handler, cancel_stock_adjustment_handler,
+                create_stock_adjustment_handler, delete_stock_adjustment_handler,
+                delete_stock_adjustment_line_handler, get_stock_adjustment_handler,
+                list_stock_adjustments_handler, post_stock_adjustment_handler,
+                update_stock_adjustment_handler, update_stock_adjustment_line_handler,
+            },
+            count::{
+                add_stock_count_line_handler, cancel_stock_count_handler,
+                create_stock_count_handler, delete_stock_count_handler, get_stock_count_handler,
+                list_stock_counts_handler, post_stock_count_handler, start_stock_count_handler,
+                update_stock_count_handler, update_stock_count_line_handler,
+            },
+            issue::{
+                add_stock_issue_line_handler, cancel_stock_issue_handler,
+                create_stock_issue_handler, delete_stock_issue_handler,
+                delete_stock_issue_line_handler, get_stock_issue_handler,
+                list_stock_issues_handler, pick_suggestions_handler, post_stock_issue_handler,
+                update_stock_issue_handler, update_stock_issue_line_handler,
+            },
+            lot::{
+                get_lot_handler, hold_lot_handler, list_lots_handler, reject_lot_handler,
+                release_lot_handler, update_lot_handler,
+            },
             opening::{
                 add_stock_opening_line_handler, cancel_stock_opening_handler,
                 create_stock_opening_handler, delete_stock_opening_handler,
                 delete_stock_opening_line_handler, get_stock_opening_handler,
                 list_stock_openings_handler, post_stock_opening_handler,
                 update_stock_opening_handler, update_stock_opening_line_handler,
+            },
+            package::{
+                list_lot_packages_handler, print_labels_handler, replace_lot_packages_handler,
+                scan_package_handler,
             },
             query::{
                 list_balances_handler, list_movements_handler, stock_card_handler,
@@ -29,6 +56,13 @@ use crate::{
                 remove_invoice_file_handler, update_goods_receipt_handler,
                 update_goods_receipt_line_handler, upload_invoice_file_handler,
             },
+            transfer::{
+                add_stock_transfer_line_handler, cancel_stock_transfer_handler,
+                create_stock_transfer_handler, delete_stock_transfer_handler,
+                delete_stock_transfer_line_handler, get_stock_transfer_handler,
+                list_stock_transfers_handler, post_stock_transfer_handler,
+                update_stock_transfer_handler, update_stock_transfer_line_handler,
+            },
             vendor_lot::{
                 create_vendor_lot_handler, delete_vendor_lot_handler, download_coa_handler,
                 get_vendor_lot_handler, list_vendor_lots_handler, remove_coa_handler,
@@ -41,7 +75,7 @@ use crate::{
     state::AppState,
 };
 
-/// `/stock`: tồn hiện tại, sổ kho, thẻ kho, nhập – xuất – tồn (chỉ đọc).
+/// `/stock`: tồn hiện tại, sổ kho, thẻ kho, nhập – xuất – tồn, gợi ý lô xuất (chỉ đọc).
 pub fn create_stock_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -52,9 +86,10 @@ where
         .route("/movements", get(list_movements_handler))
         .route("/items/{item_id}/card", get(stock_card_handler))
         .route("/summary", get(stock_summary_handler))
+        .route("/pick-suggestions", post(pick_suggestions_handler))
 }
 
-/// `/lots`: lô nội bộ (sinh ra khi ghi sổ phiếu nhập / tồn đầu kỳ).
+/// `/lots`: lô nội bộ (sinh ra khi ghi sổ phiếu nhập / tồn đầu kỳ) + QC.
 pub fn create_lot_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -63,6 +98,31 @@ where
     Router::new()
         .route("/", get(list_lots_handler))
         .route("/{id}", get(get_lot_handler).patch(update_lot_handler))
+        .route("/{id}/release", post(release_lot_handler))
+        .route("/{id}/reject", post(reject_lot_handler))
+        .route("/{id}/hold", post(hold_lot_handler))
+        .route(
+            "/{id}/packages",
+            get(list_lot_packages_handler).put(replace_lot_packages_handler),
+        )
+}
+
+/// `/packages`: quét mã thùng.
+pub fn create_package_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new().route("/{code}", get(scan_package_handler))
+}
+
+/// `/labels`: in nhãn (ghi nhật ký in, trả dữ liệu nhãn cho erp-web vẽ mã vạch).
+pub fn create_label_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new().route("/print", post(print_labels_handler))
 }
 
 /// `/vendor-lots`: lô NCC + COA.
@@ -118,6 +178,112 @@ where
         )
         .route("/{id}/post", post(post_stock_opening_handler))
         .route("/{id}/cancel", post(cancel_stock_opening_handler))
+}
+
+/// `/stock-transfers`: phiếu chuyển kho + dòng + ghi sổ / huỷ.
+pub fn create_stock_transfer_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_stock_transfers_handler).post(create_stock_transfer_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_stock_transfer_handler)
+                .patch(update_stock_transfer_handler)
+                .delete(delete_stock_transfer_handler),
+        )
+        .route("/{id}/lines", post(add_stock_transfer_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_stock_transfer_line_handler).delete(delete_stock_transfer_line_handler),
+        )
+        .route("/{id}/post", post(post_stock_transfer_handler))
+        .route("/{id}/cancel", post(cancel_stock_transfer_handler))
+}
+
+/// `/stock-issues`: phiếu xuất kho + dòng + ghi sổ / huỷ.
+pub fn create_stock_issue_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_stock_issues_handler).post(create_stock_issue_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_stock_issue_handler)
+                .patch(update_stock_issue_handler)
+                .delete(delete_stock_issue_handler),
+        )
+        .route("/{id}/lines", post(add_stock_issue_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_stock_issue_line_handler).delete(delete_stock_issue_line_handler),
+        )
+        .route("/{id}/post", post(post_stock_issue_handler))
+        .route("/{id}/cancel", post(cancel_stock_issue_handler))
+}
+
+/// `/stock-adjustments`: phiếu điều chỉnh tồn + dòng + ghi sổ / huỷ.
+pub fn create_stock_adjustment_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_stock_adjustments_handler).post(create_stock_adjustment_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_stock_adjustment_handler)
+                .patch(update_stock_adjustment_handler)
+                .delete(delete_stock_adjustment_handler),
+        )
+        .route("/{id}/lines", post(add_stock_adjustment_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_stock_adjustment_line_handler)
+                .delete(delete_stock_adjustment_line_handler),
+        )
+        .route("/{id}/post", post(post_stock_adjustment_handler))
+        .route("/{id}/cancel", post(cancel_stock_adjustment_handler))
+}
+
+/// `/stock-counts`: phiếu kiểm kê — bắt đầu đếm, nhập số đếm, ghi sổ / huỷ.
+pub fn create_stock_count_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_stock_counts_handler).post(create_stock_count_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_stock_count_handler)
+                .patch(update_stock_count_handler)
+                .delete(delete_stock_count_handler),
+        )
+        .route("/{id}/start", post(start_stock_count_handler))
+        .route("/{id}/lines", post(add_stock_count_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_stock_count_line_handler),
+        )
+        .route("/{id}/post", post(post_stock_count_handler))
+        .route("/{id}/cancel", post(cancel_stock_count_handler))
 }
 
 /// `/goods-receipts`: phiếu nhập kho (theo PO / mua trực tiếp) + dòng + ghi sổ / huỷ + file hoá đơn.

@@ -63,6 +63,18 @@ pub enum DomainError {
     #[error("Loại chứng từ của thông báo không hợp lệ: {0}")]
     InvalidNotificationEntity(String),
 
+    #[error("Trạng thái thùng không hợp lệ: {0}")]
+    InvalidPackageStatus(String),
+
+    #[error("Loại phiếu xuất kho không hợp lệ: {0}")]
+    InvalidIssueType(String),
+
+    #[error("Lý do điều chỉnh tồn không hợp lệ: {0}")]
+    InvalidAdjustmentReason(String),
+
+    #[error("Trạng thái phiếu kiểm kê không hợp lệ: {0}")]
+    InvalidCountStatus(String),
+
     #[error("Password token không hợp lệ: {0}")]
     InvalidPasswordTokenType(String),
 

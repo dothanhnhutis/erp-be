@@ -3,7 +3,10 @@
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use domain::{
-    entities::{currency::Currency, goods_receipt::GrSourceType, stock::StockDocStatus},
+    entities::{
+        currency::Currency, goods_receipt::GrSourceType, package::MAX_PACKAGES_PER_LINE,
+        stock::StockDocStatus,
+    },
     permissions::{
         GoodsReceiptCreate, GoodsReceiptDelete, GoodsReceiptPost, GoodsReceiptUpdate,
         GoodsReceiptView,
@@ -75,7 +78,10 @@ pub const UNIT_COST_REQUIRED: &str =
     "Dòng mua trực tiếp cần đơn giá (nhập 0 nếu là hàng tặng / mẫu)";
 pub const VENDOR_LOT_BOTH: &str = "Chọn lô NCC có sẵn (vendor_lot_id) hoặc khai báo lô NCC mới \
      (new_vendor_lot), không gửi cả hai";
-pub const INVALID_PACKAGE_COUNT: &str = "Số thùng phải từ 1 đến 100000";
+pub const INVALID_PACKAGE_COUNT: &str = "Số thùng phải từ 1 đến 1000";
+/// Lượng không chia được thành ngần ấy thùng (dòng phiếu nhập / tồn đầu kỳ).
+pub(crate) const PACKAGE_SPLIT_FAILED: &str =
+    "lượng quá nhỏ để chia thành ngần ấy thùng (mỗi thùng phải từ 0,000001 đơn vị chính)";
 pub const INVALID_EXTRA_COST: &str =
     "Chi phí mua phải từ 0 trở lên, tối đa 13 chữ số phần nguyên và 2 chữ số thập phân";
 pub const LINE_AMOUNT_TOO_LARGE: &str =
@@ -154,6 +160,7 @@ fn po_reason(po_number: &str, r: PoRejection) -> String {
 
 fn rejection_reason(r: &GrLineRejection) -> String {
     match r {
+        GrLineRejection::PackageCountTooHigh => PACKAGE_SPLIT_FAILED.into(),
         GrLineRejection::ItemNotFound => "hàng hoá không tồn tại".into(),
         GrLineRejection::ItemInactive => "hàng hoá đang tắt".into(),
         GrLineRejection::ItemUntracked => "hàng hoá không quản lý tồn kho".into(),
@@ -262,8 +269,8 @@ fn unit_cost(value: Decimal) -> Result<Decimal, AppError> {
     check_decimal(value, PRICE_LIMIT, INVALID_UNIT_PRICE)
 }
 
-fn package_count(value: i32) -> Result<i32, AppError> {
-    if (1..=100_000).contains(&value) {
+pub(crate) fn package_count(value: i32) -> Result<i32, AppError> {
+    if (1..=MAX_PACKAGES_PER_LINE).contains(&value) {
         Ok(value)
     } else {
         Err(AppError::Validation(INVALID_PACKAGE_COUNT.into()))
