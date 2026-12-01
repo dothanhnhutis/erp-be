@@ -6,12 +6,14 @@
 //! `bu` = uoms (đơn vị chính), `sb` = storage_bins, `z` = warehouse_zones, `lo` = locations.
 
 pub mod adjustment;
+pub mod alert;
 pub mod count;
 pub mod issue;
-mod ledger;
+pub(crate) mod ledger;
 pub mod lot;
 pub mod opening;
 pub mod package;
+pub mod period;
 pub mod query;
 pub mod receipt;
 pub mod transfer;
@@ -57,11 +59,14 @@ pub(crate) const BIN_COLUMNS: &str = "sb.id AS bin_id, sb.code AS bin_code, sb.n
      lo.is_active AS location_is_active";
 
 /// Cột lô rút gọn: cần `JOIN lots l` + `LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id`.
-/// Hết hạn TỪ ngày `expiry_date`.
+/// Hạn dùng: của lô tự sản xuất (theo ngày), không thì của lô NCC; hết hạn TỪ ngày đó.
 pub(crate) const LOT_SUMMARY_COLUMNS: &str = "l.id AS lot_id, l.lot_code, l.status AS lot_status, \
      l.received_at AS lot_received_at, vl.vendor_lot_code, \
-     vl.expiry_date, vl.expiry_date_precision, \
-     COALESCE(vl.expiry_date <= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE, FALSE) AS is_expired";
+     COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
+     CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
+         AS expiry_date_precision, \
+     COALESCE(COALESCE(l.expiry_date, vl.expiry_date) \
+              <= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE, FALSE) AS is_expired";
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct ItemCols {

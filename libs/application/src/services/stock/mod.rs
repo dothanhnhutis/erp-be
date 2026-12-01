@@ -2,11 +2,13 @@
 //! chứng từ kho (tồn đầu kỳ, phiếu nhập, chuyển kho, xuất kho, điều chỉnh, kiểm kê).
 
 pub mod adjustment;
+pub mod alert;
 pub mod count;
 pub mod issue;
 pub mod lot;
 pub mod opening;
 pub mod package;
+pub mod period;
 pub mod query;
 pub mod receipt;
 pub mod transfer;

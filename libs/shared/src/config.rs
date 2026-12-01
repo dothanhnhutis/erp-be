@@ -1,4 +1,4 @@
-use chrono::Duration;
+use chrono::{Duration, NaiveTime};
 use ipnet::IpNet;
 use jsonwebtoken::{DecodingKey, EncodingKey};
 use std::{env, fmt, net::IpAddr, num::ParseIntError, str::FromStr};
@@ -92,6 +92,8 @@ pub struct AppConfig {
     pub avatar_delete_delay_secs: u32,
     /// Phiếu nhập được nhận vượt số đặt của dòng PO tối đa bao nhiêu % (0–100, mặc định 0).
     pub gr_over_receipt_pct: u32,
+    /// Ngưỡng mặc định của các API cảnh báo kho.
+    pub stock_alerts: StockAlertConfig,
 }
 
 #[derive(Debug, Error)]
@@ -311,6 +313,7 @@ impl AppConfig {
                 optional_u32("GR_OVER_RECEIPT_PCT", 0)?,
                 "GR_OVER_RECEIPT_PCT",
             )?,
+            stock_alerts: StockAlertConfig::from_lookup(&env_lookup)?,
             db_url: database_url()?,
             redis_url: required("REDIS_URL")?,
         })
@@ -400,6 +403,9 @@ pub struct WorkerConfig {
     pub password_reset_token_ttl: Duration,
     pub mail: MailConfig,
     pub storage: StorageConfig,
+    /// Ngưỡng của thông báo cảnh báo kho hằng ngày.
+    pub stock_alerts: StockAlertConfig,
+    pub schedule: ScheduleConfig,
 }
 
 impl WorkerConfig {
@@ -422,6 +428,69 @@ impl WorkerConfig {
             ),
             mail: MailConfig::from_lookup(&env_lookup)?,
             storage: StorageConfig::from_lookup(&env_lookup)?,
+            stock_alerts: StockAlertConfig::from_lookup(&env_lookup)?,
+            schedule: ScheduleConfig::from_lookup(&env_lookup)?,
+        })
+    }
+}
+
+/// Số ngày 1–3650 (`parse_or` + kiểm khoảng).
+fn days_or(env: &Lookup<'_>, key: &'static str, default: u32) -> Result<u32, ConfigError> {
+    let days: u32 = env.parse_or(key, default)?;
+    if !(1..=3650).contains(&days) {
+        return Err(ConfigError::InvalidValue {
+            key,
+            value: days.to_string(),
+        });
+    }
+    Ok(days)
+}
+
+/// Ngưỡng cảnh báo kho mặc định, dùng chung API và worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StockAlertConfig {
+    /// `STOCK_EXPIRY_WARNING_DAYS` (1–3650, mặc định 90): báo trước hạn dùng, khi hàng không đặt
+    /// ngưỡng riêng.
+    pub expiry_warning_days: u32,
+    /// `STOCK_RETEST_WARNING_DAYS` (1–3650, mặc định 30): báo trước ngày kiểm lại.
+    pub retest_warning_days: u32,
+}
+
+impl StockAlertConfig {
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let env = Lookup(get);
+        Ok(Self {
+            expiry_warning_days: days_or(&env, "STOCK_EXPIRY_WARNING_DAYS", 90)?,
+            retest_warning_days: days_or(&env, "STOCK_RETEST_WARNING_DAYS", 30)?,
+        })
+    }
+}
+
+/// Lịch chạy hằng ngày của worker (giờ Việt Nam).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleConfig {
+    /// `STOCK_ALERT_DIGEST_AT` (`HH:MM`, mặc định `07:00`): giờ tạo thông báo cảnh báo kho và
+    /// dọn thông báo cũ.
+    pub stock_alert_digest_at: NaiveTime,
+    /// `NOTIFICATION_RETENTION_DAYS` (1–3650, mặc định 180): xoá thông báo cũ hơn số ngày này.
+    pub notification_retention_days: u32,
+}
+
+impl ScheduleConfig {
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let env = Lookup(get);
+        let stock_alert_digest_at = match env.opt("STOCK_ALERT_DIGEST_AT") {
+            None => NaiveTime::from_hms_opt(7, 0, 0).expect("07:00 hợp lệ"),
+            Some(value) => NaiveTime::parse_from_str(&value, "%H:%M").map_err(|_| {
+                ConfigError::InvalidValue {
+                    key: "STOCK_ALERT_DIGEST_AT",
+                    value,
+                }
+            })?,
+        };
+        Ok(Self {
+            stock_alert_digest_at,
+            notification_retention_days: days_or(&env, "NOTIFICATION_RETENTION_DAYS", 180)?,
         })
     }
 }
@@ -676,6 +745,58 @@ mod tests {
             storage(&pairs),
             Err(ConfigError::InvalidValue { key: "STORAGE_PUBLIC_BASE_URL", .. })
         ));
+    }
+
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn stock_alert_and_schedule_defaults_and_limits() {
+        let alerts = StockAlertConfig::from_lookup(&lookup(&[])).unwrap();
+        assert_eq!(
+            (alerts.expiry_warning_days, alerts.retest_warning_days),
+            (90, 30)
+        );
+        let alerts =
+            StockAlertConfig::from_lookup(&lookup(&[("STOCK_EXPIRY_WARNING_DAYS", "180")]))
+                .unwrap();
+        assert_eq!(alerts.expiry_warning_days, 180);
+        for bad in ["0", "3651", "-1", "abc"] {
+            assert!(matches!(
+                StockAlertConfig::from_lookup(&lookup(&[("STOCK_RETEST_WARNING_DAYS", bad)])),
+                Err(ConfigError::InvalidValue {
+                    key: "STOCK_RETEST_WARNING_DAYS",
+                    ..
+                })
+            ));
+        }
+
+        let schedule = ScheduleConfig::from_lookup(&lookup(&[])).unwrap();
+        assert_eq!(
+            schedule.stock_alert_digest_at,
+            NaiveTime::from_hms_opt(7, 0, 0).unwrap()
+        );
+        assert_eq!(schedule.notification_retention_days, 180);
+        let schedule =
+            ScheduleConfig::from_lookup(&lookup(&[("STOCK_ALERT_DIGEST_AT", "06:30")])).unwrap();
+        assert_eq!(
+            schedule.stock_alert_digest_at,
+            NaiveTime::from_hms_opt(6, 30, 0).unwrap()
+        );
+        for bad in ["7h", "25:00", "07:00:00"] {
+            assert!(matches!(
+                ScheduleConfig::from_lookup(&lookup(&[("STOCK_ALERT_DIGEST_AT", bad)])),
+                Err(ConfigError::InvalidValue {
+                    key: "STOCK_ALERT_DIGEST_AT",
+                    ..
+                })
+            ));
+        }
     }
 
     fn parse(pairs: &[(&str, &str)]) -> Result<MailConfig, ConfigError> {

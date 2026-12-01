@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         item::ItemRef,
+        production::ProductionOrderStatus,
         stock::{LotStatus, StockDocStatus, StockShortfall},
         stock_issue::{IssueType, PickedLot, StockIssueDetail, StockIssueRecord},
     },
@@ -24,8 +25,10 @@ use crate::{
 
 /// NCC nhận hàng trả không tồn tại.
 pub const FK_STOCK_ISSUES_VENDOR: &str = "fk_stock_issues_vendor_id";
-/// Xuất sản xuất thiếu số lô / lệnh sản xuất.
-pub const CHK_STOCK_ISSUES_BATCH_REF: &str = "chk_stock_issues_batch_ref";
+/// Lệnh sản xuất không tồn tại.
+pub const FK_STOCK_ISSUES_PRODUCTION_ORDER: &str = "fk_stock_issues_production_order_id";
+/// Xuất sản xuất phải gắn lệnh; loại khác không gắn.
+pub const CHK_STOCK_ISSUES_PRODUCTION_ORDER: &str = "chk_stock_issues_production_order";
 /// Trả NCC thiếu cả NCC lẫn bên nhận.
 pub const CHK_STOCK_ISSUES_RETURN_VENDOR: &str = "chk_stock_issues_return_vendor";
 
@@ -51,7 +54,7 @@ impl SortField for StockIssueSort {
     }
 }
 
-/// `q`: số phiếu, số lô / lệnh sản xuất, bên nhận, lý do, ghi chú. Ngày theo giờ Việt Nam, cả
+/// `q`: số phiếu, số lệnh sản xuất / số lô ra, bên nhận, lý do, ghi chú. Ngày theo giờ Việt Nam, cả
 /// 2 đầu.
 #[derive(Debug, Clone)]
 pub struct StockIssueFilter {
@@ -59,6 +62,7 @@ pub struct StockIssueFilter {
     pub status: Option<StockDocStatus>,
     pub issue_type: Option<IssueType>,
     pub vendor_id: Option<Uuid>,
+    pub production_order_id: Option<Uuid>,
     /// Chỉ phiếu có dòng của hàng / lô này.
     pub item_id: Option<Uuid>,
     pub lot_id: Option<Uuid>,
@@ -83,6 +87,9 @@ pub struct NewIssueLine {
     pub location_id: Option<Uuid>,
     pub uom_id: Option<Uuid>,
     pub qty: Decimal,
+    /// Xuất sản xuất: dòng định mức của lệnh. Vắng → tự gắn khi lệnh chỉ có một dòng định mức
+    /// của hàng này.
+    pub material_id: Option<Uuid>,
     pub notes: Option<String>,
 }
 
@@ -90,7 +97,8 @@ pub struct NewIssueLine {
 #[derive(Debug, Clone)]
 pub struct NewStockIssue {
     pub issue_type: IssueType,
-    pub batch_ref: Option<String>,
+    /// Bắt buộc với xuất sản xuất (lệnh đã phát / đang sản xuất).
+    pub production_order_id: Option<Uuid>,
     pub vendor_id: Option<Uuid>,
     pub counterparty: Option<String>,
     /// `None` → lúc tạo phiếu.
@@ -101,10 +109,9 @@ pub struct NewStockIssue {
     pub lines: Vec<NewIssueLine>,
 }
 
-/// `None` = giữ nguyên; `Some(None)` = xoá giá trị. Không đổi được loại phiếu.
+/// `None` = giữ nguyên; `Some(None)` = xoá giá trị. Không đổi được loại phiếu / lệnh SX.
 #[derive(Debug, Clone, Default)]
 pub struct StockIssuePatch {
-    pub batch_ref: Option<Option<String>>,
     pub vendor_id: Option<Option<Uuid>>,
     pub counterparty: Option<Option<String>>,
     pub issued_at: Option<DateTime<Utc>>,
@@ -114,8 +121,7 @@ pub struct StockIssuePatch {
 
 impl StockIssuePatch {
     pub fn is_empty(&self) -> bool {
-        self.batch_ref.is_none()
-            && self.vendor_id.is_none()
+        self.vendor_id.is_none()
             && self.counterparty.is_none()
             && self.issued_at.is_none()
             && self.reason.is_none()
@@ -166,6 +172,18 @@ pub enum IssueLineRejection {
     CannotSplit,
     /// Thời điểm xuất trước lúc nhận lô (chỉ kiểm lúc ghi sổ).
     BeforeLotReceived,
+    /// Xuất sản xuất: lệnh có nhiều (hoặc không có) dòng định mức của hàng này → chỉ rõ dòng.
+    MaterialRequired,
+    /// Dòng định mức không thuộc lệnh của phiếu.
+    MaterialNotFound,
+    /// Dòng định mức là hàng khác.
+    MaterialItemMismatch,
+    /// Chỉ xuất sản xuất mới gắn dòng định mức.
+    MaterialNotAllowed,
+    /// Ghi sổ xuất cho lệnh pha chế: dòng chưa có người kiểm cân.
+    NotVerified,
+    /// Người kiểm cân phải khác người lập phiếu (người cân).
+    VerifierIsCreator,
 }
 
 /// Kết quả thao tác ghi trên phiếu xuất kho.
@@ -185,6 +203,10 @@ pub enum IssueWrite<T> {
     Shortfall(Vec<StockShortfall>),
     /// Huỷ: các vị trí (`kho/khu/vị trí`) đang kiểm kê.
     BinsCounting(Vec<String>),
+    /// Lệnh sản xuất của phiếu không tồn tại.
+    OrderNotFound,
+    /// Lệnh sản xuất không còn nhận xuất / huỷ xuất (chưa phát, đã hoàn thành / huỷ).
+    OrderNotOpen(ProductionOrderStatus),
 }
 
 /// Gợi ý cho một dòng: các (lô, vị trí) theo FEFO và phần còn thiếu.
@@ -258,6 +280,9 @@ pub trait StockIssueRepo: Send + Sync {
     ) -> impl Future<Output = Result<IssueWrite<()>, RepoError>> + Send;
 
     /// DRAFT → POSTED: kiểm tra lại mọi dòng, đủ tồn, ghi bút toán âm tại `issued_at`.
+    ///
+    /// Xuất sản xuất: lệnh phải đang mở; lệnh pha chế đòi mọi dòng đã kiểm cân; trừ phần lệnh
+    /// đang giữ ở (lô, vị trí) của dòng trước khi ghi bút toán; lệnh đã phát → đang sản xuất.
     fn post(
         &self,
         id: Uuid,
@@ -266,6 +291,7 @@ pub trait StockIssueRepo: Send + Sync {
     ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
 
     /// POSTED → CANCELLED: đảo mọi bút toán của phiếu (hàng về lại đúng lô + vị trí).
+    /// Xuất sản xuất: chỉ khi lệnh còn mở (phần đã giữ không giữ lại).
     fn cancel(
         &self,
         id: Uuid,
@@ -274,11 +300,22 @@ pub trait StockIssueRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
 
+    /// Ghi người kiểm cân cho dòng (phiếu nháp); phải khác người lập phiếu.
+    fn verify_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
+        actor: &str,
+    ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
+
     /// Gợi ý (lô, vị trí) cho từng dòng như lúc thêm dòng, không ghi gì. Thiếu tồn không phải
-    /// lỗi: trả phần lấy được + phần thiếu.
+    /// lỗi: trả phần lấy được + phần thiếu. Có lệnh SX → tính cả phần lệnh đang giữ, ưu tiên lô
+    /// đã giữ.
     fn suggest(
         &self,
         issue_type: IssueType,
+        production_order_id: Option<Uuid>,
         at: DateTime<Utc>,
         lines: &[NewIssueLine],
     ) -> impl Future<Output = Result<Vec<Result<PickOutcome, IssueLineRejection>>, RepoError>> + Send;

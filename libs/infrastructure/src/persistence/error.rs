@@ -8,6 +8,10 @@ use sqlx::error::ErrorKind;
 /// mã này vào `ErrorKind::ForeignKeyViolation` (chỉ `23503`, của NO ACTION) nên phải tự nhận.
 const RESTRICT_VIOLATION: &str = "23001";
 
+/// SQLSTATE `exclusion_violation`: ràng buộc EXCLUDE (vd hai BOM ACTIVE chồng hiệu lực). Coi như
+/// CHECK giữa nhiều dòng → `CheckViolation(tên ràng buộc)`.
+const EXCLUSION_VIOLATION: &str = "23P01";
+
 /// SQLSTATE `numeric_value_out_of_range`: số vượt độ chính xác của cột `NUMERIC` (vd tổng tiền
 /// do trigger cộng dồn, cột generated).
 const NUMERIC_VALUE_OUT_OF_RANGE: &str = "22003";
@@ -21,6 +25,9 @@ pub fn map_sqlx_error(err: sqlx::Error) -> RepoError {
                 );
             }
             Some(NUMERIC_VALUE_OUT_OF_RANGE) => return RepoError::NumericOverflow,
+            Some(EXCLUSION_VIOLATION) => {
+                return RepoError::CheckViolation(db.constraint().unwrap_or_default().to_owned());
+            }
             _ => {}
         }
         match db.kind() {

@@ -10,6 +10,7 @@ use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 use domain::{
     entities::{
         item::ItemRef,
+        production::{ProductionOrderRef, ProductionOrderStatus, ProductionType},
         purchase_order::UserRef,
         stock::{LotStatus, LotSummary, StockDocStatus},
         stock_issue::{
@@ -39,7 +40,8 @@ use sqlx::{
 use super::{
     BIN_COLUMNS, BinCols, ITEM_COLUMNS, ItemCols, LOT_SUMMARY_COLUMNS, LotSummaryCols, fetch_bins,
     ledger::{
-        NewMovement, Reversal, Source, check_shortfalls, lock_bins, post_movements, reverse_source,
+        NewMovement, Reversal, Source, check_shortfalls, consume_reservations, lock_balances,
+        lock_bins, post_movements, reverse_source,
     },
     user_ref, vendor_ref,
 };
@@ -72,8 +74,8 @@ impl PgStockIssueRepo {
 }
 
 /// Đầu phiếu + NCC + người tạo / ghi sổ / huỷ + số dòng. Ghép thêm WHERE / ORDER BY.
-const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, gi.batch_ref, \
-     gi.counterparty, gi.issued_at, gi.reason, gi.notes, gi.status, gi.posted_at, \
+const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
+     po.id AS order_id, po.order_number, po.batch_no, gi.counterparty, gi.issued_at, gi.reason, gi.notes, gi.status, gi.posted_at, \
      gi.cancelled_at, gi.cancel_reason, gi.created_at, gi.updated_at, \
      (SELECT count(*) FROM stock_issue_lines x WHERE x.issue_id = gi.id) AS line_count, \
      v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name, \
@@ -85,6 +87,7 @@ const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, gi.bat
      FROM stock_issues gi \
      JOIN users cu ON cu.id = gi.created_by \
      LEFT JOIN vendors v ON v.id = gi.vendor_id \
+     LEFT JOIN production_orders po ON po.id = gi.production_order_id \
      LEFT JOIN users pu ON pu.id = gi.posted_by \
      LEFT JOIN users xu ON xu.id = gi.cancelled_by";
 
@@ -93,8 +96,12 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gil.id, gil.issue_id, gil.line_no, gil.uom_id, gil.uom_code, gil.uom_name, \
          gil.conversion_factor, gil.qty, gil.qty_base, gil.notes, gil.created_at, \
-         gil.updated_at, {LOT_SUMMARY_COLUMNS}, {ITEM_COLUMNS}, {BIN_COLUMNS} \
+         gil.updated_at, gil.production_order_material_id AS material_id, gil.verified_at, \
+         vu.id AS verified_by_id, vu.username AS verified_by_username, \
+         vu.email AS verified_by_email, \
+         {LOT_SUMMARY_COLUMNS}, {ITEM_COLUMNS}, {BIN_COLUMNS} \
          FROM stock_issue_lines gil \
+         LEFT JOIN users vu ON vu.id = gil.verified_by \
          JOIN lots l ON l.id = gil.lot_id \
          LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
          JOIN items i ON i.id = gil.item_id \
@@ -110,15 +117,17 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
 const INSERT_LINE: &str = r#"
     INSERT INTO stock_issue_lines
         (issue_id, line_no, item_id, lot_id, storage_bin_id, uom_id, uom_code, uom_name,
-         conversion_factor, qty, notes)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         conversion_factor, qty, notes, production_order_material_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 "#;
 
 /// Đổi đơn vị thì đổi cả bản chụp (`$3`–`$6` cùng có hoặc cùng NULL). `$8` = có đổi ghi chú
-/// không (giá trị NULL = xoá).
+/// không (giá trị NULL = xoá). Đổi đơn vị / số lượng → phải kiểm cân lại.
 const UPDATE_LINE: &str = r#"
     UPDATE stock_issue_lines
-    SET uom_id = COALESCE($3::UUID, uom_id),
+    SET verified_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN verified_by END,
+        verified_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN verified_at END,
+        uom_id = COALESCE($3::UUID, uom_id),
         uom_code = COALESCE($4::VARCHAR, uom_code),
         uom_name = COALESCE($5::VARCHAR, uom_name),
         conversion_factor = COALESCE($6::NUMERIC, conversion_factor),
@@ -127,36 +136,43 @@ const UPDATE_LINE: &str = r#"
     WHERE id = $2 AND issue_id = $1
 "#;
 
-/// Lô + hạn dùng tại ngày `$2`. Hết hạn TỪ ngày `expiry_date`.
+/// Lô + hạn dùng tại ngày `$2`. Hết hạn TỪ ngày hạn dùng (của lô, không thì của lô NCC).
 const SELECT_LOTS: &str = "SELECT l.id, l.item_id, l.status, l.received_at, \
-     COALESCE(vl.expiry_date <= $2::DATE, FALSE) AS expired \
+     COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) AS expired \
      FROM lots l LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id WHERE l.id = ANY($1)";
 static SELECT_LOTS_LOCKED: LazyLock<String> =
     LazyLock::new(|| format!("{SELECT_LOTS} ORDER BY l.id FOR SHARE OF l"));
 
-/// Các (lô, vị trí) còn tồn của hàng được xuất theo luật của loại phiếu, theo FEFO: hạn dùng
-/// sớm nhất (lô không hạn xếp cuối) → ngày nhận → mã lô → vị trí. Bỏ vị trí đang kiểm kê.
+/// Các (lô, vị trí) còn tồn chưa ai giữ của hàng được xuất theo luật của loại phiếu, theo
+/// FEFO: hạn dùng sớm nhất (lô không hạn xếp cuối) → ngày nhận → mã lô → vị trí. Bỏ vị trí đang
+/// kiểm kê. Có lệnh SX (`$10`) → cộng phần lệnh đang giữ và xếp các chỗ đã giữ lên trước.
 const SELECT_CANDIDATES: &str = r#"
-    SELECT sbal.lot_id, sbal.storage_bin_id, sbal.qty_base
+    SELECT sbal.lot_id, sbal.storage_bin_id,
+           sbal.qty_base - sbal.reserved_qty_base + COALESCE(own.qty_base, 0) AS available
     FROM stock_balances sbal
+    LEFT JOIN stock_reservations own
+           ON own.production_order_id = $10 AND own.status = 'ACTIVE'
+          AND own.lot_id = sbal.lot_id AND own.storage_bin_id = sbal.storage_bin_id
     JOIN lots l ON l.id = sbal.lot_id
     LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id
     JOIN storage_bins sb ON sb.id = sbal.storage_bin_id
     JOIN warehouse_zones z ON z.id = sb.zone_id
     JOIN locations lo ON lo.id = z.location_id
-    WHERE sbal.item_id = $1 AND sbal.qty_base > 0
+    WHERE sbal.item_id = $1
+      AND sbal.qty_base - sbal.reserved_qty_base + COALESCE(own.qty_base, 0) > 0
       AND ($2::UUID IS NULL OR sbal.lot_id = $2)
       AND ($3::UUID IS NULL OR sbal.storage_bin_id = $3)
       AND ($4::UUID IS NULL OR z.location_id = $4)
       AND l.status = ANY($5::VARCHAR[])
       AND ($6::VARCHAR IS NULL OR sb.bin_type = $6)
-      AND NOT ($7 AND COALESCE(vl.expiry_date <= $8::DATE, FALSE))
+      AND NOT ($7 AND COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $8::DATE, FALSE))
       AND l.received_at <= $9
       AND NOT EXISTS (SELECT 1 FROM stock_counts sc
                       WHERE sc.status = 'COUNTING' AND sc.location_id = z.location_id
                         AND (sc.zone_id IS NULL OR sc.zone_id = z.id)
                         AND (sc.storage_bin_id IS NULL OR sc.storage_bin_id = sb.id))
-    ORDER BY vl.expiry_date NULLS LAST, l.received_at, l.lot_code, lo.code, z.code, sb.code
+    ORDER BY own.id IS NULL, COALESCE(l.expiry_date, vl.expiry_date) NULLS LAST, l.received_at,
+             l.lot_code, lo.code, z.code, sb.code
 "#;
 
 static SELECT_ITEM: LazyLock<String> = LazyLock::new(|| {
@@ -178,7 +194,9 @@ struct IssueRow {
     id: Uuid,
     issue_number: String,
     issue_type: String,
-    batch_ref: Option<String>,
+    order_id: Option<Uuid>,
+    order_number: Option<String>,
+    batch_no: Option<String>,
     counterparty: Option<String>,
     issued_at: DateTime<Utc>,
     reason: Option<String>,
@@ -212,7 +230,14 @@ impl TryFrom<IssueRow> for StockIssueRecord {
             id: r.id,
             issue_number: r.issue_number,
             issue_type: IssueType::from_str(&r.issue_type)?,
-            batch_ref: r.batch_ref,
+            production_order: match (r.order_id, r.order_number, r.batch_no) {
+                (Some(id), Some(order_number), Some(batch_no)) => Some(ProductionOrderRef {
+                    id,
+                    order_number,
+                    batch_no,
+                }),
+                _ => None,
+            },
             vendor: vendor_ref(
                 r.vendor_id,
                 r.vendor_code,
@@ -259,6 +284,11 @@ struct LineRow {
     notes: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    material_id: Option<Uuid>,
+    verified_at: Option<DateTime<Utc>>,
+    verified_by_id: Option<Uuid>,
+    verified_by_username: Option<String>,
+    verified_by_email: Option<String>,
     #[sqlx(flatten)]
     lot: LotSummaryCols,
     #[sqlx(flatten)]
@@ -283,6 +313,13 @@ impl TryFrom<LineRow> for StockIssueLineRecord {
             conversion_factor: r.conversion_factor,
             qty: r.qty,
             qty_base: r.qty_base,
+            material_id: r.material_id,
+            verified_by: user_ref(
+                r.verified_by_id,
+                r.verified_by_username,
+                r.verified_by_email,
+            ),
+            verified_at: r.verified_at,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -298,7 +335,8 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &StockIssueFilter) {
             qb,
             &[
                 "gi.issue_number",
-                "gi.batch_ref",
+                "po.order_number",
+                "po.batch_no",
                 "gi.counterparty",
                 "gi.reason",
                 "gi.notes",
@@ -316,6 +354,11 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &StockIssueFilter) {
     }
     if let Some(vendor_id) = f.vendor_id {
         cond.next(qb).push("gi.vendor_id = ").push_bind(vendor_id);
+    }
+    if let Some(order_id) = f.production_order_id {
+        cond.next(qb)
+            .push("gi.production_order_id = ")
+            .push_bind(order_id);
     }
     if let Some(item_id) = f.item_id {
         cond.next(qb)
@@ -415,26 +458,119 @@ struct LockedIssue {
     number: String,
     issue_type: IssueType,
     at: DateTime<Utc>,
+    order_id: Option<Uuid>,
+    created_by: Uuid,
 }
 
+type LockedIssueRow = (String, String, String, DateTime<Utc>, Option<Uuid>, Uuid);
+
 async fn lock_issue(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedIssue>, RepoError> {
-    let row: Option<(String, String, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT status, issue_number, issue_type, issued_at FROM stock_issues \
-         WHERE id = $1 FOR UPDATE",
+    let row: Option<LockedIssueRow> = sqlx::query_as(
+        "SELECT status, issue_number, issue_type, issued_at, production_order_id, created_by \
+         FROM stock_issues WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
-    row.map(|(status, number, issue_type, at)| {
+    row.map(|(status, number, issue_type, at, order_id, created_by)| {
         Ok(LockedIssue {
             status: StockDocStatus::from_str(&status)?,
             number,
             issue_type: IssueType::from_str(&issue_type)?,
             at,
+            order_id,
+            created_by,
         })
     })
     .transpose()
+}
+
+// ---------------------------------------------------------------- lệnh sản xuất
+
+/// Lệnh SX của phiếu xuất sản xuất + các dòng định mức `(id, hàng)`.
+struct OrderCtx {
+    id: Uuid,
+    production_type: ProductionType,
+    status: ProductionOrderStatus,
+    materials: Vec<(Uuid, Uuid)>,
+}
+
+/// Đọc lệnh (khoá `FOR UPDATE` khi `lock`: ghi sổ / huỷ phiếu đổi lượng đã xuất của lệnh).
+async fn load_order(
+    conn: &mut PgConnection,
+    id: Uuid,
+    lock: bool,
+) -> Result<Option<OrderCtx>, RepoError> {
+    let sql = if lock {
+        "SELECT production_type, status FROM production_orders WHERE id = $1 FOR UPDATE"
+    } else {
+        "SELECT production_type, status FROM production_orders WHERE id = $1"
+    };
+    let row: Option<(String, String)> = sqlx::query_as(sql)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    let Some((production_type, status)) = row else {
+        return Ok(None);
+    };
+    let materials: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, item_id FROM production_order_materials WHERE order_id = $1 ORDER BY line_no",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(Some(OrderCtx {
+        id,
+        production_type: ProductionType::from_str(&production_type)?,
+        status: ProductionOrderStatus::from_str(&status)?,
+        materials,
+    }))
+}
+
+/// Lệnh đang mở của phiếu, hoặc kết quả lỗi.
+async fn open_order(
+    conn: &mut PgConnection,
+    id: Uuid,
+    lock: bool,
+) -> Result<Result<OrderCtx, IssueWrite<()>>, RepoError> {
+    Ok(match load_order(conn, id, lock).await? {
+        None => Err(IssueWrite::OrderNotFound),
+        Some(o) if !o.status.is_open() => Err(IssueWrite::OrderNotOpen(o.status)),
+        Some(o) => Ok(o),
+    })
+}
+
+/// Dòng định mức của dòng xuất: chỉ xuất sản xuất mới có; vắng thì tự gắn khi lệnh chỉ có một
+/// dòng định mức của hàng.
+fn resolve_material(
+    order: Option<&OrderCtx>,
+    line: &NewIssueLine,
+) -> Result<Option<Uuid>, IssueLineRejection> {
+    let Some(order) = order else {
+        return match line.material_id {
+            Some(_) => Err(IssueLineRejection::MaterialNotAllowed),
+            None => Ok(None),
+        };
+    };
+    match line.material_id {
+        Some(id) => match order.materials.iter().find(|(m, _)| *m == id) {
+            None => Err(IssueLineRejection::MaterialNotFound),
+            Some((_, item)) if *item != line.item_id => {
+                Err(IssueLineRejection::MaterialItemMismatch)
+            }
+            Some(_) => Ok(Some(id)),
+        },
+        None => {
+            let mut same = order.materials.iter().filter(|(_, i)| *i == line.item_id);
+            match (same.next(), same.next()) {
+                (Some((m, _)), None) => Ok(Some(*m)),
+                _ => Err(IssueLineRejection::MaterialRequired),
+            }
+        }
+    }
 }
 
 /// Khoá đầu phiếu và đòi phiếu nháp.
@@ -460,6 +596,8 @@ fn retype<T>(w: IssueWrite<()>) -> IssueWrite<T> {
         IssueWrite::NoLines => IssueWrite::NoLines,
         IssueWrite::Shortfall(s) => IssueWrite::Shortfall(s),
         IssueWrite::BinsCounting(b) => IssueWrite::BinsCounting(b),
+        IssueWrite::OrderNotFound => IssueWrite::OrderNotFound,
+        IssueWrite::OrderNotOpen(s) => IssueWrite::OrderNotOpen(s),
     }
 }
 
@@ -520,6 +658,7 @@ impl Planned {
 async fn plan_line(
     conn: &mut PgConnection,
     issue_type: IssueType,
+    order_id: Option<Uuid>,
     at: DateTime<Utc>,
     line: &NewIssueLine,
     used: &Used,
@@ -607,6 +746,7 @@ async fn plan_line(
         .bind(issue_type.rejects_expired())
         .bind(date)
         .bind(at)
+        .bind(order_id)
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -653,6 +793,7 @@ struct LineToInsert {
     factor: Decimal,
     qty: Decimal,
     qty_base: Decimal,
+    material_id: Option<Uuid>,
 }
 
 /// Đơn vị + số lượng ghi trên dòng của một phần.
@@ -668,7 +809,10 @@ fn piece_unit(planned: &Planned, qty: PieceQty) -> (Uuid, &ResolvedUnit, Decimal
 }
 
 /// Dòng gửi lên → các dòng theo (lô, vị trí); thiếu tồn / không tách được → lý do.
-fn lines_to_insert(planned: &Planned) -> Result<Vec<LineToInsert>, IssueLineRejection> {
+fn lines_to_insert(
+    planned: &Planned,
+    material_id: Option<Uuid>,
+) -> Result<Vec<LineToInsert>, IssueLineRejection> {
     if planned.plan.short_base > Decimal::ZERO {
         return Err(IssueLineRejection::NotEnoughStock {
             available: planned.available().normalize(),
@@ -694,6 +838,7 @@ fn lines_to_insert(planned: &Planned) -> Result<Vec<LineToInsert>, IssueLineReje
                 factor: unit.factor,
                 qty,
                 qty_base: p.qty_base,
+                material_id,
             }
         })
         .collect())
@@ -701,9 +846,11 @@ fn lines_to_insert(planned: &Planned) -> Result<Vec<LineToInsert>, IssueLineReje
 
 /// Chọn lô cho các dòng gửi lên theo thứ tự, trừ dần phần đã xếp (bắt đầu từ `used`). `Err` =
 /// mọi dòng sai `(thứ tự từ first_no, lý do)`.
+#[allow(clippy::too_many_arguments)]
 async fn plan_lines(
     conn: &mut PgConnection,
     issue_type: IssueType,
+    order: Option<&OrderCtx>,
     at: DateTime<Utc>,
     lines: &[NewIssueLine],
     mut used: Used,
@@ -713,14 +860,22 @@ async fn plan_lines(
     let mut out = Vec::new();
     let mut rejected = Vec::new();
     for (no, line) in (first_no..).zip(lines) {
-        let planned = match plan_line(conn, issue_type, at, line, &used).await? {
+        let material_id = match resolve_material(order, line) {
+            Ok(m) => m,
+            Err(r) => {
+                rejected.push((no, r));
+                continue;
+            }
+        };
+        let order_id = order.map(|o| o.id);
+        let planned = match plan_line(conn, issue_type, order_id, at, line, &used).await? {
             Ok(p) => p,
             Err(r) => {
                 rejected.push((no, r));
                 continue;
             }
         };
-        match lines_to_insert(&planned) {
+        match lines_to_insert(&planned, material_id) {
             Ok(rows) => {
                 for row in rows {
                     *used.entry((row.lot_id, row.bin_id)).or_default() += row.qty_base;
@@ -772,6 +927,7 @@ async fn insert_lines(
             .bind(r.factor)
             .bind(r.qty)
             .bind(notes.as_deref())
+            .bind(r.material_id)
             .execute(&mut *conn)
             .await
             .map_err(map_sqlx_error)?;
@@ -789,6 +945,8 @@ struct PostLine {
     lot_id: Uuid,
     storage_bin_id: Uuid,
     qty_base: Decimal,
+    material_id: Option<Uuid>,
+    verified: bool,
 }
 
 /// Kiểm tra lại mọi dòng lúc ghi sổ: khoá vị trí rồi lô (`FOR SHARE`), theo trạng thái lô / hạn
@@ -852,11 +1010,12 @@ async fn check_post_lines(
 async fn suggest_line(
     conn: &mut PgConnection,
     issue_type: IssueType,
+    order_id: Option<Uuid>,
     at: DateTime<Utc>,
     line: &NewIssueLine,
     used: &mut Used,
 ) -> Result<Result<PickOutcome, IssueLineRejection>, RepoError> {
-    let planned = match plan_line(conn, issue_type, at, line, used).await? {
+    let planned = match plan_line(conn, issue_type, order_id, at, line, used).await? {
         Ok(p) => p,
         Err(r) => return Ok(Err(r)),
     };
@@ -922,7 +1081,10 @@ impl StockIssueRepo for PgStockIssueRepo {
         filter: &StockIssueFilter,
         page: PageRequest,
     ) -> Result<Paged<StockIssueRecord>, RepoError> {
-        let mut total = QueryBuilder::<Postgres>::new("SELECT count(*) FROM stock_issues gi");
+        let mut total = QueryBuilder::<Postgres>::new(
+            "SELECT count(*) FROM stock_issues gi \
+             LEFT JOIN production_orders po ON po.id = gi.production_order_id",
+        );
         push_filters(&mut total, filter);
         let total: i64 = total
             .build_query_scalar()
@@ -970,23 +1132,39 @@ impl StockIssueRepo for PgStockIssueRepo {
                 .await
                 .map_err(map_sqlx_error)?,
         };
-        let rows =
-            match plan_lines(&mut tx, issue.issue_type, at, &issue.lines, Used::new(), 1).await? {
-                Ok(rows) => rows,
-                Err(rejected) => return Ok(IssueWrite::LinesRejected(rejected)),
-            };
+        let order = match issue.production_order_id {
+            None => None,
+            Some(order_id) => match open_order(&mut tx, order_id, false).await? {
+                Ok(o) => Some(o),
+                Err(w) => return Ok(retype(w)),
+            },
+        };
+        let rows = match plan_lines(
+            &mut tx,
+            issue.issue_type,
+            order.as_ref(),
+            at,
+            &issue.lines,
+            Used::new(),
+            1,
+        )
+        .await?
+        {
+            Ok(rows) => rows,
+            Err(rejected) => return Ok(IssueWrite::LinesRejected(rejected)),
+        };
 
         let number = next_document_number(&mut tx, DOC_TYPE)
             .await
             .map_err(map_sqlx_error)?;
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO stock_issues (issue_number, issue_type, batch_ref, vendor_id, \
+            "INSERT INTO stock_issues (issue_number, issue_type, production_order_id, vendor_id, \
              counterparty, issued_at, reason, notes, created_by) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         )
         .bind(&number)
         .bind(issue.issue_type.as_str())
-        .bind(issue.batch_ref.as_deref())
+        .bind(issue.production_order_id)
         .bind(issue.vendor_id)
         .bind(issue.counterparty.as_deref())
         .bind(at)
@@ -1015,16 +1193,13 @@ impl StockIssueRepo for PgStockIssueRepo {
         }
         sqlx::query(
             "UPDATE stock_issues SET issued_at = COALESCE($2, issued_at), \
-             batch_ref = CASE WHEN $3 THEN $4 ELSE batch_ref END, \
-             vendor_id = CASE WHEN $5 THEN $6 ELSE vendor_id END, \
-             counterparty = CASE WHEN $7 THEN $8 ELSE counterparty END, \
-             reason = CASE WHEN $9 THEN $10 ELSE reason END, \
-             notes = CASE WHEN $11 THEN $12 ELSE notes END WHERE id = $1",
+             vendor_id = CASE WHEN $3 THEN $4 ELSE vendor_id END, \
+             counterparty = CASE WHEN $5 THEN $6 ELSE counterparty END, \
+             reason = CASE WHEN $7 THEN $8 ELSE reason END, \
+             notes = CASE WHEN $9 THEN $10 ELSE notes END WHERE id = $1",
         )
         .bind(id)
         .bind(patch.issued_at)
-        .bind(patch.batch_ref.is_some())
-        .bind(patch.batch_ref.as_ref().and_then(|v| v.as_deref()))
         .bind(patch.vendor_id.is_some())
         .bind(patch.vendor_id.flatten())
         .bind(patch.counterparty.is_some())
@@ -1080,10 +1255,18 @@ impl StockIssueRepo for PgStockIssueRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        let order = match locked.order_id {
+            None => None,
+            Some(order_id) => match open_order(&mut tx, order_id, false).await? {
+                Ok(o) => Some(o),
+                Err(w) => return Ok(retype(w)),
+            },
+        };
         let used = used_by_issue(&mut tx, issue_id).await?;
         let rows = match plan_lines(
             &mut tx,
             locked.issue_type,
+            order.as_ref(),
             locked.at,
             std::slice::from_ref(&line),
             used,
@@ -1189,9 +1372,18 @@ impl StockIssueRepo for PgStockIssueRepo {
             Ok(locked) => locked,
             Err(w) => return Ok(retype(w)),
         };
+        // Khoá lệnh sau đầu phiếu: hoàn thành / huỷ lệnh chờ phiếu này xong.
+        let order = match locked.order_id {
+            None => None,
+            Some(order_id) => match open_order(&mut tx, order_id, true).await? {
+                Ok(o) => Some(o),
+                Err(w) => return Ok(retype(w)),
+            },
+        };
         let lines: Vec<PostLine> = sqlx::query_as(
-            "SELECT id, line_no, lot_id, storage_bin_id, qty_base FROM stock_issue_lines \
-             WHERE issue_id = $1 ORDER BY line_no",
+            "SELECT id, line_no, lot_id, storage_bin_id, qty_base, \
+             production_order_material_id AS material_id, verified_by IS NOT NULL AS verified \
+             FROM stock_issue_lines WHERE issue_id = $1 ORDER BY line_no",
         )
         .bind(id)
         .fetch_all(&mut *tx)
@@ -1200,14 +1392,30 @@ impl StockIssueRepo for PgStockIssueRepo {
         if lines.is_empty() {
             return Ok(IssueWrite::NoLines);
         }
-        let rejected = check_post_lines(&mut tx, &locked, &lines).await?;
+        let mut rejected = Vec::new();
+        if let Some(order) = &order {
+            for l in &lines {
+                if l.material_id.is_none() {
+                    rejected.push((l.line_no, IssueLineRejection::MaterialRequired));
+                } else if order.production_type == ProductionType::Compounding && !l.verified {
+                    rejected.push((l.line_no, IssueLineRejection::NotVerified));
+                }
+            }
+        }
+        rejected.extend(check_post_lines(&mut tx, &locked, &lines).await?);
         if !rejected.is_empty() {
+            rejected.sort_by_key(|(no, _)| *no);
             return Ok(IssueWrite::LinesRejected(rejected));
         }
 
         let mut delta: HashMap<(Uuid, Uuid), Decimal> = HashMap::new();
         for l in &lines {
             *delta.entry((l.lot_id, l.storage_bin_id)).or_default() -= l.qty_base;
+        }
+        if let Some(order) = &order {
+            // Khoá tồn theo thứ tự trước, rồi mới trừ phần lệnh đang giữ (trigger sửa tồn).
+            lock_balances(&mut tx, delta.keys().copied()).await?;
+            consume_reservations(&mut tx, order.id, &delta).await?;
         }
         let short = check_shortfalls(&mut tx, &delta).await?;
         if !short.is_empty() {
@@ -1235,6 +1443,15 @@ impl StockIssueRepo for PgStockIssueRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        if let Some(order) = &order
+            && order.status == ProductionOrderStatus::Released
+        {
+            sqlx::query("UPDATE production_orders SET status = 'IN_PROGRESS' WHERE id = $1")
+                .bind(order.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+        }
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
@@ -1254,6 +1471,11 @@ impl StockIssueRepo for PgStockIssueRepo {
         };
         if locked.status != StockDocStatus::Posted {
             return Ok(IssueWrite::WrongStatus(locked.status));
+        }
+        if let Some(order_id) = locked.order_id
+            && let Err(w) = open_order(&mut tx, order_id, true).await?
+        {
+            return Ok(retype(w));
         }
         let notes = format!("Huỷ phiếu {}", locked.number);
         match reverse_source(&mut tx, SOURCE, id, user_id, &notes).await? {
@@ -1277,9 +1499,53 @@ impl StockIssueRepo for PgStockIssueRepo {
         Ok(IssueWrite::Done(detail))
     }
 
+    async fn verify_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
+        actor: &str,
+    ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let locked = match lock_draft(&mut tx, issue_id).await? {
+            Ok(locked) => locked,
+            Err(w) => return Ok(retype(w)),
+        };
+        let line_no: Option<i32> = sqlx::query_scalar(
+            "SELECT line_no FROM stock_issue_lines WHERE id = $2 AND issue_id = $1",
+        )
+        .bind(issue_id)
+        .bind(line_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let Some(line_no) = line_no else {
+            return Ok(IssueWrite::LineNotFound);
+        };
+        if locked.created_by == user_id {
+            return Ok(IssueWrite::LinesRejected(vec![(
+                line_no,
+                IssueLineRejection::VerifierIsCreator,
+            )]));
+        }
+        sqlx::query(
+            "UPDATE stock_issue_lines SET verified_by = $2, verified_at = now() WHERE id = $1",
+        )
+        .bind(line_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+
+        let detail = refetch(&mut tx, issue_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(IssueWrite::Done(detail))
+    }
+
     async fn suggest(
         &self,
         issue_type: IssueType,
+        production_order_id: Option<Uuid>,
         at: DateTime<Utc>,
         lines: &[NewIssueLine],
     ) -> Result<Vec<Result<PickOutcome, IssueLineRejection>>, RepoError> {
@@ -1288,7 +1554,17 @@ impl StockIssueRepo for PgStockIssueRepo {
         let mut used = Used::new();
         let mut out = Vec::with_capacity(lines.len());
         for line in lines {
-            out.push(suggest_line(&mut tx, issue_type, at, line, &mut used).await?);
+            out.push(
+                suggest_line(
+                    &mut tx,
+                    issue_type,
+                    production_order_id,
+                    at,
+                    line,
+                    &mut used,
+                )
+                .await?,
+            );
         }
         tx.rollback().await.map_err(map_sqlx_error)?;
         Ok(out)

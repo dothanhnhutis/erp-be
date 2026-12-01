@@ -12,9 +12,12 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
+        inventory_period::PeriodMonth,
         notification::{
-            NotificationEntity, NotificationEvent, NotificationRecord, NotificationType,
+            NotificationEntity, NotificationEvent, NotificationRecord, NotificationType, Severity,
         },
+        production::{MaterialShortage, ProductionType},
+        stock_alert::AlertDigest,
         warehouse::BinType,
     },
     pagination::{PageRequest, Paged},
@@ -70,14 +73,57 @@ pub enum NotificationFacts {
         /// Số dòng lệch (đếm ≠ sổ).
         diff_line_count: i64,
     },
+    /// Một lần mở lại kỳ kho (dòng lịch sử REOPEN).
+    InventoryPeriodReopened {
+        period: PeriodMonth,
+        reason: String,
+        /// Kỳ vẫn đang mở (chưa khoá lại).
+        still_open: bool,
+    },
+    /// Cảnh báo kho hằng ngày, tính lúc worker xử lý job. Không có cảnh báo nào → `None`.
+    StockAlertDigest(Box<AlertDigest>),
+    /// Công thức nháp vẫn đang chờ duyệt.
+    BomPendingApproval {
+        item_code: String,
+        item_name: String,
+        version: i32,
+        production_type: ProductionType,
+        effective_from: NaiveDate,
+        line_count: i64,
+    },
+    /// Lệnh SX vẫn đang mở (đã phát / đang sản xuất).
+    ProductionOrderReleased(Box<OrderSummary>),
+    /// Lệnh SX đang mở còn thiếu nguyên vật liệu (tính lúc worker chạy; đủ rồi → `None`).
+    ProductionShortage {
+        order: Box<OrderSummary>,
+        /// Chỉ hàng còn thiếu, theo mã hàng.
+        shortages: Vec<MaterialShortage>,
+    },
 }
 
-/// Thông báo đã dựng nội dung, chờ ghi. Mức độ, quyền người nhận, email mặc định lấy từ `kind`.
+/// Lệnh SX trong nội dung thông báo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderSummary {
+    pub order_number: String,
+    pub batch_no: String,
+    pub production_type: ProductionType,
+    pub item_code: String,
+    pub item_name: String,
+    pub planned_qty: Decimal,
+    pub uom_code: String,
+    pub planned_start: NaiveDate,
+    pub planned_end: NaiveDate,
+    pub material_count: i64,
+}
+
+/// Thông báo đã dựng nội dung, chờ ghi. Quyền người nhận, email mặc định lấy từ `kind`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewNotification {
     /// Id sinh sẵn trong job → khoá chống trùng.
     pub id: Uuid,
     pub kind: NotificationType,
+    /// Thường là `kind.severity()`; nội dung có thể nâng lên.
+    pub severity: Severity,
     /// ≤ 200 ký tự.
     pub title: String,
     /// ≤ 1000 ký tự.

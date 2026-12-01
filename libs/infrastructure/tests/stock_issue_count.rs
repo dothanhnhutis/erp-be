@@ -268,6 +268,7 @@ impl Fx {
             location_id: None,
             uom_id: None,
             qty: dec(qty),
+            material_id: None,
             notes: None,
         }
     }
@@ -281,7 +282,7 @@ impl Fx {
             .create(
                 NewStockIssue {
                     issue_type,
-                    batch_ref: (issue_type == IssueType::Production).then(|| "MO-01".into()),
+                    production_order_id: None,
                     vendor_id: None,
                     counterparty: (issue_type == IssueType::ReturnVendor)
                         .then(|| "NCC tiểu ngạch".into()),
@@ -551,7 +552,7 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     // Gợi ý: không ghi gì, thiếu tồn trả phần thiếu.
     let s = fx
         .issues
-        .suggest(IssueType::Sale, Utc::now(), &[fx.line(fx.eth, "200")])
+        .suggest(IssueType::Sale, None, Utc::now(), &[fx.line(fx.eth, "200")])
         .await
         .unwrap();
     let o = s[0].as_ref().unwrap();
@@ -566,7 +567,7 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     // Huỷ hàng lấy được lô đã hết hạn (hạn sớm nhất trước); mẫu QC lấy được lô chờ QC.
     let s = fx
         .issues
-        .suggest(IssueType::Scrap, Utc::now(), &[fx.line(fx.eth, "10")])
+        .suggest(IssueType::Scrap, None, Utc::now(), &[fx.line(fx.eth, "10")])
         .await
         .unwrap();
     assert_eq!(s[0].as_ref().unwrap().picks[0].lot.id, lots[3]);
@@ -576,7 +577,7 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     };
     let s = fx
         .issues
-        .suggest(IssueType::QcSample, Utc::now(), &[qc_lot])
+        .suggest(IssueType::QcSample, None, Utc::now(), &[qc_lot])
         .await
         .unwrap();
     assert_eq!(s[0].as_ref().unwrap().picks[0].bin.id, fx.tt);
@@ -585,7 +586,7 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     k2_only.location_id = Some(fx.k2);
     let s = fx
         .issues
-        .suggest(IssueType::Sale, Utc::now(), &[k2_only])
+        .suggest(IssueType::Sale, None, Utc::now(), &[k2_only])
         .await
         .unwrap();
     assert!(s[0].as_ref().unwrap().picks.is_empty());
@@ -696,7 +697,7 @@ async fn issue_lines_follow_the_issue_type(pool: PgPool) {
 
     // Ghi sổ kiểm lại theo trạng thái lô lúc đó: QC tạm giữ lô sau khi lập phiếu.
     let production = fx
-        .issue_draft(IssueType::Production, vec![at(lots[0], None, fx.gly, "5")])
+        .issue_draft(IssueType::Sale, vec![at(lots[0], None, fx.gly, "5")])
         .await;
     let lots_repo = PgLotRepo::new(fx.pool.clone());
     let LotQcWrite::Done(_) = lots_repo
@@ -705,6 +706,7 @@ async fn issue_lines_follow_the_issue_type(pool: PgPool) {
             QcAction::Hold,
             fx.user,
             Some("khiếu nại".into()),
+            None,
             &fx.actor,
         )
         .await

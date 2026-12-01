@@ -9,13 +9,22 @@ use application::services::{
     catalog::{item::ItemService, item_file::ItemFileService, uom::UomService},
     notification::NotificationService,
     password_reset_service::PasswordResetService,
+    production::{bom::BomService, order::ProductionOrderService},
     purchasing::{purchase_order::PurchaseOrderService, vendor::VendorService},
     role_service::RoleService,
     session_service::SessionService,
     stock::{
-        adjustment::StockAdjustmentService, count::StockCountService, issue::StockIssueService,
-        lot::LotService, opening::StockOpeningService, package::PackageService,
-        query::StockQueryService, receipt::GoodsReceiptService, transfer::StockTransferService,
+        adjustment::StockAdjustmentService,
+        alert::{StockAlertService, alert_settings},
+        count::StockCountService,
+        issue::StockIssueService,
+        lot::LotService,
+        opening::StockOpeningService,
+        package::PackageService,
+        period::InventoryPeriodService,
+        query::StockQueryService,
+        receipt::GoodsReceiptService,
+        transfer::StockTransferService,
         vendor_lot::VendorLotService,
     },
     user_service::UserService,
@@ -36,13 +45,15 @@ use infrastructure::{
         catalog::{item::PgItemRepo, item_file::PgItemFileRepo, uom::PgUomRepo},
         notification::PgNotificationRepo,
         password_token_repo::PgPasswordTokenRepo,
+        production::{bom::PgBomRepo, order::PgProductionOrderRepo},
         purchasing::{purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo},
         role_repo::PgRoleRepo,
         session_repo::PgSessionRepo,
         stock::{
-            adjustment::PgStockAdjustmentRepo, count::PgStockCountRepo, issue::PgStockIssueRepo,
-            lot::PgLotRepo, opening::PgStockOpeningRepo, package::PgPackageRepo,
-            query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
+            adjustment::PgStockAdjustmentRepo, alert::PgStockAlertRepo, count::PgStockCountRepo,
+            issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo,
+            package::PgPackageRepo, period::PgInventoryPeriodRepo, query::PgStockQueryRepo,
+            receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
             vendor_lot::PgVendorLotRepo,
         },
         user_repo::PgUserRepo,
@@ -93,6 +104,10 @@ pub struct AppState {
     pub stock_issue_service: Arc<StockIssueService<PgStockIssueRepo>>,
     pub stock_adjustment_service: Arc<StockAdjustmentService<PgStockAdjustmentRepo>>,
     pub stock_count_service: Arc<StockCountService<PgStockCountRepo>>,
+    pub inventory_period_service: Arc<InventoryPeriodService<PgInventoryPeriodRepo>>,
+    pub stock_alert_service: Arc<StockAlertService<PgStockAlertRepo>>,
+    pub bom_service: Arc<BomService<PgBomRepo>>,
+    pub production_order_service: Arc<ProductionOrderService<PgProductionOrderRepo>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
     pub notification_service: Arc<NotificationSvc>,
     /// Sổ kết nối SSE của instance này (nhận tín hiệu từ kênh Redis `erp:notifications`).
@@ -209,6 +224,17 @@ impl AppState {
         let stock_count_service = Arc::new(StockCountService::new(PgStockCountRepo::new(
             pg_pool.clone(),
         )));
+        let inventory_period_service = Arc::new(InventoryPeriodService::new(
+            PgInventoryPeriodRepo::new(pg_pool.clone()),
+        ));
+        let stock_alert_service = Arc::new(StockAlertService::new(
+            PgStockAlertRepo::new(pg_pool.clone()),
+            alert_settings(&config.stock_alerts),
+        ));
+        let bom_service = Arc::new(BomService::new(PgBomRepo::new(pg_pool.clone())));
+        let production_order_service = Arc::new(ProductionOrderService::new(
+            PgProductionOrderRepo::new(pg_pool.clone()),
+        ));
         let goods_receipt_service = Arc::new(GoodsReceiptService::new(
             PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
             S3Storage::new(&config.storage),
@@ -249,6 +275,10 @@ impl AppState {
             stock_issue_service,
             stock_adjustment_service,
             stock_count_service,
+            inventory_period_service,
+            stock_alert_service,
+            bom_service,
+            production_order_service,
             goods_receipt_service,
             notification_service,
             notification_hub,

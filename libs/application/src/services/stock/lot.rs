@@ -1,6 +1,7 @@
 //! Lô nội bộ: tra cứu + gắn / gỡ lô NCC + QC (duyệt / loại / tạm giữ). Lô chỉ sinh ra khi ghi
 //! sổ phiếu nhập / tồn đầu kỳ; sau đó chỉ QC (quyền `LOT_QC`) đổi được trạng thái.
 
+use chrono::NaiveDate;
 use domain::{
     entities::stock::{LotStatus, PartialDate, QcAction},
     permissions::{LotQc, LotUpdate, StockView},
@@ -8,12 +9,15 @@ use domain::{
 };
 use uuid::Uuid;
 
-use super::LOT_NOT_FOUND;
+use super::{LOT_NOT_FOUND, today_vn};
 use crate::{
     authz::{Actor, Granted},
     dto::{
         pagination::Page,
-        stock::{LotDetailResponse, LotListQuery, LotQcRequest, LotResponse, UpdateLotRequest},
+        stock::{
+            LotDetailResponse, LotListQuery, LotQcRequest, LotResponse, RetestDateRequest,
+            UpdateLotRequest,
+        },
     },
     errors::AppError,
     services::{master_data::normalize_optional_text, user_service::NOTHING_TO_UPDATE},
@@ -30,6 +34,19 @@ pub const QC_USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới duy
 pub const QC_VENDOR_LOT_MISSING: &str =
     "Hàng quản lý theo lô: gắn lô NCC (kèm COA) cho lô trước khi duyệt";
 pub const QC_COA_MISSING: &str = "Lô NCC của lô chưa có COA; upload COA trước khi duyệt";
+pub const RETEST_ONLY_ON_RELEASE: &str = "Chỉ đặt ngày kiểm lại khi duyệt lô";
+pub const RETEST_DATE_NOT_FUTURE: &str = "Ngày kiểm lại phải sau hôm nay";
+pub const RETEST_DATE_REQUIRED: &str =
+    "Vui lòng gửi retest_date (ngày YYYY-MM-DD, hoặc null để bỏ ngày kiểm lại)";
+pub const RETEST_LOT_NOT_RELEASED: &str = "Chỉ lô đã duyệt mới có ngày kiểm lại";
+
+fn check_retest_date(date: NaiveDate) -> Result<NaiveDate, AppError> {
+    if date > today_vn() {
+        Ok(date)
+    } else {
+        Err(AppError::Validation(RETEST_DATE_NOT_FUTURE.into()))
+    }
+}
 
 pub(crate) fn lot_status_label(status: LotStatus) -> &'static str {
     match status {
@@ -152,9 +169,13 @@ impl<R: LotRepo> LotService<R> {
         if notes.is_none() && action.notes_required() {
             return Err(AppError::Validation(QC_REASON_REQUIRED.into()));
         }
+        if req.retest_date.is_some() && action != QcAction::Release {
+            return Err(AppError::Validation(RETEST_ONLY_ON_RELEASE.into()));
+        }
+        let retest_date = req.retest_date.map(check_retest_date).transpose()?;
         let detail = match self
             .repo
-            .change_status(id, action, user_id, notes, &actor.audit_id())
+            .change_status(id, action, user_id, notes, retest_date, &actor.audit_id())
             .await?
         {
             LotQcWrite::Done(detail) => detail,
@@ -170,6 +191,38 @@ impl<R: LotRepo> LotService<R> {
             actor = %actor.audit_id(), lot_id = %id, lot_code = %detail.lot.lot_code,
             status = detail.lot.status.as_str(), "QC đã đổi trạng thái lô"
         );
+        Ok(detail.into())
+    }
+
+    /// `PUT /lots/{id}/retest-date`: đặt / bỏ ngày kiểm lại của lô đã duyệt.
+    pub async fn set_retest_date(
+        &self,
+        _granted: Granted<LotQc>,
+        actor: &Actor,
+        id: Uuid,
+        req: RetestDateRequest,
+    ) -> Result<LotDetailResponse, AppError> {
+        let Some(retest_date) = req.retest_date else {
+            return Err(AppError::Validation(RETEST_DATE_REQUIRED.into()));
+        };
+        let retest_date = retest_date.map(check_retest_date).transpose()?;
+        let detail = match self
+            .repo
+            .set_retest_date(id, retest_date, &actor.audit_id())
+            .await?
+        {
+            LotQcWrite::Done(detail) => detail,
+            LotQcWrite::NotFound => return Err(AppError::NotFound(LOT_NOT_FOUND.into())),
+            LotQcWrite::WrongStatus(_) => {
+                return Err(AppError::Conflict(RETEST_LOT_NOT_RELEASED.into()));
+            }
+            other => {
+                return Err(AppError::Internal(format!(
+                    "kết quả không mong đợi: {other:?}"
+                )));
+            }
+        };
+        tracing::info!(actor = %actor.audit_id(), lot_id = %id, ?retest_date, "đã đổi ngày kiểm lại của lô");
         Ok(detail.into())
     }
 }
@@ -193,6 +246,7 @@ mod tests {
         calls: Mutex<Vec<(Uuid, Option<Uuid>)>>,
         result: LotWrite<()>,
         qc_calls: Mutex<Vec<(QcAction, Option<String>)>>,
+        retest_calls: Mutex<Vec<Option<NaiveDate>>>,
         qc_result: LotQcWrite<()>,
     }
 
@@ -226,9 +280,11 @@ mod tests {
             action: QcAction,
             _: Uuid,
             notes: Option<String>,
+            retest_date: Option<NaiveDate>,
             _: &str,
         ) -> Result<LotQcWrite<LotDetail>, RepoError> {
             self.qc_calls.lock().unwrap().push((action, notes));
+            self.retest_calls.lock().unwrap().push(retest_date);
             Ok(match self.qc_result.clone() {
                 LotQcWrite::Done(()) => panic!("fake không dựng chi tiết lô"),
                 LotQcWrite::NotFound => LotQcWrite::NotFound,
@@ -236,6 +292,19 @@ mod tests {
                 LotQcWrite::VendorLotMissing => LotQcWrite::VendorLotMissing,
                 LotQcWrite::CoaMissing => LotQcWrite::CoaMissing,
                 LotQcWrite::Expired(d) => LotQcWrite::Expired(d),
+            })
+        }
+
+        async fn set_retest_date(
+            &self,
+            _: Uuid,
+            retest_date: Option<NaiveDate>,
+            _: &str,
+        ) -> Result<LotQcWrite<LotDetail>, RepoError> {
+            self.retest_calls.lock().unwrap().push(retest_date);
+            Ok(match self.qc_result.clone() {
+                LotQcWrite::WrongStatus(s) => LotQcWrite::WrongStatus(s),
+                _ => LotQcWrite::NotFound,
             })
         }
     }
@@ -253,6 +322,7 @@ mod tests {
             calls: Mutex::new(Vec::new()),
             result,
             qc_calls: Mutex::new(Vec::new()),
+            retest_calls: Mutex::new(Vec::new()),
             qc_result,
         })
     }
@@ -268,6 +338,7 @@ mod tests {
     fn notes(n: &str) -> LotQcRequest {
         LotQcRequest {
             notes: Some(n.into()),
+            retest_date: None,
         }
     }
 
@@ -409,5 +480,63 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Validation(m) if m == VENDOR_LOT_OTHER_ITEM));
+    }
+
+    #[tokio::test]
+    async fn retest_date_only_on_release_and_must_be_in_the_future() {
+        let user = Actor::user(Uuid::now_v7(), Vec::new());
+        let id = Uuid::now_v7();
+        let svc = with_qc(LotQcWrite::NotFound);
+        let tomorrow = today_vn().succ_opt().unwrap();
+        let req = |retest_date: NaiveDate| LotQcRequest {
+            notes: Some("đạt".into()),
+            retest_date: Some(retest_date),
+        };
+
+        for action in [QcAction::Reject, QcAction::Hold] {
+            let err = svc
+                .qc(qc_grant(), &user, id, action, req(tomorrow))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AppError::Validation(m) if m == RETEST_ONLY_ON_RELEASE));
+        }
+        let err = svc
+            .qc(qc_grant(), &user, id, QcAction::Release, req(today_vn()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Validation(m) if m == RETEST_DATE_NOT_FUTURE));
+        assert!(svc.repo.retest_calls.lock().unwrap().is_empty());
+
+        // Hợp lệ → chuyển xuống repo (fake trả NotFound).
+        let err = svc
+            .qc(qc_grant(), &user, id, QcAction::Release, req(tomorrow))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)));
+        assert_eq!(*svc.repo.retest_calls.lock().unwrap(), [Some(tomorrow)]);
+    }
+
+    #[tokio::test]
+    async fn setting_retest_date_needs_the_field_and_a_released_lot() {
+        let id = Uuid::now_v7();
+        let body =
+            |v: serde_json::Value| -> RetestDateRequest { serde_json::from_value(v).unwrap() };
+        let svc = with_qc(LotQcWrite::WrongStatus(LotStatus::Quarantine));
+        let err = svc
+            .set_retest_date(qc_grant(), &Actor::System, id, body(serde_json::json!({})))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Validation(m) if m == RETEST_DATE_REQUIRED));
+        let err = svc
+            .set_retest_date(
+                qc_grant(),
+                &Actor::System,
+                id,
+                body(serde_json::json!({"retest_date": null})),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(conflict(err), RETEST_LOT_NOT_RELEASED);
+        assert_eq!(*svc.repo.retest_calls.lock().unwrap(), [None]);
     }
 }

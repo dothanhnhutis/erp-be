@@ -78,6 +78,7 @@ impl Fx {
             is_lot_managed: true,
             requires_qc: true,
             is_stock_tracked: true,
+            stock_levels: Default::default(),
         };
         match self.items.create(new, "TEST").await.unwrap() {
             ItemCreate::Done(r) => *r,

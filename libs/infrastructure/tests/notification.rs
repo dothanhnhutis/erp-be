@@ -127,6 +127,7 @@ fn new(kind: NotificationType, actor: Option<Uuid>) -> NewNotification {
     NewNotification {
         id: Uuid::now_v7(),
         kind,
+        severity: kind.severity(),
         title: format!("{} – tiêu đề", kind.as_str()),
         body: "nội dung".into(),
         entity: Some((NotificationEntity::GoodsReceipt, Uuid::now_v7())),

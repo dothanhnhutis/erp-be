@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod notification;
+pub mod production;
 pub mod purchasing;
 pub mod role;
 pub mod stock;

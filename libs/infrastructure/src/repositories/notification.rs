@@ -9,10 +9,13 @@ use std::str::FromStr;
 
 use domain::{
     entities::{
+        inventory_period::PeriodMonth,
         notification::{
             NotificationActor, NotificationEntity, NotificationRecord, NotificationType,
         },
+        production::ProductionType,
         stock::LotStatus,
+        stock_alert::AlertSettings,
         warehouse::BinType,
     },
     outbox::{CreateNotificationJob, NotificationEmailJob},
@@ -21,7 +24,8 @@ use domain::{
         RepoError,
         notification::{
             EmailRecipient, NewNotification, NotificationCreated, NotificationDispatchRepo,
-            NotificationFacts, NotificationFilter, NotificationRepo, PendingEmails, PendingLot,
+            NotificationFacts, NotificationFilter, NotificationRepo, OrderSummary, PendingEmails,
+            PendingLot,
         },
     },
 };
@@ -32,10 +36,17 @@ use sqlx::{
 };
 use uuid::Uuid;
 
-use crate::{outbox, persistence::error::map_sqlx_error, postgres::tx::begin_as};
+use crate::{
+    outbox,
+    persistence::error::map_sqlx_error,
+    postgres::tx::begin_as,
+    repositories::{production::order::material_status, stock::alert},
+};
 
 /// Người thao tác của transaction tạo thông báo (worker).
 const SYSTEM_ACTOR: &str = "SYSTEM";
+/// Số dòng mỗi nhóm trong thông báo cảnh báo kho (đủ ngắn cho giới hạn 1000 ký tự của nội dung).
+const DIGEST_LINES_PER_GROUP: u32 = 5;
 
 /// Xếp job tạo thông báo trong transaction nghiệp vụ `tx`.
 pub(crate) async fn enqueue(
@@ -51,11 +62,21 @@ pub(crate) async fn enqueue(
 #[derive(Clone)]
 pub struct PgNotificationRepo {
     pool: PgPool,
+    /// Ngưỡng của cảnh báo kho hằng ngày (chỉ worker dùng).
+    alert_settings: AlertSettings,
 }
 
 impl PgNotificationRepo {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            alert_settings: AlertSettings::default(),
+        }
+    }
+
+    pub fn with_alert_settings(mut self, settings: AlertSettings) -> Self {
+        self.alert_settings = settings;
+        self
     }
 }
 
@@ -218,7 +239,33 @@ const STOCK_COUNT_FACTS: &str = "\
         (SELECT 1 FROM stock_count_lines x \
          WHERE x.count_id = sc.id AND x.counted_qty_base IS NULL)";
 
+/// Một lần mở lại kỳ kho: kỳ, lý do, kỳ còn đang mở không.
+const PERIOD_REOPENED_FACTS: &str = "\
+    SELECT e.period, e.reason, p.status = 'OPEN' \
+    FROM inventory_period_events e JOIN inventory_periods p ON p.period = e.period \
+    WHERE e.id = $1 AND e.action = 'REOPEN'";
+
 /// Vị trí còn tồn của lô, theo đường dẫn.
+/// Lô ra của lệnh đã hoàn thành còn chờ QC.
+const MO_PENDING_LOTS: &str = "\
+    SELECT l.lot_code, i.code, i.name FROM lots l JOIN items i ON i.id = l.item_id \
+    WHERE l.production_order_id = $1 AND l.status = 'QUARANTINE' ORDER BY l.lot_code";
+
+/// Công thức vẫn đang chờ duyệt.
+const BOM_PENDING_FACTS: &str = "\
+    SELECT i.code, i.name, b.version, b.production_type, b.effective_from, \
+           (SELECT count(*) FROM bom_lines x WHERE x.bom_id = b.id) \
+    FROM boms b JOIN items i ON i.id = b.item_id \
+    WHERE b.id = $1 AND b.status = 'DRAFT' AND b.submitted_at IS NOT NULL";
+
+/// Lệnh SX còn mở + ngày kết thúc kế hoạch (để tính thiếu hàng).
+const ORDER_SUMMARY_FACTS: &str = "\
+    SELECT o.order_number, o.batch_no, o.production_type, i.code, i.name, o.planned_qty, \
+           o.uom_code, o.planned_start, o.planned_end, \
+           (SELECT count(*) FROM production_order_materials pm WHERE pm.order_id = o.id) \
+    FROM production_orders o JOIN items i ON i.id = o.item_id \
+    WHERE o.id = $1 AND o.status IN ('RELEASED', 'IN_PROGRESS')";
+
 const LOT_QC_BINS: &str = "\
     SELECT lo.code || '/' || z.code || '/' || sb.code AS path, sb.bin_type \
     FROM stock_balances x JOIN storage_bins sb ON sb.id = x.storage_bin_id \
@@ -307,6 +354,51 @@ async fn qc_pending(
     }))
 }
 
+/// Lệnh SX còn mở → tóm tắt + ngày kết thúc kế hoạch.
+async fn order_summary(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<(OrderSummary, NaiveDate)>, RepoError> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Decimal,
+        String,
+        NaiveDate,
+        NaiveDate,
+        i64,
+    );
+    let row: Option<Row> = sqlx::query_as(ORDER_SUMMARY_FACTS)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    row.map(
+        |(order_number, batch_no, t, item_code, item_name, qty, uom_code, start, end, n)| {
+            Ok((
+                OrderSummary {
+                    order_number,
+                    batch_no,
+                    production_type: ProductionType::from_str(&t)?,
+                    item_code,
+                    item_name,
+                    planned_qty: qty.normalize(),
+                    uom_code,
+                    planned_start: start,
+                    planned_end: end,
+                    material_count: n,
+                },
+                end,
+            ))
+        },
+    )
+    .transpose()
+    .map_err(|e: domain::errors::DomainError| RepoError::from(e))
+}
+
 impl NotificationDispatchRepo for PgNotificationRepo {
     async fn facts(
         &self,
@@ -385,6 +477,83 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                     }),
                 )
             }
+            // Báo cả khi kỳ đã được khoá lại: việc mở lại vẫn là sự kiện cần biết.
+            (NotificationType::InventoryPeriodReopened, NotificationEntity::InventoryPeriod) => {
+                let row: Option<(NaiveDate, Option<String>, bool)> =
+                    sqlx::query_as(PERIOD_REOPENED_FACTS)
+                        .bind(entity_id)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(map_sqlx_error)?;
+                Ok(row.map(|(period, reason, still_open)| {
+                    NotificationFacts::InventoryPeriodReopened {
+                        period: PeriodMonth::of(period),
+                        reason: reason.unwrap_or_default(),
+                        still_open,
+                    }
+                }))
+            }
+            // Tính lúc worker xử lý job; không có cảnh báo nào → không báo.
+            (NotificationType::StockAlertDigest, NotificationEntity::StockAlert) => Ok(
+                alert::digest(&self.pool, self.alert_settings, DIGEST_LINES_PER_GROUP)
+                    .await?
+                    .map(|d| NotificationFacts::StockAlertDigest(Box::new(d))),
+            ),
+            (NotificationType::LotQcPending, NotificationEntity::ProductionOrder) => {
+                qc_pending(
+                    &self.pool,
+                    "SELECT order_number FROM production_orders \
+                     WHERE id = $1 AND status = 'COMPLETED'",
+                    MO_PENDING_LOTS,
+                    entity_id,
+                )
+                .await
+            }
+            (NotificationType::BomPendingApproval, NotificationEntity::Bom) => {
+                type Row = (String, String, i32, String, NaiveDate, i64);
+                let row: Option<Row> = sqlx::query_as(BOM_PENDING_FACTS)
+                    .bind(entity_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                row.map(
+                    |(item_code, item_name, version, t, effective_from, line_count)| {
+                        Ok(NotificationFacts::BomPendingApproval {
+                            item_code,
+                            item_name,
+                            version,
+                            production_type: ProductionType::from_str(&t)?,
+                            effective_from,
+                            line_count,
+                        })
+                    },
+                )
+                .transpose()
+                .map_err(|e: domain::errors::DomainError| RepoError::from(e))
+            }
+            (NotificationType::ProductionOrderReleased, NotificationEntity::ProductionOrder) => {
+                Ok(order_summary(&self.pool, entity_id)
+                    .await?
+                    .map(|(o, _)| NotificationFacts::ProductionOrderReleased(Box::new(o))))
+            }
+            // Tính lúc worker chạy: đã đủ hàng (giữ thêm / nhập thêm) thì không báo.
+            (NotificationType::ProductionShortage, NotificationEntity::ProductionOrder) => {
+                let Some((order, planned_end)) = order_summary(&self.pool, entity_id).await? else {
+                    return Ok(None);
+                };
+                let mut conn = self.pool.acquire().await.map_err(map_sqlx_error)?;
+                let shortages: Vec<_> = material_status(&mut conn, entity_id, planned_end)
+                    .await?
+                    .into_iter()
+                    .filter(|s| s.short_qty_base > Decimal::ZERO)
+                    .collect();
+                Ok(
+                    (!shortages.is_empty()).then(|| NotificationFacts::ProductionShortage {
+                        order: Box::new(order),
+                        shortages,
+                    }),
+                )
+            }
             _ => Ok(None),
         }
     }
@@ -400,7 +569,7 @@ impl NotificationDispatchRepo for PgNotificationRepo {
         )
         .bind(n.id)
         .bind(n.kind.as_str())
-        .bind(n.kind.severity().as_str())
+        .bind(n.severity.as_str())
         .bind(&n.title)
         .bind(&n.body)
         .bind(n.entity.map(|(t, _)| t.as_str()))

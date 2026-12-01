@@ -10,13 +10,15 @@ use std::collections::HashSet;
 
 use domain::{
     entities::{
-        notification::{NotificationEntity, NotificationEvent, NotificationType},
+        notification::{NotificationEntity, NotificationEvent, NotificationType, Severity},
+        stock::{DatePrecision, PartialDate},
+        stock_alert::AlertDigest,
         warehouse::BinType,
     },
     outbox::CreateNotificationJob,
     repositories::notification::{
         NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
-        NotificationPublisher, NotificationRepo, PendingEmails, PendingLot,
+        NotificationPublisher, NotificationRepo, OrderSummary, PendingEmails, PendingLot,
     },
 };
 use serde_json::json;
@@ -32,6 +34,7 @@ use crate::{
         pagination::Page,
     },
     errors::AppError,
+    services::production::production_type_label,
 };
 
 pub const NOTIFICATION_NOT_FOUND: &str = "Thông báo không tồn tại";
@@ -61,7 +64,178 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::PurchaseOrder => "phiếu mua hàng",
         NotificationEntity::StockCount => "phiếu kiểm kê",
         NotificationEntity::Lot => "lô",
+        NotificationEntity::InventoryPeriod => "kỳ kho",
+        NotificationEntity::StockAlert => "cảnh báo kho",
+        NotificationEntity::Bom => "công thức",
+        NotificationEntity::ProductionOrder => "lệnh sản xuất",
     }
+}
+
+/// Dòng đầu nội dung của lệnh SX: hàng, lượng, số lô ra, ngày kế hoạch.
+fn order_lines(o: &OrderSummary) -> String {
+    format!(
+        "Lệnh {} ({}): {} – {}\nLượng: {} {}, số lô ra {}\nKế hoạch: {} – {}",
+        o.order_number,
+        production_type_label(o.production_type),
+        o.item_code,
+        o.item_name,
+        o.planned_qty,
+        o.uom_code,
+        o.batch_no,
+        o.planned_start.format("%d/%m/%Y"),
+        o.planned_end.format("%d/%m/%Y"),
+    )
+}
+
+/// Số hàng thiếu liệt kê tối đa trong nội dung `PRODUCTION_SHORTAGE`.
+const MAX_LISTED_SHORTAGES: usize = 15;
+
+/// Ngày đúng độ chính xác: `15/06/2027` hoặc `06/2027`.
+fn partial_date_vn(d: PartialDate) -> String {
+    match d.precision() {
+        DatePrecision::Day => d.date().format("%d/%m/%Y").to_string(),
+        DatePrecision::Month => d.date().format("%m/%Y").to_string(),
+    }
+}
+
+/// "còn 12 ngày" / "hôm nay" / "quá 3 ngày".
+fn days_left_vn(days: i32) -> String {
+    match days {
+        0 => "hôm nay".to_owned(),
+        d if d > 0 => format!("còn {d} ngày"),
+        d => format!("quá {} ngày", -d),
+    }
+}
+
+/// Mỗi nhóm của cảnh báo kho được tối đa ~1/4 nội dung.
+const DIGEST_GROUP_MAX_CHARS: usize = 240;
+
+/// Một nhóm: tiêu đề + các dòng còn vừa ngân sách, rồi "… và N {unit} khác".
+fn digest_group(out: &mut String, header: String, lines: Vec<String>, total: u64, unit: &str) {
+    if total == 0 {
+        return;
+    }
+    let mut group = header;
+    let mut listed = 0u64;
+    for line in lines {
+        // Chừa chỗ cho dòng "… và N lô khác."
+        if group.chars().count() + line.chars().count() + 1 > DIGEST_GROUP_MAX_CHARS - 25 {
+            break;
+        }
+        group.push('\n');
+        group.push_str(&line);
+        listed += 1;
+    }
+    if listed < total {
+        group.push_str(&format!("\n… và {} {unit} khác.", total - listed));
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&group);
+}
+
+/// Tiêu đề + nội dung cảnh báo kho hằng ngày.
+fn alert_digest(d: &AlertDigest) -> (String, String) {
+    let c = d.counts;
+    let parts: Vec<String> = [
+        (c.expired, "lô hết hạn"),
+        (c.expiring, "lô sắp hết hạn"),
+        (c.retest_due, "lô cần kiểm lại"),
+        (c.low_stock, "hàng dưới tồn tối thiểu"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    let title = format!(
+        "Cảnh báo kho {}: {}",
+        d.date.format("%d/%m/%Y"),
+        parts.join(", ")
+    );
+
+    let lot = |item_code: &str, item_name: &str, lot_code: &str| {
+        format!("- {lot_code} · {item_code} – {item_name}")
+    };
+    let mut body = String::new();
+    digest_group(
+        &mut body,
+        format!(
+            "Đã hết hạn ({} lô), cần QC quyết định huỷ / trả:",
+            c.expired
+        ),
+        d.expired
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}: hạn {}, tồn {} {}",
+                    lot(&e.item.code, &e.item.name, &e.lot.lot_code),
+                    e.lot.expiry.map(partial_date_vn).unwrap_or_default(),
+                    e.qty_base.normalize(),
+                    e.item.base_uom_code
+                )
+            })
+            .collect(),
+        c.expired,
+        "lô",
+    );
+    digest_group(
+        &mut body,
+        format!("Sắp hết hạn ({} lô):", c.expiring),
+        d.expiring
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}: hạn {} ({}), tồn {} {}",
+                    lot(&e.item.code, &e.item.name, &e.lot.lot_code),
+                    e.lot.expiry.map(partial_date_vn).unwrap_or_default(),
+                    days_left_vn(e.days_left),
+                    e.qty_base.normalize(),
+                    e.item.base_uom_code
+                )
+            })
+            .collect(),
+        c.expiring,
+        "lô",
+    );
+    digest_group(
+        &mut body,
+        format!("Đến ngày kiểm lại ({} lô):", c.retest_due),
+        d.retest_due
+            .iter()
+            .map(|r| {
+                format!(
+                    "{}: kiểm lại {} ({})",
+                    lot(&r.item.code, &r.item.name, &r.lot.lot_code),
+                    r.retest_date.format("%d/%m/%Y"),
+                    days_left_vn(r.days_left)
+                )
+            })
+            .collect(),
+        c.retest_due,
+        "lô",
+    );
+    digest_group(
+        &mut body,
+        format!("Dưới tồn tối thiểu ({} hàng):", c.low_stock),
+        d.low_stock
+            .iter()
+            .map(|l| {
+                format!(
+                    "- {} – {}: có {} / tối thiểu {} {}, gợi ý đặt {}",
+                    l.item.code,
+                    l.item.name,
+                    l.available_qty_base().normalize(),
+                    l.min_stock_qty_base.normalize(),
+                    l.item.base_uom_code,
+                    l.suggested_order_qty_base().normalize()
+                )
+            })
+            .collect(),
+        c.low_stock,
+        "hàng",
+    );
+    (title, body)
 }
 
 /// Dòng "- LOT2611-0001 · GLY – Glycerin" cho tới khi đủ [`MAX_LISTED_LOTS`] lô hoặc gần chạm
@@ -238,10 +412,107 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
             ),
             json!({ "count_number": count_number }),
         ),
+        NotificationFacts::InventoryPeriodReopened {
+            period,
+            reason,
+            still_open,
+        } => {
+            let next = if *still_open {
+                "Bút toán có ngày trong kỳ này lại ghi được; số liệu nhập – xuất – tồn của kỳ \
+                 có thể thay đổi. Khoá lại kỳ sau khi điều chỉnh xong."
+            } else {
+                "Kỳ đã được khoá lại."
+            };
+            (
+                format!("Kỳ kho {} đã được mở lại", period.label()),
+                format!("Lý do: {reason}\n{next}"),
+                json!({ "period": period }),
+            )
+        }
+        NotificationFacts::BomPendingApproval {
+            item_code,
+            item_name,
+            version,
+            production_type,
+            effective_from,
+            line_count,
+        } => (
+            format!("Công thức {item_code} v{version} chờ duyệt"),
+            format!(
+                "Hàng ra: {item_code} – {item_name}\n\
+                 Loại: {}\n\
+                 Hiệu lực từ: {}\n\
+                 Số dòng thành phần: {line_count}",
+                production_type_label(*production_type),
+                effective_from.format("%d/%m/%Y"),
+            ),
+            json!({ "item_code": item_code, "version": version }),
+        ),
+        NotificationFacts::ProductionOrderReleased(o) => (
+            format!(
+                "Lệnh sản xuất {} đã phát – chuẩn bị nguyên vật liệu",
+                o.order_number
+            ),
+            format!("{}\nSố dòng định mức: {}", order_lines(o), o.material_count),
+            json!({ "order_number": o.order_number, "batch_no": o.batch_no }),
+        ),
+        NotificationFacts::ProductionShortage { order, shortages } => {
+            let mut body = format!("{}\nCòn thiếu:", order_lines(order));
+            for s in shortages.iter().take(MAX_LISTED_SHORTAGES) {
+                body.push_str(&format!(
+                    "\n- {} – {}: thiếu {} {}",
+                    s.item.code, s.item.name, s.short_qty_base, s.item.base_uom_code
+                ));
+            }
+            if shortages.len() > MAX_LISTED_SHORTAGES {
+                body.push_str(&format!(
+                    "\n… và {} hàng khác.",
+                    shortages.len() - MAX_LISTED_SHORTAGES
+                ));
+            }
+            (
+                format!(
+                    "Lệnh sản xuất {} thiếu {} nguyên vật liệu",
+                    order.order_number,
+                    shortages.len()
+                ),
+                body,
+                json!({
+                    "order_number": order.order_number,
+                    "item_codes": shortages
+                        .iter()
+                        .take(MAX_LISTED_SHORTAGES)
+                        .map(|s| s.item.code.as_str())
+                        .collect::<Vec<_>>(),
+                    "shortage_count": shortages.len(),
+                }),
+            )
+        }
+        NotificationFacts::StockAlertDigest(digest) => {
+            let (title, body) = alert_digest(digest);
+            let c = digest.counts;
+            (
+                title,
+                body,
+                json!({
+                    "date": digest.date,
+                    "expired": c.expired,
+                    "expiring": c.expiring,
+                    "retest_due": c.retest_due,
+                    "low_stock": c.low_stock,
+                }),
+            )
+        }
+    };
+    // Có lô đã hết hạn còn tồn → mức cao nhất.
+    let severity = match facts {
+        NotificationFacts::StockAlertDigest(d) if d.counts.expired > 0 => Severity::Critical,
+        _ => job.kind.severity(),
     };
     NewNotification {
         id: job.id,
         kind: job.kind,
+        severity,
         title: truncate(title, TITLE_MAX_CHARS),
         body: truncate(body, BODY_MAX_CHARS),
         entity: Some((job.entity_type, job.entity_id)),
@@ -557,6 +828,240 @@ mod tests {
         assert!(n.body.contains("lô khác."));
         assert_eq!(n.data["lot_codes"].as_array().unwrap().len(), 20);
         assert_eq!(n.data["lot_count"], 30);
+    }
+
+    #[test]
+    fn period_reopened_shows_reason_and_whether_still_open() {
+        let job = CreateNotificationJob::new(
+            NotificationType::InventoryPeriodReopened,
+            NotificationEntity::InventoryPeriod,
+            Uuid::now_v7(),
+            Some(Uuid::now_v7()),
+        );
+        let facts = |still_open| NotificationFacts::InventoryPeriodReopened {
+            period: "2026-11".parse().unwrap(),
+            reason: "Bổ sung hoá đơn về muộn".into(),
+            still_open,
+        };
+        let n = render(&job, &facts(true));
+        assert_eq!(n.title, "Kỳ kho 11/2026 đã được mở lại");
+        assert!(n.body.starts_with("Lý do: Bổ sung hoá đơn về muộn\n"));
+        assert!(n.body.contains("Khoá lại kỳ"));
+        assert_eq!(n.data, json!({ "period": "2026-11" }));
+        assert_eq!(
+            n.entity,
+            Some((NotificationEntity::InventoryPeriod, job.entity_id))
+        );
+        assert!(
+            render(&job, &facts(false))
+                .body
+                .ends_with("Kỳ đã được khoá lại.")
+        );
+    }
+
+    fn alert_digest_facts(expired: u64, expiring: u64, low: u64) -> NotificationFacts {
+        use domain::entities::{
+            item::{ItemRef, ItemType},
+            stock::{LotStatus, LotSummary},
+            stock_alert::{AlertCounts, AlertDigest, ExpiringLot, LowStockItem},
+        };
+        use rust_decimal::Decimal;
+        let item = ItemRef {
+            id: Uuid::nil(),
+            code: "GLY".into(),
+            name: "Glycerin 99,5%".into(),
+            item_type: ItemType::RawMaterial,
+            base_uom_code: "KG".into(),
+            is_active: true,
+        };
+        let lot = |i: u64, days_left: i32| ExpiringLot {
+            item: item.clone(),
+            lot: LotSummary {
+                id: Uuid::now_v7(),
+                lot_code: format!("LOT2612-{i:04}"),
+                status: LotStatus::Released,
+                vendor_lot_code: None,
+                expiry: Some(PartialDate::parse("2027-01").unwrap()),
+                is_expired: days_left <= 0,
+                received_at: Utc::now(),
+            },
+            days_left,
+            warning_days: 90,
+            qty_base: Decimal::new(12_500, 3),
+            value_vnd: Decimal::ZERO,
+            balances: Vec::new(),
+        };
+        NotificationFacts::StockAlertDigest(Box::new(AlertDigest {
+            date: NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+            counts: AlertCounts {
+                expired,
+                expiring,
+                retest_due: 0,
+                low_stock: low,
+            },
+            expired: (0..expired.min(5)).map(|i| lot(i, -3)).collect(),
+            expiring: (0..expiring.min(5)).map(|i| lot(100 + i, 30)).collect(),
+            retest_due: Vec::new(),
+            low_stock: (0..low.min(5))
+                .map(|_| LowStockItem {
+                    item: item.clone(),
+                    min_stock_qty_base: Decimal::from(100),
+                    reorder_qty_base: Some(Decimal::from(250)),
+                    released_qty_base: Decimal::from(30),
+                    quarantine_qty_base: Decimal::from(20),
+                    on_order_qty_base: Decimal::ZERO,
+                })
+                .collect(),
+        }))
+    }
+
+    #[test]
+    fn production_notifications_describe_order_and_shortages() {
+        use chrono::NaiveDate;
+        use domain::{
+            entities::{
+                item::{ItemRef, ItemType},
+                production::{MaterialShortage, ProductionType},
+            },
+            repositories::notification::OrderSummary,
+        };
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let order = OrderSummary {
+            order_number: "MO2612-0001".into(),
+            batch_no: "KX2612-01".into(),
+            production_type: ProductionType::Packaging,
+            item_code: "TP-SERUM30".into(),
+            item_name: "Serum 30 ml".into(),
+            planned_qty: "5000".parse().unwrap(),
+            uom_code: "CHAI".into(),
+            planned_start: day(2),
+            planned_end: day(3),
+            material_count: 3,
+        };
+        let job = |kind| {
+            CreateNotificationJob::new(
+                kind,
+                NotificationEntity::ProductionOrder,
+                Uuid::now_v7(),
+                Some(Uuid::now_v7()),
+            )
+        };
+        let n = render(
+            &job(NotificationType::ProductionOrderReleased),
+            &NotificationFacts::ProductionOrderReleased(Box::new(order.clone())),
+        );
+        assert_eq!(
+            n.title,
+            "Lệnh sản xuất MO2612-0001 đã phát – chuẩn bị nguyên vật liệu"
+        );
+        assert!(
+            n.body.starts_with(
+                "Lệnh MO2612-0001 (chiết rót – đóng gói): TP-SERUM30 – Serum 30 ml\n\
+                 Lượng: 5000 CHAI, số lô ra KX2612-01\nKế hoạch: 02/12/2026 – 03/12/2026"
+            ),
+            "{}",
+            n.body
+        );
+        assert_eq!(n.severity, Severity::Info);
+
+        let short = |code: &str, qty: &str| MaterialShortage {
+            item: ItemRef {
+                id: Uuid::now_v7(),
+                code: code.into(),
+                name: "Chai 30 ml".into(),
+                item_type: ItemType::Packaging,
+                base_uom_code: "PCS".into(),
+                is_active: true,
+            },
+            is_lot_managed: false,
+            required_qty_base: "5026".parse().unwrap(),
+            issued_qty_base: "0".parse().unwrap(),
+            reserved_qty_base: "4000".parse().unwrap(),
+            available_qty_base: "0".parse().unwrap(),
+            short_qty_base: qty.parse().unwrap(),
+        };
+        let n = render(
+            &job(NotificationType::ProductionShortage),
+            &NotificationFacts::ProductionShortage {
+                order: Box::new(order),
+                shortages: vec![short("BB-CHAI30", "1026")],
+            },
+        );
+        assert_eq!(n.title, "Lệnh sản xuất MO2612-0001 thiếu 1 nguyên vật liệu");
+        assert!(
+            n.body
+                .ends_with("Còn thiếu:\n- BB-CHAI30 – Chai 30 ml: thiếu 1026 PCS"),
+            "{}",
+            n.body
+        );
+        assert_eq!(n.severity, Severity::Warning);
+        assert_eq!(
+            n.data,
+            json!({"order_number": "MO2612-0001", "item_codes": ["BB-CHAI30"], "shortage_count": 1})
+        );
+
+        let n = render(
+            &CreateNotificationJob::new(
+                NotificationType::BomPendingApproval,
+                NotificationEntity::Bom,
+                Uuid::now_v7(),
+                None,
+            ),
+            &NotificationFacts::BomPendingApproval {
+                item_code: "BTP-SERUM".into(),
+                item_name: "Bán thành phẩm serum".into(),
+                version: 2,
+                production_type: ProductionType::Compounding,
+                effective_from: day(5),
+                line_count: 6,
+            },
+        );
+        assert_eq!(n.title, "Công thức BTP-SERUM v2 chờ duyệt");
+        assert!(
+            n.body.contains("Loại: pha chế\nHiệu lực từ: 05/12/2026"),
+            "{}",
+            n.body
+        );
+    }
+
+    #[test]
+    fn stock_alert_digest_summarizes_groups_and_escalates_expired_lots() {
+        let job = CreateNotificationJob::new(
+            NotificationType::StockAlertDigest,
+            NotificationEntity::StockAlert,
+            Uuid::now_v7(),
+            None,
+        );
+        let n = render(&job, &alert_digest_facts(2, 40, 1));
+        assert_eq!(
+            n.title,
+            "Cảnh báo kho 02/12/2026: 2 lô hết hạn, 40 lô sắp hết hạn, 1 hàng dưới tồn tối thiểu"
+        );
+        assert_eq!(n.severity, Severity::Critical);
+        assert!(n.body.starts_with("Đã hết hạn (2 lô)"), "{}", n.body);
+        assert!(
+            n.body
+                .contains("- LOT2612-0000 · GLY – Glycerin 99,5%: hạn 01/2027, tồn 12.5 KG")
+        );
+        assert!(n.body.contains("(còn 30 ngày)"));
+        // 40 lô sắp hết hạn: chỉ liệt kê vài lô đầu.
+        assert!(n.body.contains("lô khác."), "{}", n.body);
+        assert!(
+            n.body
+                .contains("- GLY – Glycerin 99,5%: có 50 / tối thiểu 100 KG, gợi ý đặt 250")
+        );
+        assert!(!n.body.contains("kiểm lại ("));
+        assert!(n.body.chars().count() <= BODY_MAX_CHARS);
+        assert_eq!(
+            n.data,
+            json!({"date": "2026-12-02", "expired": 2, "expiring": 40, "retest_due": 0, "low_stock": 1})
+        );
+        assert_eq!(n.actor_id, None);
+
+        // Không có lô hết hạn → mức mặc định của loại.
+        let n = render(&job, &alert_digest_facts(0, 1, 0));
+        assert_eq!(n.severity, Severity::Warning);
+        assert_eq!(n.title, "Cảnh báo kho 02/12/2026: 1 lô sắp hết hạn");
     }
 
     #[test]

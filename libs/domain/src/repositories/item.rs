@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     entities::item::{
-        ConversionRecord, ConversionRejection, ItemDetail, ItemRecord, ItemType, UomDimension,
-        UomRecord,
+        ConversionRecord, ConversionRejection, ItemDetail, ItemRecord, ItemStockLevels, ItemType,
+        UomDimension, UomRecord,
     },
     pagination::{PageRequest, Paged, SortField, SortKey, SortOrder},
     repositories::RepoError,
@@ -28,6 +28,10 @@ pub const FK_CONVERSIONS_UOM: &str = "fk_item_uom_conversions_uom_id";
 pub const CHK_UOMS_SYSTEM_PROTECTED: &str = "chk_uoms_system_protected";
 /// Hàng không quản lý tồn kho thì không theo lô và không kiểm nhập.
 pub const CHK_ITEMS_UNTRACKED_NO_LOT_QC: &str = "chk_items_untracked_no_lot_qc";
+/// Hàng không quản lý tồn kho thì không có tồn tối thiểu / lượng đặt / ngưỡng hạn dùng.
+pub const CHK_ITEMS_UNTRACKED_NO_STOCK_LEVELS: &str = "chk_items_untracked_no_stock_levels";
+/// Hàng không quản lý tồn kho không có hạn dùng (không sản xuất ra lô).
+pub const CHK_ITEMS_UNTRACKED_NO_SHELF_LIFE: &str = "chk_items_untracked_no_shelf_life";
 
 // ---------------------------------------------------------------- sắp xếp
 
@@ -142,6 +146,8 @@ pub struct NewItem {
     pub requires_qc: bool,
     /// `false` → `is_lot_managed` / `requires_qc` phải `false` (CHECK `chk_items_untracked_no_lot_qc`).
     pub is_stock_tracked: bool,
+    /// Phải trống khi `is_stock_tracked = false` (CHECK `chk_items_untracked_no_stock_levels`).
+    pub stock_levels: ItemStockLevels,
 }
 
 /// `None` = giữ nguyên. `alias: Some(None)` = xoá tên gọi khác. Không có `base_uom_id` và
@@ -155,6 +161,11 @@ pub struct ItemPatch {
     pub is_lot_managed: Option<bool>,
     pub requires_qc: Option<bool>,
     pub is_active: Option<bool>,
+    /// `Some(None)` = bỏ đặt.
+    pub min_stock_qty_base: Option<Option<Decimal>>,
+    pub reorder_qty_base: Option<Option<Decimal>>,
+    pub expiry_warning_days: Option<Option<i32>>,
+    pub shelf_life_months: Option<Option<i32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

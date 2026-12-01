@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         item::ItemRef,
+        production::ProductionOrderRef,
         purchase_order::UserRef,
         stock::{LotStatus, LotSummary, MovementType, StockBinRef, StockDocStatus},
         vendor::VendorRef,
@@ -29,7 +30,7 @@ pub const LINE_QTY_SCALE: u32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum IssueType {
-    /// Xuất nguyên vật liệu cho sản xuất (ghi số lô / lệnh sản xuất).
+    /// Xuất nguyên vật liệu cho lệnh sản xuất.
     Production,
     /// Lấy mẫu kiểm nghiệm.
     QcSample,
@@ -204,8 +205,8 @@ pub struct StockIssueRecord {
     /// Vd `GI2612-0001`.
     pub issue_number: String,
     pub issue_type: IssueType,
-    /// Số lô / lệnh sản xuất (bắt buộc với xuất sản xuất).
-    pub batch_ref: Option<String>,
+    /// Lệnh sản xuất (bắt buộc với xuất sản xuất, chỉ có ở loại này).
+    pub production_order: Option<ProductionOrderRef>,
     /// NCC nhận hàng trả.
     pub vendor: Option<VendorRef>,
     /// Bên nhận ngoài danh mục (người bán tiểu ngạch, khách hàng).
@@ -242,6 +243,11 @@ pub struct StockIssueLineRecord {
     pub conversion_factor: Decimal,
     pub qty: Decimal,
     pub qty_base: Decimal,
+    /// Dòng định mức của lệnh sản xuất (xuất sản xuất).
+    pub material_id: Option<Uuid>,
+    /// Người kiểm cân (khác người lập phiếu = người cân); sửa dòng thì phải kiểm lại.
+    pub verified_by: Option<UserRef>,
+    pub verified_at: Option<DateTime<Utc>>,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

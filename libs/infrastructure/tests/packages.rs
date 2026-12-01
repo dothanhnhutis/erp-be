@@ -448,6 +448,7 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
             QcAction::Hold,
             fx.user,
             Some("Khiếu nại".into()),
+            None,
             &fx.actor,
         )
         .await

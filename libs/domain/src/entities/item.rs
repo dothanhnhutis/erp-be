@@ -184,11 +184,33 @@ pub struct ItemRecord {
     /// `false` = không nhập / xuất kho (vd nước RO tự sản xuất): không tồn kho, không lô, không
     /// kiểm nhập, không mua. Không đổi sau khi tạo.
     pub is_stock_tracked: bool,
+    /// Tồn tối thiểu / lượng đặt gợi ý / ngưỡng cảnh báo hạn dùng (chỉ hàng quản lý tồn kho).
+    pub stock_levels: ItemStockLevels,
     pub is_active: bool,
     /// Ảnh chính (bucket public), nếu có.
     pub primary_image: Option<ItemImageRef>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Mức tồn dùng cho cảnh báo kho (theo đơn vị chính) + hạn dùng của hàng tự sản xuất. `None` =
+/// không đặt. Chỉ hàng quản lý tồn kho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ItemStockLevels {
+    /// Tồn dùng được + PO đang về thấp hơn số này → cảnh báo tồn thấp (> 0).
+    pub min_stock_qty_base: Option<Decimal>,
+    /// Lượng đặt gợi ý tối thiểu mỗi lần (> 0).
+    pub reorder_qty_base: Option<Decimal>,
+    /// Báo trước hạn dùng bao nhiêu ngày (1–3650); `None` = mặc định cấu hình.
+    pub expiry_warning_days: Option<i32>,
+    /// Số tháng hạn dùng của hàng tự sản xuất (1–600): HSD lô ra = NSX + số tháng này.
+    pub shelf_life_months: Option<i32>,
+}
+
+impl ItemStockLevels {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Nguồn hệ số của một đơn vị dùng được cho hàng hoá.

@@ -48,6 +48,10 @@ pub(crate) enum Source {
     AdjustmentLine,
     /// `stock_count_lines` của `stock_counts`.
     CountLine,
+    /// `production_receipts` (phiếu một dòng: đầu phiếu cũng là dòng).
+    ProductionReceipt,
+    /// `production_return_lines` của `production_returns`.
+    ProductionReturnLine,
 }
 
 impl Source {
@@ -60,6 +64,8 @@ impl Source {
             Source::IssueLine => "issue_line_id",
             Source::AdjustmentLine => "adjustment_line_id",
             Source::CountLine => "count_line_id",
+            Source::ProductionReceipt => "production_receipt_id",
+            Source::ProductionReturnLine => "production_return_line_id",
         }
     }
 
@@ -72,6 +78,8 @@ impl Source {
             Source::IssueLine => ("stock_issue_lines", "issue_id"),
             Source::AdjustmentLine => ("stock_adjustment_lines", "adjustment_id"),
             Source::CountLine => ("stock_count_lines", "count_id"),
+            Source::ProductionReceipt => ("production_receipts", "id"),
+            Source::ProductionReturnLine => ("production_return_lines", "return_id"),
         }
     }
 }
@@ -167,17 +175,22 @@ pub(crate) struct NewLot<'a> {
     pub qc_notes: Option<&'a str>,
     /// Ghi chú dòng "tạo lô" trong hồ sơ QC (vd "Nhập kho GR2611-0001").
     pub created_note: &'a str,
+    /// Lô tự sản xuất: NSX / HSD riêng + lệnh sinh ra lô.
+    pub mfg_date: Option<NaiveDate>,
+    pub expiry_date: Option<NaiveDate>,
+    pub production_order_id: Option<Uuid>,
 }
 
 const INSERT_LOT: &str = r#"
     INSERT INTO lots (lot_code, item_id, vendor_lot_id, status, unit_cost_vnd, received_at,
-                      released_at, released_by, rejected_at, rejected_by, qc_notes)
+                      released_at, released_by, rejected_at, rejected_by, qc_notes,
+                      mfg_date, expiry_date, production_order_id)
     VALUES ($1, $2, $3, $4::VARCHAR, $5, $6,
             CASE WHEN $4::VARCHAR = 'RELEASED' THEN now() END,
             CASE WHEN $4::VARCHAR = 'RELEASED' THEN $7::UUID END,
             CASE WHEN $4::VARCHAR = 'REJECTED' THEN now() END,
             CASE WHEN $4::VARCHAR = 'REJECTED' THEN $7::UUID END,
-            $8)
+            $8, $9, $10, $11)
     RETURNING id
 "#;
 
@@ -226,6 +239,9 @@ pub(crate) async fn create_lot(
         .bind(lot.received_at)
         .bind(lot.qc_by)
         .bind(lot.qc_notes)
+        .bind(lot.mfg_date)
+        .bind(lot.expiry_date)
+        .bind(lot.production_order_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(map_sqlx_error)?;
@@ -257,15 +273,16 @@ pub(crate) async fn create_packages(
     .map_err(map_sqlx_error)?;
     let seqs: Vec<i32> = (next..).take(parts.len()).collect();
     let codes: Vec<String> = seqs.iter().map(|s| package_code(&lot_code, *s)).collect();
-    let (gr_line, opening_line) = match line {
-        Some((Source::GrLine, id)) => (Some(id), None),
-        Some((Source::OpeningLine, id)) => (None, Some(id)),
-        _ => (None, None),
+    let (gr_line, opening_line, receipt) = match line {
+        Some((Source::GrLine, id)) => (Some(id), None, None),
+        Some((Source::OpeningLine, id)) => (None, Some(id), None),
+        Some((Source::ProductionReceipt, id)) => (None, None, Some(id)),
+        _ => (None, None, None),
     };
     sqlx::query(
         "INSERT INTO packages (package_code, lot_id, item_id, seq_no, qty_base, gr_line_id, \
-         opening_line_id, created_by) \
-         SELECT t.code, l.id, l.item_id, t.seq, t.qty, $5, $6, $7 \
+         opening_line_id, created_by, production_receipt_id) \
+         SELECT t.code, l.id, l.item_id, t.seq, t.qty, $5, $6, $7, $8 \
          FROM UNNEST($2::VARCHAR[], $3::INT[], $4::NUMERIC[]) AS t (code, seq, qty) \
          JOIN lots l ON l.id = $1",
     )
@@ -276,6 +293,7 @@ pub(crate) async fn create_packages(
     .bind(gr_line)
     .bind(opening_line)
     .bind(user_id)
+    .bind(receipt)
     .execute(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
@@ -419,8 +437,9 @@ fn open_movements(qb: &mut QueryBuilder<Postgres>, source: Source, doc_id: Uuid)
         );
 }
 
+/// Tồn chưa ai giữ (tồn − phần giữ cho lệnh sản xuất) — chứng từ không lấy được phần đã giữ.
 const LOCK_BALANCES: &str = r#"
-    SELECT sbal.lot_id, sbal.storage_bin_id, sbal.qty_base
+    SELECT sbal.lot_id, sbal.storage_bin_id, sbal.qty_base - sbal.reserved_qty_base
     FROM stock_balances sbal
     WHERE (sbal.lot_id, sbal.storage_bin_id) IN (SELECT * FROM UNNEST($1::UUID[], $2::UUID[]))
     ORDER BY sbal.lot_id, sbal.storage_bin_id
@@ -486,10 +505,12 @@ pub(crate) async fn reverse_source(
     let mut qb = QueryBuilder::<Postgres>::new(
         "INSERT INTO inventory_movements (movement_type, movement_at, item_id, lot_id, \
          storage_bin_id, qty_base, unit_cost_vnd, opening_line_id, gr_line_id, transfer_line_id, \
-         issue_line_id, count_line_id, adjustment_line_id, reverses_movement_id, created_by, notes) \
+         issue_line_id, count_line_id, adjustment_line_id, production_receipt_id, \
+         production_return_line_id, reverses_movement_id, created_by, notes) \
          SELECT m.movement_type, now(), m.item_id, m.lot_id, m.storage_bin_id, -m.qty_base, \
          m.unit_cost_vnd, m.opening_line_id, m.gr_line_id, m.transfer_line_id, m.issue_line_id, \
-         m.count_line_id, m.adjustment_line_id, m.id, ",
+         m.count_line_id, m.adjustment_line_id, m.production_receipt_id, \
+         m.production_return_line_id, m.id, ",
     );
     qb.push_bind(user_id).push(", ").push_bind(notes);
     open_movements(&mut qb, source, doc_id);
@@ -503,8 +524,8 @@ pub(crate) async fn reverse_source(
     Ok(Reversal::Done(reversed))
 }
 
-/// Khoá tồn các (lô, vị trí) sắp thay đổi `FOR UPDATE` (theo thứ tự khoá) rồi kiểm tồn + thay
-/// đổi ≥ 0 — báo từng chỗ thiếu thay vì để CHECK của tồn chặn cả chứng từ. Rỗng = đủ tồn.
+/// Khoá tồn các (lô, vị trí) sắp thay đổi `FOR UPDATE` (theo thứ tự khoá) rồi kiểm tồn chưa giữ
+/// + thay đổi ≥ 0 — báo từng chỗ thiếu thay vì để CHECK của tồn chặn cả chứng từ. Rỗng = đủ tồn.
 pub(crate) async fn check_shortfalls(
     conn: &mut PgConnection,
     delta: &HashMap<(Uuid, Uuid), Decimal>,
@@ -533,6 +554,59 @@ pub(crate) async fn check_shortfalls(
         return Ok(Vec::new());
     }
     shortfalls(conn, short).await
+}
+
+/// Khoá các dòng tồn (lô, vị trí) `FOR UPDATE` theo thứ tự khoá — trước khi sửa phần giữ (trigger
+/// của giữ hàng sửa tồn theo thứ tự tuỳ ý).
+pub(crate) async fn lock_balances(
+    conn: &mut PgConnection,
+    keys: impl IntoIterator<Item = (Uuid, Uuid)>,
+) -> Result<(), RepoError> {
+    let mut keys: Vec<(Uuid, Uuid)> = keys.into_iter().collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let (lots, bins): (Vec<Uuid>, Vec<Uuid>) = keys.into_iter().unzip();
+    sqlx::query(LOCK_BALANCES)
+        .bind(&lots)
+        .bind(&bins)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
+/// Xuất theo lệnh SX: trừ phần lệnh đang giữ ở từng (lô, vị trí) theo lượng xuất (`delta` âm),
+/// tối đa bằng phần đang giữ; về 0 → CONSUMED. Gọi sau [`lock_balances`].
+pub(crate) async fn consume_reservations(
+    conn: &mut PgConnection,
+    order_id: Uuid,
+    delta: &HashMap<(Uuid, Uuid), Decimal>,
+) -> Result<(), RepoError> {
+    let mut rows: Vec<((Uuid, Uuid), Decimal)> = delta
+        .iter()
+        .filter(|(_, q)| **q < Decimal::ZERO)
+        .map(|(k, q)| (*k, -*q))
+        .collect();
+    rows.sort_unstable_by_key(|(k, _)| *k);
+    let lots: Vec<Uuid> = rows.iter().map(|((l, _), _)| *l).collect();
+    let bins: Vec<Uuid> = rows.iter().map(|((_, b), _)| *b).collect();
+    let qtys: Vec<Decimal> = rows.iter().map(|(_, q)| *q).collect();
+    sqlx::query(
+        "UPDATE stock_reservations r \
+         SET qty_base = GREATEST(r.qty_base - t.qty, 0), \
+             status = CASE WHEN r.qty_base > t.qty THEN 'ACTIVE' ELSE 'CONSUMED' END \
+         FROM UNNEST($2::UUID[], $3::UUID[], $4::NUMERIC[]) AS t (lot_id, bin_id, qty) \
+         WHERE r.production_order_id = $1 AND r.status = 'ACTIVE' \
+           AND r.lot_id = t.lot_id AND r.storage_bin_id = t.bin_id",
+    )
+    .bind(order_id)
+    .bind(&lots)
+    .bind(&bins)
+    .bind(&qtys)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
 }
 
 /// Gắn mã hàng / mã lô / vị trí cho các chỗ thiếu tồn, theo mã hàng → mã lô → vị trí.

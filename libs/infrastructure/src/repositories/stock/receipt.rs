@@ -1994,6 +1994,9 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                     qc_by: user_id,
                     qc_notes: (status == LotStatus::Released).then_some(qc_notes.as_str()),
                     created_note: &created_note,
+                    mfg_date: None,
+                    expiry_date: None,
+                    production_order_id: None,
                 },
             )
             .await?;

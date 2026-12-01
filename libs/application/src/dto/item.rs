@@ -25,6 +25,7 @@ use crate::{
         auth::serialize_dt_to_3millis,
         item_file::{ItemImageResponse, ItemImageUrls},
         pagination::{SortParam, normalize_search, page_request, sort_keys},
+        purchasing::nullable,
     },
     media::PublicUrls,
 };
@@ -145,6 +146,14 @@ pub struct CreateItemRequest {
     pub is_lot_managed: Option<bool>,
     pub requires_qc: Option<bool>,
     pub is_stock_tracked: Option<bool>,
+    /// Tồn tối thiểu (đơn vị chính, > 0): tồn dùng được + PO đang về thấp hơn → cảnh báo.
+    pub min_stock_qty_base: Option<Decimal>,
+    /// Lượng đặt gợi ý tối thiểu mỗi lần (đơn vị chính, > 0).
+    pub reorder_qty_base: Option<Decimal>,
+    /// Báo trước hạn dùng bao nhiêu ngày (1–3650); vắng = mặc định cấu hình.
+    pub expiry_warning_days: Option<i32>,
+    /// Số tháng hạn dùng của hàng tự sản xuất (1–600): HSD lô ra = NSX + số tháng.
+    pub shelf_life_months: Option<i32>,
 }
 
 /// `PATCH /items/{id}`. Trường bỏ trống = giữ nguyên; `alias: ""` = xoá tên gọi khác.
@@ -162,6 +171,17 @@ pub struct UpdateItemRequest {
     pub is_lot_managed: Option<bool>,
     pub requires_qc: Option<bool>,
     pub is_active: Option<bool>,
+    /// `null` = bỏ đặt (không cảnh báo tồn thấp).
+    #[serde(default, deserialize_with = "nullable")]
+    pub min_stock_qty_base: Option<Option<Decimal>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub reorder_qty_base: Option<Option<Decimal>>,
+    /// `null` = dùng mặc định cấu hình.
+    #[serde(default, deserialize_with = "nullable")]
+    pub expiry_warning_days: Option<Option<i32>>,
+    /// `null` = bỏ đặt.
+    #[serde(default, deserialize_with = "nullable")]
+    pub shelf_life_months: Option<Option<i32>>,
 }
 
 /// `PUT /items/{id}/conversions/{uom_id}`: `1 uom = factor_to_base × đơn vị chính`.
@@ -238,6 +258,12 @@ pub struct ItemResponse {
     pub is_lot_managed: bool,
     pub requires_qc: bool,
     pub is_stock_tracked: bool,
+    pub min_stock_qty_base: Option<Decimal>,
+    pub reorder_qty_base: Option<Decimal>,
+    /// `null` = dùng mặc định cấu hình.
+    pub expiry_warning_days: Option<i32>,
+    /// Số tháng hạn dùng của hàng tự sản xuất.
+    pub shelf_life_months: Option<i32>,
     pub is_active: bool,
     /// Ảnh chính; `null` nếu chưa có ảnh.
     pub image: Option<ItemImageUrls>,
@@ -259,6 +285,10 @@ impl ItemResponse {
             is_lot_managed: r.is_lot_managed,
             requires_qc: r.requires_qc,
             is_stock_tracked: r.is_stock_tracked,
+            min_stock_qty_base: r.stock_levels.min_stock_qty_base.map(|d| d.normalize()),
+            reorder_qty_base: r.stock_levels.reorder_qty_base.map(|d| d.normalize()),
+            expiry_warning_days: r.stock_levels.expiry_warning_days,
+            shelf_life_months: r.stock_levels.shelf_life_months,
             is_active: r.is_active,
             image: r
                 .primary_image

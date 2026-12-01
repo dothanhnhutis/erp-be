@@ -43,7 +43,9 @@ pub const ISSUE_NOT_FOUND: &str = "Không tìm thấy phiếu xuất kho";
 pub const ISSUE_LINE_NOT_FOUND: &str = "Không tìm thấy dòng trong phiếu xuất kho";
 pub const USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới lập, ghi sổ hoặc huỷ phiếu xuất kho";
 pub const ISSUED_AT_IN_FUTURE: &str = "Thời điểm xuất kho không được sau hiện tại";
-pub const BATCH_REF_REQUIRED: &str = "Xuất sản xuất phải ghi số lô / lệnh sản xuất";
+pub const PRODUCTION_ORDER_RULE: &str =
+    "Xuất sản xuất phải chọn lệnh sản xuất; loại phiếu khác không gắn lệnh sản xuất";
+pub const ORDER_NOT_FOUND: &str = "Không tìm thấy lệnh sản xuất của phiếu";
 pub const RETURN_TARGET_REQUIRED: &str =
     "Trả hàng nhà cung cấp phải chọn nhà cung cấp hoặc ghi bên nhận";
 pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
@@ -117,6 +119,14 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
         BeforeLotReceived => {
             "thời điểm xuất trước lúc nhận lô (sửa thời điểm xuất của phiếu)".into()
         }
+        MaterialRequired => "lệnh sản xuất có nhiều (hoặc không có) dòng định mức của hàng này; \
+             chọn dòng định mức"
+            .into(),
+        MaterialNotFound => "dòng định mức không thuộc lệnh sản xuất của phiếu".into(),
+        MaterialItemMismatch => "dòng định mức là hàng khác".into(),
+        MaterialNotAllowed => "chỉ phiếu xuất sản xuất mới gắn dòng định mức".into(),
+        NotVerified => "chưa có người kiểm cân".into(),
+        VerifierIsCreator => "người kiểm cân phải khác người lập phiếu (người cân)".into(),
     }
 }
 
@@ -141,6 +151,12 @@ fn map_write<T>(written: IssueWrite<T>, op: Op) -> Result<T, AppError> {
             _ => not_enough_stock_error(&short),
         }),
         IssueWrite::BinsCounting(bins) => Err(bins_counting_error("huỷ phiếu", bins)),
+        IssueWrite::OrderNotFound => Err(AppError::Validation(ORDER_NOT_FOUND.into())),
+        IssueWrite::OrderNotOpen(status) => Err(AppError::Conflict(format!(
+            "Lệnh sản xuất đang ở trạng thái {}: chỉ lệnh đã phát / đang sản xuất mới xuất hoặc huỷ \
+             xuất nguyên vật liệu được",
+            crate::services::production::order::status_label(status)
+        ))),
     }
 }
 
@@ -169,6 +185,7 @@ fn new_line(req: IssueLineRequest) -> Result<NewIssueLine, AppError> {
         location_id: req.location_id,
         uom_id: req.uom_id,
         qty: qty(req.qty)?,
+        material_id: req.material_id,
         notes: req.notes.as_deref().and_then(normalize_optional_text),
     })
 }
@@ -219,13 +236,12 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         if req.lines.len() > MAX_LINES_PER_REQUEST {
             return Err(AppError::Validation(TOO_MANY_LINES.into()));
         }
-        let batch_ref = req.batch_ref.as_deref().and_then(normalize_optional_text);
         let counterparty = req
             .counterparty
             .as_deref()
             .and_then(normalize_optional_text);
-        if req.issue_type == IssueType::Production && batch_ref.is_none() {
-            return Err(AppError::Validation(BATCH_REF_REQUIRED.into()));
+        if (req.issue_type == IssueType::Production) != req.production_order_id.is_some() {
+            return Err(AppError::Validation(PRODUCTION_ORDER_RULE.into()));
         }
         if req.issue_type == IssueType::ReturnVendor
             && req.vendor_id.is_none()
@@ -235,7 +251,7 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         }
         let issue = NewStockIssue {
             issue_type: req.issue_type,
-            batch_ref,
+            production_order_id: req.production_order_id,
             vendor_id: req.vendor_id,
             counterparty,
             issued_at: req.issued_at.map(check_issued_at).transpose()?,
@@ -260,7 +276,7 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp. Bỏ số lô sản xuất / NCC sai luật loại phiếu → 422 (ràng buộc DB).
+    /// Chỉ phiếu nháp. Bỏ NCC sai luật loại phiếu → 422 (ràng buộc DB).
     pub async fn update(
         &self,
         _granted: Granted<StockIssueUpdate>,
@@ -269,7 +285,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         req: UpdateStockIssueRequest,
     ) -> Result<StockIssueDetailResponse, AppError> {
         let patch = StockIssuePatch {
-            batch_ref: req.batch_ref.as_deref().map(normalize_optional_text),
             vendor_id: req.vendor_id,
             counterparty: req.counterparty.as_deref().map(normalize_optional_text),
             issued_at: req.issued_at.map(check_issued_at).transpose()?,
@@ -366,6 +381,28 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(())
     }
 
+    /// Người kiểm cân xác nhận dòng (phiếu nháp); phải khác người lập phiếu.
+    pub async fn verify_line(
+        &self,
+        _granted: Granted<StockIssueUpdate>,
+        actor: &Actor,
+        issue_id: Uuid,
+        line_id: Uuid,
+    ) -> Result<StockIssueDetailResponse, AppError> {
+        let user = user_id(actor)?;
+        let detail = map_write(
+            self.repo
+                .verify_line(issue_id, line_id, user, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), issue_id = %issue_id, line_id = %line_id,
+            "đã kiểm cân dòng phiếu xuất kho"
+        );
+        Ok(detail.into())
+    }
+
     /// DRAFT → POSTED: trừ tồn.
     pub async fn post(
         &self,
@@ -425,7 +462,10 @@ impl<R: StockIssueRepo> StockIssueService<R> {
             .into_iter()
             .map(new_line)
             .collect::<Result<_, _>>()?;
-        let outcomes = self.repo.suggest(req.issue_type, at, &lines).await?;
+        let outcomes = self
+            .repo
+            .suggest(req.issue_type, req.production_order_id, at, &lines)
+            .await?;
         Ok(outcomes
             .into_iter()
             .enumerate()
@@ -475,6 +515,8 @@ mod tests {
                 IssueWrite::NoLines => IssueWrite::NoLines,
                 IssueWrite::Shortfall(s) => IssueWrite::Shortfall(s),
                 IssueWrite::BinsCounting(b) => IssueWrite::BinsCounting(b),
+                IssueWrite::OrderNotFound => IssueWrite::OrderNotFound,
+                IssueWrite::OrderNotOpen(s) => IssueWrite::OrderNotOpen(s),
             }
         }
     }
@@ -555,9 +597,19 @@ mod tests {
         ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
             Ok(self.answer())
         }
+        async fn verify_line(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+            Ok(self.answer())
+        }
         async fn suggest(
             &self,
             issue_type: IssueType,
+            _: Option<Uuid>,
             _: DateTime<Utc>,
             lines: &[NewIssueLine],
         ) -> Result<Vec<Result<PickOutcome, IssueLineRejection>>, RepoError> {
@@ -608,9 +660,10 @@ mod tests {
         let actor = user();
         let req = |body| serde_json::from_value::<CreateStockIssueRequest>(body).unwrap();
         for (body, message) in [
+            (json!({"issue_type": "PRODUCTION"}), PRODUCTION_ORDER_RULE),
             (
-                json!({"issue_type": "PRODUCTION", "batch_ref": "  "}),
-                BATCH_REF_REQUIRED,
+                json!({"issue_type": "SALE", "production_order_id": Uuid::now_v7()}),
+                PRODUCTION_ORDER_RULE,
             ),
             (
                 json!({"issue_type": "RETURN_VENDOR", "counterparty": ""}),
@@ -633,19 +686,20 @@ mod tests {
         }
         assert!(svc.repo.created.lock().unwrap().is_empty());
 
+        let order_id = Uuid::now_v7();
         let _ = svc
             .create(
                 grant(),
                 &actor,
                 req(json!({
-                    "issue_type": "PRODUCTION", "batch_ref": " MO-01 ", "reason": " ",
+                    "issue_type": "PRODUCTION", "production_order_id": order_id, "reason": " ",
                     "lines": [line(json!({"qty": "2.50", "notes": " ghi chú "}))]
                 })),
             )
             .await;
         let created = svc.repo.created.lock().unwrap();
         let issue = &created[0];
-        assert_eq!(issue.batch_ref.as_deref(), Some("MO-01"));
+        assert_eq!(issue.production_order_id, Some(order_id));
         assert_eq!(issue.reason, None);
         assert_eq!(issue.lines[0].qty.to_string(), "2.5");
         assert_eq!(issue.lines[0].notes.as_deref(), Some("ghi chú"));
@@ -673,6 +727,7 @@ mod tests {
                 },
             ),
             (3, IssueLineRejection::LotExpired),
+            (4, IssueLineRejection::NotVerified),
         ]));
         let m = validation(svc.post(grant(), &actor, id).await.unwrap_err());
         assert!(
@@ -684,6 +739,15 @@ mod tests {
             "{m}"
         );
         assert!(m.contains("Dòng 3: lô đã hết hạn tại ngày xuất"), "{m}");
+        assert!(m.ends_with("Dòng 4: chưa có người kiểm cân"), "{m}");
+        let svc = with(IssueWrite::OrderNotOpen(
+            domain::entities::production::ProductionOrderStatus::Completed,
+        ));
+        let m = conflict(svc.post(grant(), &actor, id).await.unwrap_err());
+        assert!(
+            m.starts_with("Lệnh sản xuất đang ở trạng thái đã hoàn thành"),
+            "{m}"
+        );
 
         let short = StockShortfall {
             item_code: "GLY".into(),

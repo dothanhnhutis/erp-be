@@ -3,8 +3,8 @@ use std::{str::FromStr, sync::LazyLock};
 use domain::{
     entities::{
         item::{
-            ConversionRecord, ItemDetail, ItemRecord, ItemType, ItemUnit, UnitSource, UomDimension,
-            check_conversion,
+            ConversionRecord, ItemDetail, ItemRecord, ItemStockLevels, ItemType, ItemUnit,
+            UnitSource, UomDimension, check_conversion,
         },
         item_file::ItemImageRef,
     },
@@ -55,7 +55,8 @@ impl PgItemRepo {
 /// Ghép thêm WHERE / ORDER BY.
 const SELECT_ITEM: &str = "SELECT i.id, i.code, i.name, i.alias, i.item_type, \
      i.is_lot_managed, i.requires_qc, i.is_stock_tracked, i.is_active, i.created_at, \
-     i.updated_at, \
+     i.updated_at, i.min_stock_qty_base, i.reorder_qty_base, i.expiry_warning_days, \
+     i.shelf_life_months, \
      u.id AS uom_id, u.code AS uom_code, u.name AS uom_name, u.dimension AS uom_dimension, \
      u.is_active AS uom_is_active, \
      pf.id AS image_file_id, pf.destination AS image_destination \
@@ -63,7 +64,8 @@ const SELECT_ITEM: &str = "SELECT i.id, i.code, i.name, i.alias, i.item_type, \
      LEFT JOIN item_images ii ON ii.item_id = i.id AND ii.is_primary \
      LEFT JOIN files pf ON pf.id = ii.file_id";
 
-/// `$4` = có đổi tên gọi khác không (`$5` NULL = xoá). Không có `base_uom_id`.
+/// `$4` = có đổi tên gọi khác không (`$5` NULL = xoá); tương tự `$10`–`$15` cho mức tồn.
+/// Không có `base_uom_id`.
 const UPDATE_ITEM: &str = r#"
     UPDATE items
     SET code = COALESCE($2::VARCHAR, code),
@@ -72,7 +74,11 @@ const UPDATE_ITEM: &str = r#"
         item_type = COALESCE($6::VARCHAR, item_type),
         is_lot_managed = COALESCE($7::BOOLEAN, is_lot_managed),
         requires_qc = COALESCE($8::BOOLEAN, requires_qc),
-        is_active = COALESCE($9::BOOLEAN, is_active)
+        is_active = COALESCE($9::BOOLEAN, is_active),
+        min_stock_qty_base = CASE WHEN $10::BOOLEAN THEN $11::NUMERIC ELSE min_stock_qty_base END,
+        reorder_qty_base = CASE WHEN $12::BOOLEAN THEN $13::NUMERIC ELSE reorder_qty_base END,
+        expiry_warning_days = CASE WHEN $14::BOOLEAN THEN $15::INTEGER ELSE expiry_warning_days END,
+        shelf_life_months = CASE WHEN $16::BOOLEAN THEN $17::INTEGER ELSE shelf_life_months END
     WHERE id = $1
     RETURNING id
 "#;
@@ -172,6 +178,10 @@ struct ItemRow {
     is_active: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    min_stock_qty_base: Option<Decimal>,
+    reorder_qty_base: Option<Decimal>,
+    expiry_warning_days: Option<i32>,
+    shelf_life_months: Option<i32>,
     uom_id: Uuid,
     uom_code: String,
     uom_name: String,
@@ -200,6 +210,12 @@ impl TryFrom<ItemRow> for ItemRecord {
             is_lot_managed: r.is_lot_managed,
             requires_qc: r.requires_qc,
             is_stock_tracked: r.is_stock_tracked,
+            stock_levels: ItemStockLevels {
+                min_stock_qty_base: r.min_stock_qty_base,
+                reorder_qty_base: r.reorder_qty_base,
+                expiry_warning_days: r.expiry_warning_days,
+                shelf_life_months: r.shelf_life_months,
+            },
             is_active: r.is_active,
             primary_image: r.image_file_id.zip(r.image_destination).map(
                 |(file_id, destination)| ItemImageRef {
@@ -422,8 +438,9 @@ impl ItemRepo for PgItemRepo {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO items \
              (code, name, alias, item_type, base_uom_id, is_lot_managed, requires_qc, \
-              is_stock_tracked) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+              is_stock_tracked, min_stock_qty_base, reorder_qty_base, expiry_warning_days, \
+              shelf_life_months) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
         )
         .bind(&item.code)
         .bind(&item.name)
@@ -433,6 +450,10 @@ impl ItemRepo for PgItemRepo {
         .bind(item.is_lot_managed)
         .bind(item.requires_qc)
         .bind(item.is_stock_tracked)
+        .bind(item.stock_levels.min_stock_qty_base)
+        .bind(item.stock_levels.reorder_qty_base)
+        .bind(item.stock_levels.expiry_warning_days)
+        .bind(item.stock_levels.shelf_life_months)
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
@@ -459,6 +480,14 @@ impl ItemRepo for PgItemRepo {
             .bind(patch.is_lot_managed)
             .bind(patch.requires_qc)
             .bind(patch.is_active)
+            .bind(patch.min_stock_qty_base.is_some())
+            .bind(patch.min_stock_qty_base.flatten())
+            .bind(patch.reorder_qty_base.is_some())
+            .bind(patch.reorder_qty_base.flatten())
+            .bind(patch.expiry_warning_days.is_some())
+            .bind(patch.expiry_warning_days.flatten())
+            .bind(patch.shelf_life_months.is_some())
+            .bind(patch.shelf_life_months.flatten())
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;

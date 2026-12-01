@@ -1,0 +1,1406 @@
+//! Sản xuất: công thức (luật pha / thành phần, duyệt, version + hiệu lực, chống vòng), lệnh pha
+//! chế (giữ hàng FEFO + chọn lô, xuất có kiểm cân, trả vật tư, nhập bán thành phẩm chờ QC, giá
+//! vốn), lệnh chiết rót (thiếu hàng, đối chiếu bao bì, hạn dùng theo lô bán thành phẩm), huỷ lệnh.
+//! Chạy: cargo test -p infrastructure --test production  (cần DATABASE_URL)
+
+use chrono::{Duration, Months, NaiveDate};
+use domain::{
+    entities::{
+        item::ItemType,
+        notification::{NotificationEntity, NotificationType},
+        production::{BomProblem, BomStatus, ProductionOrderStatus, ProductionType},
+        stock::LotStatus,
+        stock_issue::{IssueType, StockIssueDetail},
+    },
+    repositories::{
+        bom::{BomContent, BomRepo, BomWrite, NewBom, NewBomLine, NewBomPhase},
+        notification::NotificationDispatchRepo,
+        production::{
+            CompletionInput, MaterialUsage, NewProductionOrder, NewProductionReturn, NewReturnLine,
+            OrderProblem, OrderWrite, ProductionOrderRepo, ReservationProblem, ReservationRequest,
+            ReturnLineProblem,
+        },
+        stock_issue::{
+            IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo,
+        },
+        stock_opening::{NewOpeningLine, NewStockOpening, OpeningWrite, StockOpeningRepo},
+    },
+};
+use infrastructure::{
+    repositories::{
+        notification::PgNotificationRepo,
+        production::{bom::PgBomRepo, order::PgProductionOrderRepo},
+        stock::{issue::PgStockIssueRepo, opening::PgStockOpeningRepo},
+    },
+    seed::system::sync_system,
+};
+use rust_decimal::Decimal;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+fn dec(s: &str) -> Decimal {
+    s.parse().unwrap()
+}
+
+/// Dòng tồn đầu đã duyệt: (hàng, đơn vị, vị trí, lượng, mã lô, lô NCC, giá vốn).
+type OpeningSeed<'a> = (Uuid, Uuid, &'a str, &'a str, &'a str, Option<Uuid>, &'a str);
+
+struct Fx {
+    pool: PgPool,
+    boms: PgBomRepo,
+    orders: PgProductionOrderRepo,
+    issues: PgStockIssueRepo,
+    /// Người lập (sản xuất), người duyệt (QC), thủ kho.
+    maker: Uuid,
+    checker: Uuid,
+    keeper: Uuid,
+    kg: Uuid,
+    pcs: Uuid,
+    ro: Uuid,
+    gly: Uuid,
+    nia: Uuid,
+    semi: Uuid,
+    semi2: Uuid,
+    bottle: Uuid,
+    carton: Uuid,
+    fg: Uuid,
+    today: NaiveDate,
+}
+
+async fn scalar_id(pool: &PgPool, sql: &'static str, bind: &str) -> Uuid {
+    sqlx::query_scalar(sql)
+        .bind(bind)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+impl Fx {
+    /// Kho K1: mỗi loại hàng một khu, mỗi khu có vị trí bảo quản `{X}P` + tạm trữ `{X}T`.
+    async fn new(pool: PgPool) -> Self {
+        sync_system(&pool).await.unwrap();
+        let mut users = Vec::new();
+        for name in ["maker", "checker", "keeper"] {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO users (email, username, status, password_hash) \
+                 VALUES ($1 || '@test.vn', $1, 'ACTIVE', 'x') RETURNING id",
+            )
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            users.push(id);
+        }
+        let kg = scalar_id(&pool, "SELECT id FROM uoms WHERE code = $1", "KG").await;
+        let pcs = scalar_id(&pool, "SELECT id FROM uoms WHERE code = $1", "PCS").await;
+        // (mã, loại, đơn vị, theo lô, cần QC, quản lý tồn, số tháng hạn dùng)
+        type ItemSeed<'a> = (&'a str, &'a str, Uuid, bool, bool, bool, Option<i32>);
+        let item = async |(code, t, uom, lot, qc, tracked, shelf): ItemSeed<'_>| -> Uuid {
+            sqlx::query_scalar(
+                "INSERT INTO items (code, name, item_type, base_uom_id, is_lot_managed, \
+                 requires_qc, is_stock_tracked, shelf_life_months) \
+                 VALUES ($1, $1, $2, $3, $4, $5, $6, $7) RETURNING id",
+            )
+            .bind(code)
+            .bind(t)
+            .bind(uom)
+            .bind(lot)
+            .bind(qc)
+            .bind(tracked)
+            .bind(shelf)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let ro = item(("RO", "RAW_MATERIAL", kg, false, false, false, None)).await;
+        let gly = item(("GLY", "RAW_MATERIAL", kg, false, false, true, None)).await;
+        let nia = item(("NIA", "RAW_MATERIAL", kg, true, false, true, None)).await;
+        let semi = item(("SEMI", "SEMI_FINISHED", kg, true, true, true, Some(12))).await;
+        let semi2 = item(("SEMI2", "SEMI_FINISHED", kg, true, true, true, None)).await;
+        let bottle = item(("BOT", "PACKAGING", pcs, false, false, true, None)).await;
+        let carton = item(("BOX", "PACKAGING", pcs, false, false, true, None)).await;
+        let fg = item(("FG", "FINISHED_GOOD", pcs, true, false, true, Some(24))).await;
+
+        let loc: Uuid = sqlx::query_scalar(
+            "INSERT INTO locations (code, name) VALUES ('K1', 'K1') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (prefix, zone_type) in [
+            ("R", "RAW_MATERIAL"),
+            ("S", "SEMI_FINISHED"),
+            ("P", "PACKAGING"),
+            ("F", "FINISHED_GOOD"),
+        ] {
+            let zone: Uuid = sqlx::query_scalar(
+                "INSERT INTO warehouse_zones (location_id, code, name, zone_type) \
+                 VALUES ($1, $2, $2, $3) RETURNING id",
+            )
+            .bind(loc)
+            .bind(prefix)
+            .bind(zone_type)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            for (suffix, bin_type) in [("P", "PRESERVATION"), ("T", "TEMPORARY")] {
+                sqlx::query(
+                    "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
+                     VALUES ($1, $2, $2, $3)",
+                )
+                .bind(zone)
+                .bind(format!("{prefix}{suffix}"))
+                .bind(bin_type)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        let today: NaiveDate =
+            sqlx::query_scalar("SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        Self {
+            boms: PgBomRepo::new(pool.clone()),
+            orders: PgProductionOrderRepo::new(pool.clone()),
+            issues: PgStockIssueRepo::new(pool.clone()),
+            pool,
+            maker: users[0],
+            checker: users[1],
+            keeper: users[2],
+            kg,
+            pcs,
+            ro,
+            gly,
+            nia,
+            semi,
+            semi2,
+            bottle,
+            carton,
+            fg,
+            today,
+        }
+    }
+
+    fn actor(user: Uuid) -> String {
+        user.to_string()
+    }
+
+    async fn bin(&self, code: &str) -> Uuid {
+        scalar_id(
+            &self.pool,
+            "SELECT id FROM storage_bins WHERE code = $1",
+            code,
+        )
+        .await
+    }
+
+    async fn lot(&self, code: &str) -> Uuid {
+        scalar_id(&self.pool, "SELECT id FROM lots WHERE lot_code = $1", code).await
+    }
+
+    async fn vendor_lot(&self, item: Uuid, code: &str, expiry: NaiveDate) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO vendor_lots (item_id, vendor_lot_code, expiry_date, expiry_date_precision) \
+             VALUES ($1, $2, $3, 'DAY') RETURNING id",
+        )
+        .bind(item)
+        .bind(code)
+        .bind(expiry)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Tồn đầu đã duyệt: (hàng, đơn vị, vị trí, lượng, mã lô, lô NCC, giá vốn).
+    async fn opening(&self, lines: &[OpeningSeed<'_>]) {
+        let mut new_lines = Vec::new();
+        for (item, uom, bin, qty, lot_code, vendor_lot_id, cost) in lines {
+            new_lines.push(NewOpeningLine {
+                item_id: *item,
+                storage_bin_id: self.bin(bin).await,
+                uom_id: *uom,
+                qty: dec(qty),
+                lot_code: Some((*lot_code).to_owned()),
+                vendor_lot_id: *vendor_lot_id,
+                lot_status: LotStatus::Released,
+                unit_cost_vnd: dec(cost),
+                package_count: None,
+                notes: None,
+            });
+        }
+        let repo = PgStockOpeningRepo::new(self.pool.clone());
+        let actor = Self::actor(self.keeper);
+        let id = match repo
+            .create(
+                NewStockOpening {
+                    opening_date: self.today,
+                    notes: None,
+                    created_by: self.keeper,
+                    lines: new_lines,
+                },
+                &actor,
+            )
+            .await
+            .unwrap()
+        {
+            OpeningWrite::Done(d) => d.opening.id,
+            other => panic!("tạo tồn đầu: {other:?}"),
+        };
+        let OpeningWrite::Done(_) = repo.post(id, self.keeper, &actor).await.unwrap() else {
+            panic!("ghi sổ tồn đầu");
+        };
+    }
+
+    fn line(phase: Option<&str>, item: Uuid, qty: &str, scrap: &str) -> NewBomLine {
+        NewBomLine {
+            phase_code: phase.map(str::to_owned),
+            component_item_id: item,
+            uom_id: None,
+            qty: dec(qty),
+            scrap_rate: dec(scrap),
+            notes: None,
+        }
+    }
+
+    fn phase(code: &str) -> NewBomPhase {
+        NewBomPhase {
+            code: code.into(),
+            name: format!("Pha {code}"),
+            instructions: Some("Khuấy 500 vòng/phút, 70 °C".into()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn bom(
+        &self,
+        item: Uuid,
+        t: ProductionType,
+        output: &str,
+        yield_rate: &str,
+        from: NaiveDate,
+        phases: Vec<NewBomPhase>,
+        lines: Vec<NewBomLine>,
+    ) -> BomWrite<domain::entities::production::BomDetail> {
+        self.boms
+            .create(
+                NewBom {
+                    item_id: item,
+                    production_type: t,
+                    output_qty: dec(output),
+                    uom_id: None,
+                    yield_rate: dec(yield_rate),
+                    effective_from: from,
+                    effective_to: None,
+                    notes: None,
+                    created_by: self.maker,
+                    content: BomContent { phases, lines },
+                },
+                &Self::actor(self.maker),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Tạo + gửi + duyệt → id.
+    async fn active_bom(&self, created: BomWrite<domain::entities::production::BomDetail>) -> Uuid {
+        let BomWrite::Done(d) = created else {
+            panic!("tạo công thức: {created:?}");
+        };
+        let id = d.bom.id;
+        let BomWrite::Done(_) = self
+            .boms
+            .submit(id, self.maker, &Self::actor(self.maker))
+            .await
+            .unwrap()
+        else {
+            panic!("gửi duyệt");
+        };
+        let BomWrite::Done(d) = self
+            .boms
+            .approve(id, self.checker, &Self::actor(self.checker))
+            .await
+            .unwrap()
+        else {
+            panic!("duyệt");
+        };
+        assert_eq!(d.bom.status, BomStatus::Active);
+        id
+    }
+
+    async fn order(&self, item: Uuid, qty: &str, batch_no: &str) -> Uuid {
+        match self
+            .orders
+            .create(
+                NewProductionOrder {
+                    bom_id: None,
+                    item_id: Some(item),
+                    batch_no: Some(batch_no.into()),
+                    planned_qty: dec(qty),
+                    uom_id: None,
+                    planned_start: self.today,
+                    planned_end: self.today + Duration::days(2),
+                    notes: None,
+                    created_by: self.maker,
+                },
+                &Self::actor(self.maker),
+            )
+            .await
+            .unwrap()
+        {
+            OrderWrite::Done(d) => d.order.id,
+            other => panic!("tạo lệnh: {other:?}"),
+        }
+    }
+
+    fn issue_line(item: Uuid, qty: &str) -> NewIssueLine {
+        NewIssueLine {
+            item_id: item,
+            lot_id: None,
+            storage_bin_id: None,
+            location_id: None,
+            uom_id: None,
+            qty: dec(qty),
+            material_id: None,
+            notes: None,
+        }
+    }
+
+    async fn production_issue(
+        &self,
+        order: Uuid,
+        lines: Vec<NewIssueLine>,
+    ) -> IssueWrite<StockIssueDetail> {
+        self.issues
+            .create(
+                NewStockIssue {
+                    issue_type: IssueType::Production,
+                    production_order_id: Some(order),
+                    vendor_id: None,
+                    counterparty: None,
+                    issued_at: None,
+                    reason: None,
+                    notes: None,
+                    created_by: self.keeper,
+                    lines,
+                },
+                &Self::actor(self.keeper),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn reserved(&self, item: Uuid) -> Decimal {
+        sqlx::query_scalar(
+            "SELECT COALESCE(sum(reserved_qty_base), 0) FROM stock_balances WHERE item_id = $1",
+        )
+        .bind(item)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn queued(&self, kind: NotificationType, entity_id: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE topic = 'notification.create' \
+             AND payload->>'type' = $1 AND payload->>'entity_id' = $2",
+        )
+        .bind(kind.as_str())
+        .bind(entity_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn rejected<T: std::fmt::Debug>(w: OrderWrite<T>) -> Vec<OrderProblem> {
+    match w {
+        OrderWrite::Rejected(p) => p,
+        other => panic!("cần Rejected, nhận {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let maker = Fx::actor(fx.maker);
+    let checker = Fx::actor(fx.checker);
+    use ProductionType::{Compounding, Packaging};
+
+    // ---- luật pha / thành phần
+    let BomWrite::Rejected(p) = fx
+        .bom(
+            fx.semi,
+            Compounding,
+            "100",
+            "1",
+            fx.today,
+            vec![Fx::phase("A")],
+            vec![
+                Fx::line(None, fx.gly, "30", "0"),
+                Fx::line(Some("A"), fx.semi, "1", "0"),
+                Fx::line(Some("A"), fx.bottle, "1", "0"),
+            ],
+        )
+        .await
+    else {
+        panic!("cần từ chối");
+    };
+    assert_eq!(
+        p,
+        [
+            BomProblem::ComponentIsOutput { line: 2 },
+            BomProblem::PhaseRequired { line: 1 },
+            BomProblem::ComponentTypeNotAllowed {
+                line: 3,
+                item_type: ItemType::Packaging
+            },
+        ]
+    );
+    let BomWrite::Rejected(p) = fx
+        .bom(
+            fx.fg,
+            Packaging,
+            "1",
+            "1",
+            fx.today,
+            vec![],
+            vec![Fx::line(None, fx.bottle, "1", "0")],
+        )
+        .await
+    else {
+        panic!("cần từ chối");
+    };
+    assert_eq!(p, [BomProblem::NoSemiFinished]);
+    let BomWrite::Rejected(p) = fx
+        .bom(
+            fx.semi,
+            Packaging,
+            "1",
+            "1",
+            fx.today,
+            vec![],
+            vec![Fx::line(None, fx.semi2, "1", "0")],
+        )
+        .await
+    else {
+        panic!("cần từ chối");
+    };
+    assert_eq!(
+        p,
+        [BomProblem::OutputTypeNotAllowed(ItemType::SemiFinished)]
+    );
+
+    // ---- nước RO ở 2 pha; gửi duyệt → thông báo; người lập không tự duyệt.
+    let BomWrite::Done(v1) = fx
+        .bom(
+            fx.semi,
+            Compounding,
+            "100",
+            "0.95",
+            fx.today,
+            vec![Fx::phase("A"), Fx::phase("B")],
+            vec![
+                Fx::line(Some("A"), fx.ro, "60", "0"),
+                Fx::line(Some("A"), fx.gly, "30", "0"),
+                Fx::line(Some("B"), fx.nia, "2", "0"),
+                Fx::line(Some("B"), fx.ro, "8", "0"),
+            ],
+        )
+        .await
+    else {
+        panic!("tạo v1");
+    };
+    assert_eq!(v1.bom.version, 1);
+    assert_eq!(v1.phases.len(), 2);
+    assert_eq!(
+        v1.lines
+            .iter()
+            .map(|l| (l.phase_code.clone().unwrap(), l.component.code.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("A".to_owned(), "RO".to_owned()),
+            ("A".into(), "GLY".into()),
+            ("B".into(), "NIA".into()),
+            ("B".into(), "RO".into()),
+        ]
+    );
+    assert!(!v1.lines[0].is_stock_tracked);
+    let v1 = v1.bom.id;
+    assert_eq!(
+        fx.boms.approve(v1, fx.checker, &checker).await.unwrap(),
+        BomWrite::NotSubmitted
+    );
+    let BomWrite::Done(_) = fx.boms.submit(v1, fx.maker, &maker).await.unwrap() else {
+        panic!("gửi duyệt");
+    };
+    assert_eq!(fx.queued(NotificationType::BomPendingApproval, v1).await, 1);
+    let notifications = PgNotificationRepo::new(fx.pool.clone());
+    assert!(
+        notifications
+            .facts(
+                NotificationType::BomPendingApproval,
+                NotificationEntity::Bom,
+                v1
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        fx.boms.approve(v1, fx.maker, &maker).await.unwrap(),
+        BomWrite::SelfApproval
+    );
+    let BomWrite::Done(d) = fx.boms.approve(v1, fx.checker, &checker).await.unwrap() else {
+        panic!("duyệt v1");
+    };
+    assert_eq!(d.bom.status, BomStatus::Active);
+    assert_eq!(d.bom.approved_by.unwrap().id, fx.checker);
+    // Đã duyệt → hết chờ duyệt, ACTIVE không sửa được.
+    assert!(
+        notifications
+            .facts(
+                NotificationType::BomPendingApproval,
+                NotificationEntity::Bom,
+                v1
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        fx.boms
+            .replace_content(
+                v1,
+                BomContent {
+                    phases: vec![],
+                    lines: vec![]
+                },
+                &maker
+            )
+            .await
+            .unwrap(),
+        BomWrite::WrongStatus(BomStatus::Active)
+    ));
+
+    // ---- version mới từ +10 ngày: duyệt → v1 hết hiệu lực từ ngày đó.
+    let from_v2 = fx.today + Duration::days(10);
+    let BomWrite::Done(v2) = fx.boms.copy(v1, from_v2, fx.maker, &maker).await.unwrap() else {
+        panic!("chép v2");
+    };
+    assert_eq!(v2.bom.version, 2);
+    assert_eq!(v2.lines.len(), 4);
+    assert_eq!(v2.lines[2].phase_code.as_deref(), Some("B"));
+    let v2 = fx.active_bom(BomWrite::Done(v2)).await;
+    let v1_after = fx.boms.find(v1).await.unwrap().unwrap();
+    assert_eq!(v1_after.bom.effective_to, Some(from_v2));
+    // v3 bắt đầu trước v2 nhưng sau v1 → v2 chặn.
+    let BomWrite::Done(v3) = fx
+        .boms
+        .copy(v1, fx.today + Duration::days(5), fx.maker, &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("chép v3");
+    };
+    let BomWrite::Done(_) = fx.boms.submit(v3.bom.id, fx.maker, &maker).await.unwrap() else {
+        panic!("gửi v3");
+    };
+    let BomWrite::Overlap(blocking) = fx
+        .boms
+        .approve(v3.bom.id, fx.checker, &checker)
+        .await
+        .unwrap()
+    else {
+        panic!("cần chồng hiệu lực");
+    };
+    assert_eq!(blocking.iter().map(|b| b.id).collect::<Vec<_>>(), [v2]);
+    let BomWrite::Done(_) = fx
+        .boms
+        .reject(v3.bom.id, "sai ngày".into(), &checker)
+        .await
+        .unwrap()
+    else {
+        panic!("trả lại");
+    };
+    let back = fx.boms.find(v3.bom.id).await.unwrap().unwrap().bom;
+    assert!(back.submitted_at.is_none());
+    assert_eq!(back.review_notes.as_deref(), Some("sai ngày"));
+    let BomWrite::Done(()) = fx.boms.delete(v3.bom.id, &maker).await.unwrap() else {
+        panic!("xoá nháp");
+    };
+
+    // ---- chống vòng: SEMI2 dùng SEMI; SEMI (nháp) dùng SEMI2 → vòng.
+    fx.active_bom(
+        fx.bom(
+            fx.semi2,
+            Compounding,
+            "10",
+            "1",
+            fx.today,
+            vec![Fx::phase("A")],
+            vec![Fx::line(Some("A"), fx.semi, "5", "0")],
+        )
+        .await,
+    )
+    .await;
+    let cycle = fx
+        .bom(
+            fx.semi,
+            Compounding,
+            "10",
+            "1",
+            fx.today + Duration::days(30),
+            vec![Fx::phase("A")],
+            vec![Fx::line(Some("A"), fx.semi2, "5", "0")],
+        )
+        .await;
+    assert_eq!(cycle, BomWrite::Cycle);
+
+    // ---- ngưng.
+    let BomWrite::Done(d) = fx.boms.obsolete(v2, fx.checker, &checker).await.unwrap() else {
+        panic!("ngưng");
+    };
+    assert_eq!(d.bom.status, BomStatus::Obsolete);
+    assert!(matches!(
+        fx.boms.obsolete(v2, fx.checker, &checker).await.unwrap(),
+        BomWrite::WrongStatus(BomStatus::Obsolete)
+    ));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let maker = Fx::actor(fx.maker);
+    let keeper = Fx::actor(fx.keeper);
+    // GLY: lô G2 hạn sớm (FEFO lấy trước), G1 không hạn. NIA: lô theo lô NCC.
+    let g2_vl = fx
+        .vendor_lot(fx.gly, "VG2", fx.today + Duration::days(200))
+        .await;
+    let nia_vl = fx
+        .vendor_lot(fx.nia, "VN1", fx.today + Duration::days(300))
+        .await;
+    fx.opening(&[
+        (fx.gly, fx.kg, "RP", "100", "G1", None, "1000"),
+        (fx.gly, fx.kg, "RP", "30", "G2", Some(g2_vl), "2000"),
+        (fx.nia, fx.kg, "RP", "10", "N1", Some(nia_vl), "5000"),
+    ])
+    .await;
+    // Công thức cho 100 kg, hiệu suất 95 %: RO 60 (A), GLY 30 (A), NIA 2 (B).
+    fx.active_bom(
+        fx.bom(
+            fx.semi,
+            ProductionType::Compounding,
+            "100",
+            "0.95",
+            fx.today,
+            vec![Fx::phase("A"), Fx::phase("B")],
+            vec![
+                Fx::line(Some("A"), fx.ro, "60", "0"),
+                Fx::line(Some("A"), fx.gly, "30", "0"),
+                Fx::line(Some("B"), fx.nia, "2", "0"),
+            ],
+        )
+        .await,
+    )
+    .await;
+    let order = fx.order(fx.semi, "200", "BTP-001").await;
+    // Số lô ra không trùng lô có sẵn / lệnh khác.
+    assert!(matches!(
+        fx.orders
+            .create(
+                NewProductionOrder {
+                    bom_id: None,
+                    item_id: Some(fx.semi),
+                    batch_no: Some("G1".into()),
+                    planned_qty: dec("1"),
+                    uom_id: None,
+                    planned_start: fx.today,
+                    planned_end: fx.today,
+                    notes: None,
+                    created_by: fx.maker,
+                },
+                &maker,
+            )
+            .await
+            .unwrap(),
+        OrderWrite::Rejected(p) if p == [OrderProblem::BatchNoTaken]
+    ));
+    // Chưa phát lệnh → chưa xuất được.
+    assert_eq!(
+        fx.production_issue(order, vec![Fx::issue_line(fx.gly, "1")])
+            .await,
+        IssueWrite::OrderNotOpen(ProductionOrderStatus::Draft)
+    );
+
+    // ---- phát lệnh: GLY tự giữ FEFO 63,157895 (G2 30 + G1 33,157895); NIA theo lô → chưa giữ
+    // nhưng còn tồn dùng được → không thiếu.
+    let OrderWrite::Done(out) = fx
+        .orders
+        .release(order, fx.maker, vec![], &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("phát lệnh");
+    };
+    assert!(out.shortages.is_empty(), "{:?}", out.shortages);
+    let d = &out.detail;
+    assert_eq!(d.order.status, ProductionOrderStatus::Released);
+    assert_eq!(d.phases.len(), 2);
+    let req: Vec<(String, Decimal)> = d
+        .materials
+        .iter()
+        .map(|m| (m.item.code.clone(), m.required_qty_base))
+        .collect();
+    assert_eq!(
+        req,
+        [
+            ("RO".to_owned(), dec("126.315790")),
+            ("GLY".into(), dec("63.157895")),
+            ("NIA".into(), dec("4.210527")),
+        ]
+    );
+    let gly_res: Vec<(String, Decimal)> = d
+        .reservations
+        .iter()
+        .map(|r| (r.lot.lot_code.clone(), r.qty_base))
+        .collect();
+    assert_eq!(
+        gly_res,
+        [
+            ("G1".to_owned(), dec("33.157895")),
+            ("G2".into(), dec("30")),
+        ]
+    );
+    assert_eq!(fx.reserved(fx.gly).await, dec("63.157895"));
+    assert_eq!(
+        fx.queued(NotificationType::ProductionOrderReleased, order)
+            .await,
+        1
+    );
+    assert_eq!(
+        fx.queued(NotificationType::ProductionShortage, order).await,
+        0
+    );
+
+    // ---- phần đã giữ không bị phiếu khác lấy: bán 70 kg GLY (còn 66,842105 chưa giữ).
+    let sale = fx
+        .issues
+        .create(
+            NewStockIssue {
+                issue_type: IssueType::Sale,
+                production_order_id: None,
+                vendor_id: None,
+                counterparty: Some("Khách".into()),
+                issued_at: None,
+                reason: None,
+                notes: None,
+                created_by: fx.keeper,
+                lines: vec![Fx::issue_line(fx.gly, "70")],
+            },
+            &keeper,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sale,
+        IssueWrite::LinesRejected(vec![(
+            1,
+            IssueLineRejection::NotEnoughStock {
+                available: dec("66.842105")
+            }
+        )])
+    );
+
+    // ---- giữ lô NIA chỉ định; vượt phần còn cần / lô chờ QC → từ chối.
+    let n1 = fx.lot("N1").await;
+    let rp = fx.bin("RP").await;
+    let problems = rejected(
+        fx.orders
+            .reserve(
+                order,
+                fx.maker,
+                vec![ReservationRequest {
+                    lot_id: n1,
+                    storage_bin_id: rp,
+                    qty_base: dec("5"),
+                }],
+                &maker,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        problems,
+        [OrderProblem::Reservation {
+            index: 1,
+            problem: ReservationProblem::ExceedsRequirement {
+                remaining: dec("4.210527")
+            }
+        }]
+    );
+    let OrderWrite::Done(out) = fx
+        .orders
+        .reserve(
+            order,
+            fx.maker,
+            vec![ReservationRequest {
+                lot_id: n1,
+                storage_bin_id: rp,
+                qty_base: dec("4.210527"),
+            }],
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("giữ NIA");
+    };
+    assert_eq!(out.detail.reservations.len(), 3);
+
+    // ---- xuất theo lệnh (số lượng dòng 3 chữ số thập phân: 63,158 kg ≥ định mức 63,157895):
+    // GLY không chỉ lô → lấy đúng các lô đã giữ; pha chế phải kiểm cân.
+    let IssueWrite::LinesRejected(r) = fx
+        .production_issue(
+            order,
+            vec![
+                Fx::issue_line(fx.gly, "63.158"),
+                Fx::issue_line(fx.bottle, "1"),
+            ],
+        )
+        .await
+    else {
+        panic!("cần từ chối dòng ngoài định mức");
+    };
+    assert_eq!(r, [(2, IssueLineRejection::MaterialRequired)]);
+    let IssueWrite::Done(gi) = fx
+        .production_issue(
+            order,
+            vec![
+                Fx::issue_line(fx.gly, "63.158"),
+                NewIssueLine {
+                    lot_id: Some(n1),
+                    storage_bin_id: Some(rp),
+                    ..Fx::issue_line(fx.nia, "4.211")
+                },
+            ],
+        )
+        .await
+    else {
+        panic!("tạo phiếu xuất");
+    };
+    let picked: Vec<(String, Decimal)> = gi
+        .lines
+        .iter()
+        .map(|l| (l.lot.lot_code.clone(), l.qty_base))
+        .collect();
+    assert_eq!(
+        picked,
+        [
+            ("G2".to_owned(), dec("30")),
+            ("G1".into(), dec("33.158")),
+            ("N1".into(), dec("4.211")),
+        ]
+    );
+    assert!(gi.lines.iter().all(|l| l.material_id.is_some()));
+    let gi_id = gi.issue.id;
+    let IssueWrite::LinesRejected(r) = fx.issues.post(gi_id, fx.keeper, &keeper).await.unwrap()
+    else {
+        panic!("cần kiểm cân");
+    };
+    assert_eq!(
+        r,
+        [
+            (1, IssueLineRejection::NotVerified),
+            (2, IssueLineRejection::NotVerified),
+            (3, IssueLineRejection::NotVerified),
+        ]
+    );
+    for line in &gi.lines {
+        assert_eq!(
+            fx.issues
+                .verify_line(gi_id, line.id, fx.keeper, &keeper)
+                .await
+                .unwrap(),
+            IssueWrite::LinesRejected(vec![(line.line_no, IssueLineRejection::VerifierIsCreator)])
+        );
+        let IssueWrite::Done(_) = fx
+            .issues
+            .verify_line(gi_id, line.id, fx.maker, &maker)
+            .await
+            .unwrap()
+        else {
+            panic!("kiểm cân");
+        };
+    }
+    let IssueWrite::Done(posted) = fx.issues.post(gi_id, fx.keeper, &keeper).await.unwrap() else {
+        panic!("ghi sổ xuất");
+    };
+    assert!(posted.lines.iter().all(|l| l.verified_by.is_some()));
+    // Phần giữ đã dùng hết, lệnh sang đang sản xuất.
+    assert_eq!(fx.reserved(fx.gly).await, Decimal::ZERO);
+    assert_eq!(fx.reserved(fx.nia).await, Decimal::ZERO);
+    let d = fx.orders.find(order).await.unwrap().unwrap();
+    assert_eq!(d.order.status, ProductionOrderStatus::InProgress);
+    assert!(d.reservations.is_empty());
+    assert_eq!(d.issues.len(), 1);
+
+    // ---- trả GLY thừa của lô G1 về RP; trả quá → từ chối.
+    let g1 = fx.lot("G1").await;
+    let ret = |qty: &str| NewProductionReturn {
+        returned_at: None,
+        notes: None,
+        lines: vec![NewReturnLine {
+            material_id: None,
+            lot_id: g1,
+            storage_bin_id: rp,
+            uom_id: None,
+            qty: dec(qty),
+            notes: None,
+        }],
+        user_id: fx.keeper,
+    };
+    assert_eq!(
+        rejected(
+            fx.orders
+                .create_return(order, ret("40"), &keeper)
+                .await
+                .unwrap()
+        ),
+        [OrderProblem::ReturnLine {
+            line: 1,
+            problem: ReturnLineProblem::ExceedsIssued {
+                available: dec("33.158")
+            }
+        }]
+    );
+    let OrderWrite::Done(d) = fx
+        .orders
+        .create_return(order, ret("3.158"), &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("trả vật tư");
+    };
+    let gly = d.materials.iter().find(|m| m.item.code == "GLY").unwrap();
+    assert_eq!(gly.issued_qty_base, dec("63.158"));
+    assert_eq!(gly.returned_qty_base, dec("3.158"));
+    assert_eq!(d.returns.len(), 1);
+    // Huỷ phiếu trả rồi trả lại (đảo bút toán).
+    let rt = d.returns[0].id;
+    let OrderWrite::Done(d) = fx
+        .orders
+        .cancel_return(order, rt, fx.keeper, "nhầm".into(), &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("huỷ phiếu trả");
+    };
+    assert_eq!(
+        d.materials
+            .iter()
+            .find(|m| m.item.code == "GLY")
+            .unwrap()
+            .returned_qty_base,
+        Decimal::ZERO
+    );
+    let OrderWrite::Done(_) = fx
+        .orders
+        .create_return(order, ret("3.158"), &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("trả lại");
+    };
+
+    // ---- hoàn thành: còn phiếu nháp → chặn; nhập vào vị trí bảo quản (hàng cần QC) → chặn.
+    let IssueWrite::Done(draft) = fx
+        .production_issue(order, vec![Fx::issue_line(fx.gly, "1")])
+        .await
+    else {
+        panic!("nháp");
+    };
+    let complete = |bin: Uuid| CompletionInput {
+        produced_qty: dec("190"),
+        uom_id: None,
+        storage_bin_id: bin,
+        completed_at: None,
+        mfg_date: None,
+        package_count: Some(4),
+        materials: vec![],
+        notes: None,
+        user_id: fx.maker,
+    };
+    let sp = fx.bin("SP").await;
+    let st = fx.bin("ST").await;
+    let problems = rejected(
+        fx.orders
+            .complete(order, complete(sp), &maker)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        problems,
+        [
+            OrderProblem::DraftIssues(vec![draft.issue.issue_number.clone()]),
+            OrderProblem::BinTypeNotAllowed(domain::entities::warehouse::BinType::Temporary),
+        ]
+    );
+    let IssueWrite::Done(()) = fx.issues.delete(draft.issue.id, &keeper).await.unwrap() else {
+        panic!("xoá nháp");
+    };
+    let OrderWrite::Done(d) = fx
+        .orders
+        .complete(order, complete(st), &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("hoàn thành");
+    };
+    assert_eq!(d.order.status, ProductionOrderStatus::Completed);
+    assert_eq!(d.order.produced_qty_base, Some(dec("190")));
+    let receipt = d.receipt.unwrap();
+    assert_eq!(receipt.lot.lot_code, "BTP-001");
+    assert_eq!(receipt.lot.status, LotStatus::Quarantine);
+    assert_eq!(receipt.mfg_date, Some(fx.today));
+    let expiry = receipt.lot.expiry.unwrap();
+    assert_eq!(
+        expiry.date(),
+        fx.today.checked_add_months(Months::new(12)).unwrap()
+    );
+    // Giá vốn = (giá trị đã xuất − đã trả) / 190.
+    let (issued, returned): (Decimal, Decimal) = sqlx::query_as(
+        "SELECT COALESCE(-sum(m.value_vnd) FILTER (WHERE m.issue_line_id IS NOT NULL), 0), \
+                COALESCE(sum(m.value_vnd) FILTER (WHERE m.production_return_line_id IS NOT NULL), 0) \
+         FROM inventory_movements m",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(issued, dec("114213.00"));
+    assert_eq!(returned, dec("3158.00"));
+    assert_eq!(
+        receipt.unit_cost_vnd,
+        ((issued - returned) / dec("190")).round_dp(6)
+    );
+    let packages: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM packages WHERE production_receipt_id = $1")
+            .bind(receipt.id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(packages, 4);
+    let movement: (String, Decimal) = sqlx::query_as(
+        "SELECT movement_type, qty_base FROM inventory_movements WHERE production_receipt_id = $1",
+    )
+    .bind(receipt.id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(movement, ("PRODUCTION_IN".into(), dec("190")));
+    assert_eq!(fx.queued(NotificationType::LotQcPending, order).await, 1);
+    assert!(
+        PgNotificationRepo::new(fx.pool.clone())
+            .facts(
+                NotificationType::LotQcPending,
+                NotificationEntity::ProductionOrder,
+                order
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // Hoàn thành rồi: không xuất / huỷ xuất thêm.
+    assert_eq!(
+        fx.production_issue(order, vec![Fx::issue_line(fx.gly, "1")])
+            .await,
+        IssueWrite::OrderNotOpen(ProductionOrderStatus::Completed)
+    );
+    assert_eq!(
+        fx.issues
+            .cancel(gi_id, fx.keeper, "x".into(), &keeper)
+            .await
+            .unwrap(),
+        IssueWrite::OrderNotOpen(ProductionOrderStatus::Completed)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn packaging_order_shortage_reconciliation_expiry_and_cancel(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let maker = Fx::actor(fx.maker);
+    let keeper = Fx::actor(fx.keeper);
+    let semi_expiry = fx.today + Duration::days(100);
+    let svl = fx.vendor_lot(fx.semi, "VS1", semi_expiry).await;
+    fx.opening(&[
+        (fx.semi, fx.kg, "SP", "50", "S1", Some(svl), "200000"),
+        (fx.bottle, fx.pcs, "PP", "800", "B1", None, "1500"),
+        (fx.carton, fx.pcs, "PP", "2000", "C1", None, "800"),
+    ])
+    .await;
+    // Cho 1 chai: bán thành phẩm 0,03 kg (hao 2 %), chai (hao 0,5 %), hộp.
+    fx.active_bom(
+        fx.bom(
+            fx.fg,
+            ProductionType::Packaging,
+            "1",
+            "1",
+            fx.today,
+            vec![],
+            vec![
+                Fx::line(None, fx.semi, "0.03", "0.02"),
+                Fx::line(None, fx.bottle, "1", "0.005"),
+                Fx::line(None, fx.carton, "1", "0"),
+            ],
+        )
+        .await,
+    )
+    .await;
+    let order = fx.order(fx.fg, "1000", "TP-001").await;
+    let s1 = fx.lot("S1").await;
+    let sp = fx.bin("SP").await;
+
+    // ---- phát lệnh: chọn lô bán thành phẩm; chai thiếu 206 → báo mua hàng.
+    let OrderWrite::Done(out) = fx
+        .orders
+        .release(
+            order,
+            fx.maker,
+            vec![ReservationRequest {
+                lot_id: s1,
+                storage_bin_id: sp,
+                qty_base: dec("30.612245"),
+            }],
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("phát lệnh");
+    };
+    let req: Vec<(String, Decimal)> = out
+        .detail
+        .materials
+        .iter()
+        .map(|m| (m.item.code.clone(), m.required_qty_base))
+        .collect();
+    assert_eq!(
+        req,
+        [
+            ("SEMI".to_owned(), dec("30.612245")),
+            ("BOT".into(), dec("1006")),
+            ("BOX".into(), dec("1000")),
+        ]
+    );
+    assert!(out.detail.phases.is_empty());
+    let short: Vec<(String, Decimal)> = out
+        .shortages
+        .iter()
+        .map(|s| (s.item.code.clone(), s.short_qty_base))
+        .collect();
+    assert_eq!(short, [("BOT".to_owned(), dec("206"))]);
+    assert_eq!(
+        fx.queued(NotificationType::ProductionShortage, order).await,
+        1
+    );
+    let notifications = PgNotificationRepo::new(fx.pool.clone());
+    let Some(domain::repositories::notification::NotificationFacts::ProductionShortage {
+        shortages,
+        ..
+    }) = notifications
+        .facts(
+            NotificationType::ProductionShortage,
+            NotificationEntity::ProductionOrder,
+            order,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("cần dữ kiện thiếu hàng");
+    };
+    assert_eq!(shortages[0].short_qty_base, dec("206"));
+
+    // ---- xuất: bán thành phẩm đúng lô đã giữ, chai 800, hộp 1000 (chiết rót: không cần kiểm cân).
+    let IssueWrite::Done(gi) = fx
+        .production_issue(
+            order,
+            vec![
+                NewIssueLine {
+                    lot_id: Some(s1),
+                    ..Fx::issue_line(fx.semi, "30.612")
+                },
+                Fx::issue_line(fx.bottle, "800"),
+                Fx::issue_line(fx.carton, "1000"),
+            ],
+        )
+        .await
+    else {
+        panic!("tạo phiếu xuất");
+    };
+    let IssueWrite::Done(_) = fx
+        .issues
+        .post(gi.issue.id, fx.keeper, &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("ghi sổ xuất");
+    };
+    // Còn giữ 0,000245 kg bán thành phẩm (giữ nhiều hơn lượng xuất).
+    assert_eq!(fx.reserved(fx.semi).await, dec("0.000245"));
+
+    // ---- hoàn thành: bao bì phải đối chiếu; lệch phải ghi chú.
+    let materials = fx.orders.find(order).await.unwrap().unwrap().materials;
+    let id_of = |code: &str| materials.iter().find(|m| m.item.code == code).unwrap().id;
+    let usage = |code: &str, used: &str, damaged: &str, notes: Option<&str>| MaterialUsage {
+        material_id: id_of(code),
+        used_qty_base: Some(dec(used)),
+        damaged_qty_base: Some(dec(damaged)),
+        notes: notes.map(str::to_owned),
+    };
+    let input = |materials: Vec<MaterialUsage>| CompletionInput {
+        produced_qty: dec("790"),
+        uom_id: None,
+        storage_bin_id: sp,
+        completed_at: None,
+        mfg_date: None,
+        package_count: None,
+        materials,
+        notes: None,
+        user_id: fx.maker,
+    };
+    let fp = fx.bin("FP").await;
+    let with_bin = |mut i: CompletionInput| {
+        i.storage_bin_id = fp;
+        i
+    };
+    let lines: std::collections::HashMap<String, i32> = materials
+        .iter()
+        .map(|m| (m.item.code.clone(), m.line_no))
+        .collect();
+    assert_eq!(
+        rejected(
+            fx.orders
+                .complete(order, input(vec![]), &maker)
+                .await
+                .unwrap()
+        ),
+        [
+            OrderProblem::UsageRequired {
+                line_no: lines["BOT"]
+            },
+            OrderProblem::UsageRequired {
+                line_no: lines["BOX"]
+            },
+            OrderProblem::ZoneMismatch,
+        ]
+    );
+    assert_eq!(
+        rejected(
+            fx.orders
+                .complete(
+                    order,
+                    with_bin(input(vec![
+                        usage("BOT", "790", "5", None),
+                        usage("BOX", "790", "0", Some(" ")),
+                    ])),
+                    &maker
+                )
+                .await
+                .unwrap()
+        ),
+        [
+            OrderProblem::VarianceNotesRequired {
+                line_no: lines["BOT"],
+                variance: dec("5")
+            },
+            OrderProblem::VarianceNotesRequired {
+                line_no: lines["BOX"],
+                variance: dec("210")
+            },
+        ]
+    );
+    let OrderWrite::Done(d) = fx
+        .orders
+        .complete(
+            order,
+            with_bin(input(vec![
+                usage("BOT", "790", "5", Some("5 chai thất lạc")),
+                usage("BOX", "790", "0", Some("210 hộp chưa dùng, trả sau")),
+            ])),
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("hoàn thành");
+    };
+    let receipt = d.receipt.unwrap();
+    // FG không cần QC → đã duyệt; hạn = min(NSX + 24 tháng, hạn lô bán thành phẩm).
+    assert_eq!(receipt.lot.status, LotStatus::Released);
+    assert_eq!(receipt.lot.expiry.unwrap().date(), semi_expiry);
+    let bot = d.materials.iter().find(|m| m.item.code == "BOT").unwrap();
+    assert_eq!(bot.used_qty_base, Some(dec("790")));
+    assert_eq!(bot.variance_notes.as_deref(), Some("5 chai thất lạc"));
+    // Phần giữ còn lại đã nhả.
+    assert_eq!(fx.reserved(fx.semi).await, Decimal::ZERO);
+    assert_eq!(fx.queued(NotificationType::LotQcPending, order).await, 0);
+
+    // ---- huỷ lệnh: còn vật tư đã xuất chưa trả → chặn; trả hết → huỷ được, nhả phần giữ.
+    let order2 = fx.order(fx.fg, "100", "TP-002").await;
+    let OrderWrite::Done(_) = fx
+        .orders
+        .release(order2, fx.maker, vec![], &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("phát lệnh 2");
+    };
+    let IssueWrite::Done(gi2) = fx
+        .production_issue(order2, vec![Fx::issue_line(fx.carton, "10")])
+        .await
+    else {
+        panic!("xuất lệnh 2");
+    };
+    let IssueWrite::Done(_) = fx
+        .issues
+        .post(gi2.issue.id, fx.keeper, &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("ghi sổ lệnh 2");
+    };
+    assert!(fx.reserved(fx.carton).await > Decimal::ZERO);
+    assert_eq!(
+        rejected(
+            fx.orders
+                .cancel(order2, fx.maker, "đổi kế hoạch".into(), &maker)
+                .await
+                .unwrap()
+        ),
+        [OrderProblem::MaterialsNotReturned(vec![(
+            "BOX".into(),
+            dec("10")
+        )])]
+    );
+    let IssueWrite::Done(_) = fx
+        .issues
+        .cancel(gi2.issue.id, fx.keeper, "huỷ theo lệnh".into(), &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("huỷ phiếu xuất");
+    };
+    let OrderWrite::Done(d) = fx
+        .orders
+        .cancel(order2, fx.maker, "đổi kế hoạch".into(), &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("huỷ lệnh");
+    };
+    assert_eq!(d.order.status, ProductionOrderStatus::Cancelled);
+    assert!(d.reservations.is_empty());
+    assert_eq!(fx.reserved(fx.carton).await, Decimal::ZERO);
+    assert_eq!(fx.reserved(fx.bottle).await, Decimal::ZERO);
+}

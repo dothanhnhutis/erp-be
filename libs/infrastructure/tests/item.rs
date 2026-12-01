@@ -84,6 +84,7 @@ impl Repos {
                     is_lot_managed: true,
                     requires_qc: true,
                     is_stock_tracked: true,
+                    stock_levels: Default::default(),
                 },
                 "TEST",
             )
@@ -343,6 +344,7 @@ async fn uom_and_item_checks_reject_bad_rows(pool: PgPool) {
                 is_lot_managed: false,
                 requires_qc: false,
                 is_stock_tracked: true,
+                stock_levels: Default::default(),
             },
             "TEST",
         )
@@ -722,6 +724,7 @@ async fn untracked_items_have_no_lot_or_qc(pool: PgPool) {
         is_lot_managed: lot,
         requires_qc: qc,
         is_stock_tracked: false,
+        stock_levels: Default::default(),
     };
     let ro = done_item(
         r.items

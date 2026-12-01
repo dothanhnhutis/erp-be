@@ -128,6 +128,7 @@ impl Fx {
                         is_lot_managed: true,
                         requires_qc: true,
                         is_stock_tracked: true,
+                        stock_levels: Default::default(),
                     },
                     "TEST",
                 )
@@ -405,6 +406,7 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
                 is_lot_managed: false,
                 requires_qc: false,
                 is_stock_tracked: false,
+                stock_levels: Default::default(),
             },
             "TEST",
         )

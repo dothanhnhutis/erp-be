@@ -1,11 +1,16 @@
+pub mod bom;
 pub mod goods_receipt;
+pub mod inventory_period;
 pub mod item;
 pub mod item_file;
 pub mod notification;
 pub mod package;
+pub mod production;
 pub mod purchasing;
+pub mod scheduled_job;
 pub mod stock;
 pub mod stock_adjustment;
+pub mod stock_alert;
 pub mod stock_count;
 pub mod stock_issue;
 pub mod stock_opening;

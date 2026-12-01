@@ -895,9 +895,9 @@ async fn stock_documents_check_status_and_compute_differences(pool: PgPool) {
         "đếm phải có người + giờ"
     );
 
-    // Xuất kho: sản xuất cần số lô / lệnh SX; trả hàng cần bên nhận.
+    // Xuất kho: sản xuất phải gắn lệnh SX; trả hàng cần bên nhận.
     for (issue_type, expected) in [
-        ("PRODUCTION", "chk_stock_issues_batch_ref"),
+        ("PRODUCTION", "chk_stock_issues_production_order"),
         ("RETURN_VENDOR", "chk_stock_issues_return_vendor"),
         ("LOAN", "chk_stock_issues_issue_type"),
     ] {

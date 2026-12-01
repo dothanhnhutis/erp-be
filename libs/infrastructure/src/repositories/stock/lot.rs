@@ -67,6 +67,7 @@ const LOT_FROM: &str = "FROM lots l \
                         WHERE x.lot_id = l.id) stk ON TRUE \
      LEFT JOIN goods_receipt_lines grl ON grl.lot_id = l.id \
      LEFT JOIN goods_receipts gr ON gr.id = grl.gr_id \
+     LEFT JOIN production_receipts pr ON pr.lot_id = l.id \
      LEFT JOIN LATERAL (SELECT so.id, so.opening_number FROM stock_opening_lines sol \
                         JOIN stock_openings so ON so.id = sol.opening_id \
                         WHERE sol.lot_id = l.id \
@@ -76,22 +77,28 @@ const LOT_FROM: &str = "FROM lots l \
 static SELECT_LOTS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT l.id, l.lot_code, l.status, l.unit_cost_vnd, l.received_at, l.released_at, \
-         l.rejected_at, l.qc_notes, l.created_at, l.updated_at, \
+         l.rejected_at, l.qc_notes, l.retest_date, l.created_at, l.updated_at, \
          ru.id AS released_by_id, ru.username AS released_by_username, \
          ru.email AS released_by_email, \
          ju.id AS rejected_by_id, ju.username AS rejected_by_username, \
          ju.email AS rejected_by_email, \
          vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.mfg_date, \
-         vl.mfg_date_precision, vl.expiry_date, vl.expiry_date_precision, \
+         vl.mfg_date_precision, vl.expiry_date AS vendor_expiry_date, \
+         vl.expiry_date_precision AS vendor_expiry_date_precision, \
+         COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
+         CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
+             AS expiry_date_precision, \
+         l.mfg_date AS own_mfg_date, \
          vl.coa_file_id IS NOT NULL AS has_coa, \
          lv.id AS vendor_id, lv.code AS vendor_code, lv.name AS vendor_name, \
          lv.is_active AS vendor_is_active, \
-         COALESCE(vl.expiry_date <= {TODAY_VN}, FALSE) AS is_expired, \
+         COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= {TODAY_VN}, FALSE) AS is_expired, \
          COALESCE(stk.qty_base, 0) AS qty_base, \
          CASE WHEN gr.id IS NOT NULL THEN 'GOODS_RECEIPT' \
+              WHEN pr.id IS NOT NULL THEN 'PRODUCTION_RECEIPT' \
               WHEN ob.id IS NOT NULL THEN 'OPENING' END AS source_kind, \
-         COALESCE(gr.id, ob.id) AS source_id, \
-         COALESCE(gr.gr_number, ob.opening_number) AS source_number, \
+         COALESCE(gr.id, pr.id, ob.id) AS source_id, \
+         COALESCE(gr.gr_number, pr.receipt_number, ob.opening_number) AS source_number, \
          {ITEM_COLUMNS} {LOT_FROM}"
     )
 });
@@ -120,6 +127,7 @@ struct LotRow {
     released_at: Option<DateTime<Utc>>,
     rejected_at: Option<DateTime<Utc>>,
     qc_notes: Option<String>,
+    retest_date: Option<NaiveDate>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     released_by_id: Option<Uuid>,
@@ -133,8 +141,11 @@ struct LotRow {
     manufacturer: Option<String>,
     mfg_date: Option<NaiveDate>,
     mfg_date_precision: Option<String>,
+    vendor_expiry_date: Option<NaiveDate>,
+    vendor_expiry_date_precision: Option<String>,
     expiry_date: Option<NaiveDate>,
     expiry_date_precision: Option<String>,
+    own_mfg_date: Option<NaiveDate>,
     has_coa: Option<bool>,
     vendor_id: Option<Uuid>,
     vendor_code: Option<String>,
@@ -165,7 +176,10 @@ impl TryFrom<LotRow> for LotRecord {
                 ),
                 manufacturer: r.manufacturer,
                 mfg: partial_date(r.mfg_date, r.mfg_date_precision.as_deref())?,
-                expiry,
+                expiry: partial_date(
+                    r.vendor_expiry_date,
+                    r.vendor_expiry_date_precision.as_deref(),
+                )?,
                 has_coa: r.has_coa.unwrap_or(false),
             }),
             _ => None,
@@ -199,6 +213,8 @@ impl TryFrom<LotRow> for LotRecord {
                 r.rejected_by_email,
             ),
             qc_notes: r.qc_notes,
+            retest_date: r.retest_date,
+            mfg_date: r.own_mfg_date,
             expiry,
             is_expired: r.is_expired,
             qty_base: r.qty_base,
@@ -215,8 +231,15 @@ const SELECT_EVENTS: &str = "SELECT e.id, e.from_status, e.to_status, e.notes, e
      WHERE e.lot_id = $1 ORDER BY e.created_at, e.id";
 
 /// Lô cần cho QC, khoá `FOR UPDATE` (lô NCC khoá riêng: không khoá được phía NULL của LEFT JOIN).
-const LOCK_FOR_QC: &str = "SELECT l.status, l.vendor_lot_id, i.is_lot_managed \
-     FROM lots l JOIN items i ON i.id = l.item_id WHERE l.id = $1 FOR UPDATE OF l";
+/// Lô tự sản xuất: không cần lô NCC / COA, hạn dùng của chính lô.
+static LOCK_FOR_QC: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT l.status, l.vendor_lot_id, i.is_lot_managed, \
+         l.production_order_id IS NOT NULL AS produced, l.expiry_date, \
+         COALESCE(l.expiry_date <= {TODAY_VN}, FALSE) AS expired \
+         FROM lots l JOIN items i ON i.id = l.item_id WHERE l.id = $1 FOR UPDATE OF l"
+    )
+});
 
 /// Lô NCC khoá `FOR SHARE`: COA / hạn không bị gỡ / sửa giữa lúc kiểm và lúc duyệt.
 static LOCK_VENDOR_LOT: LazyLock<String> = LazyLock::new(|| {
@@ -229,9 +252,11 @@ static LOCK_VENDOR_LOT: LazyLock<String> = LazyLock::new(|| {
 
 /// Đổi trạng thái + người / thời điểm của lần duyệt / loại gần nhất (`$3` = người, `$4` = ghi chú).
 /// Tạm giữ giữ nguyên thông tin lần duyệt / loại trước (CHECK chỉ đòi có khi đang ở trạng thái đó).
+/// Duyệt đặt lại ngày kiểm lại (`$5`, NULL = không có); loại / tạm giữ giữ nguyên.
 const SET_STATUS: &str = r#"
     UPDATE lots
     SET status = $2::VARCHAR,
+        retest_date = CASE WHEN $2::VARCHAR = 'RELEASED' THEN $5::DATE ELSE retest_date END,
         released_at = CASE WHEN $2::VARCHAR = 'RELEASED' THEN now() ELSE released_at END,
         released_by = CASE WHEN $2::VARCHAR = 'RELEASED' THEN $3::UUID ELSE released_by END,
         rejected_at = CASE WHEN $2::VARCHAR = 'REJECTED' THEN now() ELSE rejected_at END,
@@ -325,7 +350,9 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &LotFilter) {
     }
     if let Some(expired) = f.expired {
         cond.next(qb)
-            .push(format!("COALESCE(vl.expiry_date <= {TODAY_VN}, FALSE) = "))
+            .push(format!(
+                "COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= {TODAY_VN}, FALSE) = "
+            ))
             .push_bind(expired);
     }
 }
@@ -337,7 +364,7 @@ fn lot_order_by(f: &LotFilter) -> String {
             LotSort::LotCode => ("l.lot_code", ""),
             LotSort::ItemCode => ("i.code", ""),
             LotSort::ReceivedAt => ("l.received_at", ""),
-            LotSort::ExpiryDate => ("vl.expiry_date", " NULLS LAST"),
+            LotSort::ExpiryDate => ("COALESCE(l.expiry_date, vl.expiry_date)", " NULLS LAST"),
             LotSort::QtyBase => ("COALESCE(stk.qty_base, 0)", ""),
         },
         "l.id",
@@ -499,15 +526,18 @@ impl LotRepo for PgLotRepo {
         action: QcAction,
         user_id: Uuid,
         notes: Option<String>,
+        retest_date: Option<NaiveDate>,
         actor: &str,
     ) -> Result<LotQcWrite<LotDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let current: Option<(String, Option<Uuid>, bool)> = sqlx::query_as(LOCK_FOR_QC)
+        type QcRow = (String, Option<Uuid>, bool, bool, Option<NaiveDate>, bool);
+        let current: Option<QcRow> = sqlx::query_as(LOCK_FOR_QC.as_str())
             .bind(lot_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
-        let Some((status, vendor_lot_id, lot_managed)) = current else {
+        let Some((status, vendor_lot_id, lot_managed, produced, own_expiry, own_expired)) = current
+        else {
             return Ok(LotQcWrite::NotFound);
         };
         let from = LotStatus::from_str(&status)?;
@@ -515,7 +545,13 @@ impl LotRepo for PgLotRepo {
             return Ok(LotQcWrite::WrongStatus(from));
         }
 
-        if action == QcAction::Release {
+        if action == QcAction::Release
+            && own_expired
+            && let Some(expiry) = partial_date(own_expiry, Some("DAY"))?
+        {
+            return Ok(LotQcWrite::Expired(expiry));
+        }
+        if action == QcAction::Release && !produced {
             let vendor_lot: Option<(bool, Option<NaiveDate>, Option<String>, bool)> =
                 match vendor_lot_id {
                     None => None,
@@ -543,6 +579,7 @@ impl LotRepo for PgLotRepo {
             .bind(to.as_str())
             .bind(user_id)
             .bind(notes.as_deref())
+            .bind(retest_date)
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
@@ -558,6 +595,39 @@ impl LotRepo for PgLotRepo {
         )
         .await?;
 
+        let detail = fetch_detail(&mut tx, lot_id)
+            .await?
+            .ok_or(RepoError::NotFound)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(LotQcWrite::Done(detail))
+    }
+
+    async fn set_retest_date(
+        &self,
+        lot_id: Uuid,
+        retest_date: Option<NaiveDate>,
+        actor: &str,
+    ) -> Result<LotQcWrite<LotDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM lots WHERE id = $1 FOR UPDATE")
+                .bind(lot_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+        let Some(status) = status else {
+            return Ok(LotQcWrite::NotFound);
+        };
+        let status = LotStatus::from_str(&status)?;
+        if status != LotStatus::Released {
+            return Ok(LotQcWrite::WrongStatus(status));
+        }
+        sqlx::query("UPDATE lots SET retest_date = $2 WHERE id = $1")
+            .bind(lot_id)
+            .bind(retest_date)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
         let detail = fetch_detail(&mut tx, lot_id)
             .await?
             .ok_or(RepoError::NotFound)?;

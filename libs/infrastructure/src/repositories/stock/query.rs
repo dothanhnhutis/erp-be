@@ -4,6 +4,11 @@
 //! của phiếu xuất là "xuất âm". Điều chỉnh: theo dấu của bút toán gốc. Chuyển kho có cả hai đầu
 //! trong phạm vi đang xem là nội bộ → bỏ khỏi nhập / xuất (tổng của chúng luôn bằng 0).
 //! Ngày lọc là ngày theo giờ Việt Nam, tính cả hai đầu.
+//!
+//! Tồn đầu của thẻ kho / nhập – xuất – tồn = tồn cuối của kỳ khoá gần nhất kết thúc trước ngày
+//! bắt đầu (ảnh chụp `inventory_period_balances`) + bút toán từ sau kỳ đó tới trước ngày bắt đầu;
+//! không cộng lại từ đầu sổ. Chuyển kho nội bộ không làm đổi tổng nên ảnh chụp theo (lô, vị trí)
+//! lọc theo phạm vi cho đúng số như cộng từ sổ.
 
 use std::{str::FromStr, sync::LazyLock};
 
@@ -54,7 +59,8 @@ impl PgStockQueryRepo {
 
 /// Chiều nhập của bút toán `m` (xem đầu file).
 const IS_IN: &str = "CASE \
-     WHEN m.movement_type IN ('OPENING', 'RECEIPT', 'TRANSFER_IN') THEN TRUE \
+     WHEN m.movement_type IN ('OPENING', 'RECEIPT', 'TRANSFER_IN', 'PRODUCTION_IN', \
+                              'PRODUCTION_RETURN') THEN TRUE \
      WHEN m.movement_type = 'ADJUSTMENT' THEN \
          (CASE WHEN m.reverses_movement_id IS NULL THEN m.qty_base ELSE -m.qty_base END) > 0 \
      ELSE FALSE END";
@@ -80,10 +86,13 @@ static MOVEMENT_COLUMNS: LazyLock<String> = LazyLock::new(|| {
               WHEN m.transfer_line_id IS NOT NULL THEN 'TRANSFER' \
               WHEN m.issue_line_id IS NOT NULL THEN 'ISSUE' \
               WHEN m.count_line_id IS NOT NULL THEN 'COUNT' \
+              WHEN m.production_receipt_id IS NOT NULL THEN 'PRODUCTION_RECEIPT' \
+              WHEN m.production_return_line_id IS NOT NULL THEN 'PRODUCTION_RETURN' \
               ELSE 'ADJUSTMENT' END AS doc_kind, \
-         COALESCE(so.id, gr.id, st.id, si.id, sc.id, sa.id) AS doc_id, \
+         COALESCE(so.id, gr.id, st.id, si.id, sc.id, sa.id, prc.id, prt.id) AS doc_id, \
          COALESCE(so.opening_number, gr.gr_number, st.transfer_number, si.issue_number, \
-                  sc.count_number, sa.adjustment_number) AS doc_number, \
+                  sc.count_number, sa.adjustment_number, prc.receipt_number, \
+                  prt.return_number) AS doc_number, \
          {ITEM_COLUMNS}, {LOT_SUMMARY_COLUMNS}, {BIN_COLUMNS}"
     )
 });
@@ -107,7 +116,10 @@ const MOVEMENT_JOINS: &str = "JOIN users cu ON cu.id = m.created_by \
      LEFT JOIN stock_count_lines scl ON scl.id = m.count_line_id \
      LEFT JOIN stock_counts sc ON sc.id = scl.count_id \
      LEFT JOIN stock_adjustment_lines sal ON sal.id = m.adjustment_line_id \
-     LEFT JOIN stock_adjustments sa ON sa.id = sal.adjustment_id";
+     LEFT JOIN stock_adjustments sa ON sa.id = sal.adjustment_id \
+     LEFT JOIN production_receipts prc ON prc.id = m.production_receipt_id \
+     LEFT JOIN production_return_lines prl ON prl.id = m.production_return_line_id \
+     LEFT JOIN production_returns prt ON prt.id = prl.return_id";
 
 static SELECT_MOVEMENTS: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -116,10 +128,34 @@ static SELECT_MOVEMENTS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Kỳ khoá gần nhất kết thúc trước ngày `{FROM}` (`period` NULL = chưa có) + thời điểm bắt đầu
+/// cộng bút toán (sau kỳ đó; chưa có kỳ thì từ đầu sổ).
+const SINCE: &str = r#"
+    since AS (
+        SELECT p.period,
+               COALESCE((p.period + INTERVAL '1 month')::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh',
+                        '-infinity') AS at
+        FROM (SELECT max(period) AS period FROM inventory_periods
+              WHERE status = 'CLOSED' AND period < date_trunc('month', {FROM}::TIMESTAMP)::DATE) p
+    )
+"#;
+
 /// Bút toán của thẻ kho: `$1` hàng, `$2` lô, `$3` vị trí, `$4` kho, `$5` từ ngày, `$6` tới ngày.
 /// Chọn theo vị trí thì không có chuyển kho nội bộ (đi và đến luôn khác vị trí).
+/// `base` = tồn cuối kỳ khoá (ảnh chụp) trong phạm vi.
 const CARD_SCOPED: &str = r#"
-    WITH scoped AS (
+    WITH {SINCE},
+    base AS (
+        SELECT COALESCE(sum(b.qty_base), 0) AS qty, COALESCE(sum(b.value_vnd), 0) AS value
+        FROM inventory_period_balances b
+        JOIN storage_bins bb ON bb.id = b.storage_bin_id
+        JOIN warehouse_zones bz ON bz.id = bb.zone_id
+        WHERE b.period = (SELECT period FROM since) AND b.item_id = $1
+          AND ($2::UUID IS NULL OR b.lot_id = $2)
+          AND ($3::UUID IS NULL OR b.storage_bin_id = $3)
+          AND ($4::UUID IS NULL OR bz.location_id = $4)
+    ),
+    scoped AS (
         SELECT m.id, m.qty_base, m.value_vnd, m.movement_at,
                m.movement_at >= ($5::DATE)::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh' AS in_range,
                {IS_IN} AS is_in
@@ -129,6 +165,7 @@ const CARD_SCOPED: &str = r#"
           AND ($2::UUID IS NULL OR m.lot_id = $2)
           AND ($3::UUID IS NULL OR m.storage_bin_id = $3)
           AND ($4::UUID IS NULL OR mz.location_id = $4)
+          AND m.movement_at >= (SELECT at FROM since)
           AND m.movement_at < ($6::DATE + 1)::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh'
           AND NOT (m.transfer_line_id IS NOT NULL AND $3::UUID IS NULL
                    AND ($4::UUID IS NULL OR (fz.location_id = $4 AND tz.location_id = $4)))
@@ -138,8 +175,10 @@ const CARD_SCOPED: &str = r#"
 static CARD_TOTALS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{} SELECT \
-         COALESCE(sum(qty_base) FILTER (WHERE NOT in_range), 0) AS opening_qty, \
-         COALESCE(sum(value_vnd) FILTER (WHERE NOT in_range), 0) AS opening_value, \
+         (SELECT qty FROM base) \
+             + COALESCE(sum(qty_base) FILTER (WHERE NOT in_range), 0) AS opening_qty, \
+         (SELECT value FROM base) \
+             + COALESCE(sum(value_vnd) FILTER (WHERE NOT in_range), 0) AS opening_value, \
          COALESCE(sum(qty_base) FILTER (WHERE in_range AND is_in), 0) AS in_qty, \
          COALESCE(sum(value_vnd) FILTER (WHERE in_range AND is_in), 0) AS in_value, \
          COALESCE(sum(-qty_base) FILTER (WHERE in_range AND NOT is_in), 0) AS out_qty, \
@@ -169,6 +208,7 @@ static CARD_ENTRIES: LazyLock<String> = LazyLock::new(|| {
 
 fn card_scoped() -> String {
     CARD_SCOPED
+        .replace("{SINCE}", &SINCE.replace("{FROM}", "$5"))
         .replace("{IS_IN}", IS_IN)
         .replace("{SCOPE_JOINS}", SCOPE_JOINS)
 }
@@ -177,18 +217,29 @@ fn card_scoped() -> String {
 static SUMMARY_BASE: LazyLock<String> = LazyLock::new(|| {
     format!(
         r#"
-        WITH scoped AS (
+        WITH {since},
+        base AS (
+            SELECT b.item_id, sum(b.qty_base) AS qty, sum(b.value_vnd) AS value
+            FROM inventory_period_balances b
+            JOIN storage_bins bb ON bb.id = b.storage_bin_id
+            JOIN warehouse_zones bz ON bz.id = bb.zone_id
+            WHERE b.period = (SELECT period FROM since)
+              AND ($3::UUID IS NULL OR bz.location_id = $3)
+            GROUP BY b.item_id
+        ),
+        scoped AS (
             SELECT m.item_id, m.qty_base, m.value_vnd,
                    m.movement_at >= ($1::DATE)::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh' AS in_range,
                    {IS_IN} AS is_in
             FROM inventory_movements m
             {SCOPE_JOINS}
-            WHERE m.movement_at < ($2::DATE + 1)::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh'
+            WHERE m.movement_at >= (SELECT at FROM since)
+              AND m.movement_at < ($2::DATE + 1)::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh'
               AND ($3::UUID IS NULL OR mz.location_id = $3)
               AND NOT (m.transfer_line_id IS NOT NULL
                        AND ($3::UUID IS NULL OR (fz.location_id = $3 AND tz.location_id = $3)))
         ),
-        agg AS (
+        mv AS (
             SELECT item_id,
                    COALESCE(sum(qty_base) FILTER (WHERE NOT in_range), 0) AS opening_qty,
                    COALESCE(sum(value_vnd) FILTER (WHERE NOT in_range), 0) AS opening_value,
@@ -198,8 +249,19 @@ static SUMMARY_BASE: LazyLock<String> = LazyLock::new(|| {
                    COALESCE(sum(-value_vnd) FILTER (WHERE in_range AND NOT is_in), 0) AS out_value
             FROM scoped
             GROUP BY item_id
+        ),
+        agg AS (
+            SELECT COALESCE(mv.item_id, base.item_id) AS item_id,
+                   COALESCE(mv.opening_qty, 0) + COALESCE(base.qty, 0) AS opening_qty,
+                   COALESCE(mv.opening_value, 0) + COALESCE(base.value, 0) AS opening_value,
+                   COALESCE(mv.in_qty, 0) AS in_qty,
+                   COALESCE(mv.in_value, 0) AS in_value,
+                   COALESCE(mv.out_qty, 0) AS out_qty,
+                   COALESCE(mv.out_value, 0) AS out_value
+            FROM mv FULL JOIN base ON base.item_id = mv.item_id
         )
-        "#
+        "#,
+        since = SINCE.replace("{FROM}", "$1")
     )
 });
 
@@ -232,8 +294,8 @@ static SELECT_ITEM: LazyLock<String> = LazyLock::new(|| {
 
 static SELECT_BALANCES: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT sbal.qty_base, l.unit_cost_vnd, round(sbal.qty_base * l.unit_cost_vnd, 2) AS value_vnd, \
-         sbal.updated_at, {ITEM_COLUMNS}, {LOT_SUMMARY_COLUMNS}, {BIN_COLUMNS} {BALANCE_FROM}"
+        "SELECT sbal.qty_base, sbal.reserved_qty_base, l.unit_cost_vnd, \
+         round(sbal.qty_base * l.unit_cost_vnd, 2) AS value_vnd, sbal.updated_at, {ITEM_COLUMNS}, {LOT_SUMMARY_COLUMNS}, {BIN_COLUMNS} {BALANCE_FROM}"
     )
 });
 
@@ -355,6 +417,7 @@ struct SummaryRow {
 #[derive(sqlx::FromRow)]
 struct BalanceRow {
     qty_base: Decimal,
+    reserved_qty_base: Decimal,
     unit_cost_vnd: Decimal,
     value_vnd: Decimal,
     updated_at: DateTime<Utc>,
@@ -374,6 +437,7 @@ impl TryFrom<BalanceRow> for BalanceRecord {
             lot: r.lot.try_into()?,
             bin: r.bin.try_into()?,
             qty_base: r.qty_base,
+            reserved_qty_base: r.reserved_qty_base,
             unit_cost_vnd: r.unit_cost_vnd,
             value_vnd: r.value_vnd,
             updated_at: r.updated_at,
@@ -470,7 +534,9 @@ fn push_balance_filters(qb: &mut QueryBuilder<Postgres>, f: &BalanceFilter) {
         cond.next(qb).push("sb.bin_type = ").push_bind(t.as_str());
     }
     if let Some(before) = f.expires_before {
-        cond.next(qb).push("vl.expiry_date < ").push_bind(before);
+        cond.next(qb)
+            .push("COALESCE(l.expiry_date, vl.expiry_date) < ")
+            .push_bind(before);
     }
 }
 
@@ -480,7 +546,7 @@ fn balance_order_by(f: &BalanceFilter) -> String {
         |sort| match sort {
             BalanceSort::ItemCode => ("i.code", ""),
             BalanceSort::LotCode => ("l.lot_code", ""),
-            BalanceSort::ExpiryDate => ("vl.expiry_date", " NULLS LAST"),
+            BalanceSort::ExpiryDate => ("COALESCE(l.expiry_date, vl.expiry_date)", " NULLS LAST"),
             BalanceSort::ReceivedAt => ("l.received_at", ""),
             BalanceSort::BinCode => ("lo.code || '/' || z.code || '/' || sb.code", ""),
             BalanceSort::QtyBase => ("sbal.qty_base", ""),

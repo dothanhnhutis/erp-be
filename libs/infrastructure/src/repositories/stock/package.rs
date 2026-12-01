@@ -77,8 +77,15 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
       AS package_total, \
      l.lot_code, l.status AS lot_status, l.received_at, i.code AS item_code, \
      i.name AS item_name, bu.code AS base_uom_code, vl.vendor_lot_code, vl.manufacturer, \
-     vl.mfg_date, vl.mfg_date_precision, vl.expiry_date, vl.expiry_date_precision, \
-     COALESCE(gr.gr_number, (SELECT so.opening_number FROM stock_opening_lines sol \
+     COALESCE(l.mfg_date, vl.mfg_date) AS mfg_date, \
+     CASE WHEN l.mfg_date IS NOT NULL THEN 'DAY' ELSE vl.mfg_date_precision END \
+         AS mfg_date_precision, \
+     COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
+     CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
+         AS expiry_date_precision, \
+     COALESCE(gr.gr_number, \
+              (SELECT pr.receipt_number FROM production_receipts pr WHERE pr.lot_id = l.id), \
+              (SELECT so.opening_number FROM stock_opening_lines sol \
                              JOIN stock_openings so ON so.id = sol.opening_id \
                              WHERE sol.lot_id = l.id \
                              ORDER BY so.status = 'CANCELLED', so.posted_at DESC LIMIT 1)) \
@@ -92,7 +99,10 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
 
 /// Dữ liệu nhãn trạng thái QC: lần đổi sang trạng thái hiện tại lấy từ hồ sơ QC.
 const LOT_STATUS_LABELS: &str = "SELECT l.id, l.lot_code, i.code AS item_code, \
-     i.name AS item_name, l.status, vl.vendor_lot_code, vl.expiry_date, vl.expiry_date_precision, \
+     i.name AS item_name, l.status, vl.vendor_lot_code, \
+     COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
+     CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
+         AS expiry_date_precision, \
      e.created_at AS status_at, u.id AS status_by_id, u.username AS status_by_username, \
      u.email AS status_by_email \
      FROM lots l JOIN items i ON i.id = l.item_id \

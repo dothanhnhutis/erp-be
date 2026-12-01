@@ -38,7 +38,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
     },
     // Kế toán ghi sổ tồn đầu kỳ (giá vốn); thủ kho lập phiếu. Phiếu nhập: thủ kho lập + ghi sổ
     // (nhận hàng thực tế), kế toán xem (giá vốn, hoá đơn). Điều chỉnh / kiểm kê: thủ kho lập +
-    // đếm (đếm mù), kế toán duyệt ghi sổ.
+    // đếm (đếm mù), kế toán duyệt ghi sổ. Kế toán khoá sổ kho theo tháng.
     SampleRole {
         name: "Kế toán",
         description: "Phòng kế toán",
@@ -54,7 +54,10 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::STOCK_ADJUSTMENT_POST,
             codes::STOCK_COUNT_VIEW,
             codes::STOCK_COUNT_POST,
+            codes::INVENTORY_PERIOD_CLOSE,
             codes::PURCHASE_ORDER_VIEW,
+            codes::BOM_VIEW,
+            codes::PRODUCTION_ORDER_VIEW,
         ],
     },
     SampleRole {
@@ -97,6 +100,9 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::STOCK_COUNT_UPDATE,
             codes::STOCK_COUNT_DELETE,
             codes::LABEL_PRINT,
+            codes::STOCK_ALERT_RECEIVE,
+            codes::BOM_VIEW,
+            codes::PRODUCTION_ORDER_VIEW,
         ],
     },
     // Không có PURCHASE_ORDER_CONFIRM: người lập phiếu khác người duyệt.
@@ -114,6 +120,8 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::PURCHASE_ORDER_DELETE,
             codes::STOCK_VIEW,
             codes::GOODS_RECEIPT_VIEW,
+            codes::STOCK_ALERT_RECEIVE,
+            codes::PRODUCTION_ORDER_VIEW,
         ],
     },
     // Nhận thông báo lô chờ kiểm nghiệm; duyệt / loại / tạm giữ lô; in nhãn trạng thái QC. Không
@@ -128,6 +136,33 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::LABEL_PRINT,
             codes::GOODS_RECEIPT_VIEW,
             codes::STOCK_OPENING_VIEW,
+            codes::STOCK_ALERT_RECEIVE,
+            codes::BOM_VIEW,
+            codes::BOM_APPROVE,
+            codes::PRODUCTION_ORDER_VIEW,
+        ],
+    },
+    // Lập công thức (QC duyệt), lập / phát / hoàn thành lệnh; kiểm cân dòng phiếu xuất do thủ kho
+    // lập (người kiểm khác người cân). Không tự xuất / ghi sổ kho.
+    SampleRole {
+        name: "Sản xuất",
+        description: "Phòng sản xuất: công thức, lệnh sản xuất, kiểm cân nguyên vật liệu",
+        permissions: &[
+            codes::ITEM_VIEW,
+            codes::STOCK_VIEW,
+            codes::BOM_VIEW,
+            codes::BOM_CREATE,
+            codes::BOM_UPDATE,
+            codes::BOM_DELETE,
+            codes::PRODUCTION_ORDER_VIEW,
+            codes::PRODUCTION_ORDER_CREATE,
+            codes::PRODUCTION_ORDER_UPDATE,
+            codes::PRODUCTION_ORDER_DELETE,
+            codes::PRODUCTION_ORDER_RELEASE,
+            codes::PRODUCTION_ORDER_COMPLETE,
+            codes::STOCK_ISSUE_VIEW,
+            codes::STOCK_ISSUE_UPDATE,
+            codes::LABEL_PRINT,
         ],
     },
 ];
@@ -214,6 +249,16 @@ const SAMPLE_PACK_UOMS: &[(&str, &str)] = &[
     ("TUYP", "Tuýp"),
     ("HU", "Hũ"),
 ];
+
+/// Tồn tối thiểu + lượng đặt gợi ý mẫu (đơn vị chính): (mã hàng, tối thiểu, đặt gợi ý).
+const SAMPLE_STOCK_LEVELS: &[(&str, &str, &str)] = &[
+    ("NL-GLY", "50", "200"),
+    ("NL-NIA", "5", "25"),
+    ("BB-CHAI50", "2000", "10000"),
+];
+
+/// Số tháng hạn dùng của hàng tự sản xuất mẫu (HSD lô ra = NSX + số tháng).
+const SAMPLE_SHELF_LIFE: &[(&str, i32)] = &[("BTP-SERUM", 12), ("TP-SERUM30", 24)];
 
 struct SampleItem {
     code: &'static str,
@@ -441,6 +486,7 @@ pub async fn reset(pool: &PgPool) -> Result<()> {
     sqlx::query(
         r#"
         TRUNCATE notification_recipients, notifications, notification_preferences,
+                 inventory_period_balances, inventory_period_events, inventory_periods,
                  stock_balances, inventory_movements,
                  stock_adjustment_lines, stock_adjustments, stock_count_lines, stock_counts,
                  stock_issue_lines, stock_issues, stock_transfer_lines, stock_transfers,
@@ -699,6 +745,28 @@ async fn seed_items(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()
             .execute(&mut **tx)
             .await?;
         }
+    }
+
+    // Chỉ đặt khi chưa có: chạy lại không ghi đè mức người dùng đã sửa.
+    for (code, min, reorder) in SAMPLE_STOCK_LEVELS {
+        sqlx::query(
+            "UPDATE items SET min_stock_qty_base = $2::NUMERIC, reorder_qty_base = $3::NUMERIC \
+             WHERE code = $1 AND min_stock_qty_base IS NULL AND reorder_qty_base IS NULL",
+        )
+        .bind(code)
+        .bind(min)
+        .bind(reorder)
+        .execute(&mut **tx)
+        .await?;
+    }
+    for (code, months) in SAMPLE_SHELF_LIFE {
+        sqlx::query(
+            "UPDATE items SET shelf_life_months = $2 WHERE code = $1 AND shelf_life_months IS NULL",
+        )
+        .bind(code)
+        .bind(months)
+        .execute(&mut **tx)
+        .await?;
     }
     Ok(())
 }

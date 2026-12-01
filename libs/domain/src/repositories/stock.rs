@@ -324,7 +324,8 @@ pub trait LotRepo: Send + Sync {
     /// Duyệt / loại / tạm giữ. Một transaction: khoá lô `FOR UPDATE` (+ lô NCC `FOR SHARE`) →
     /// kiểm luật → đổi trạng thái + người / thời điểm + `qc_notes` → ghi `lot_status_events` →
     /// xếp job thông báo (`LOT_RELEASED` / `LOT_REJECTED` / `LOT_QC_PENDING`).
-    /// - Duyệt: hàng quản lý theo lô phải có lô NCC kèm COA; lô chưa hết hạn.
+    /// - Duyệt: hàng quản lý theo lô phải có lô NCC kèm COA; lô chưa hết hạn. Ngày kiểm lại của
+    ///   lô = `retest_date` (vắng = không có). Loại / tạm giữ giữ nguyên ngày kiểm lại.
     /// - Khoá lô `FOR UPDATE` → chạy nối tiếp với phiếu chuyển kho đang ghi sổ (khoá lô `FOR SHARE`).
     fn change_status(
         &self,
@@ -332,6 +333,16 @@ pub trait LotRepo: Send + Sync {
         action: QcAction,
         user_id: Uuid,
         notes: Option<String>,
+        retest_date: Option<NaiveDate>,
+        actor: &str,
+    ) -> impl Future<Output = Result<LotQcWrite<LotDetail>, RepoError>> + Send;
+
+    /// Đặt / bỏ ngày kiểm lại của lô đã duyệt (khoá lô `FOR UPDATE`). Lô khác RELEASED →
+    /// `WrongStatus`. Không ghi hồ sơ QC (không đổi trạng thái); audit log của `lots` ghi lại.
+    fn set_retest_date(
+        &self,
+        lot_id: Uuid,
+        retest_date: Option<NaiveDate>,
         actor: &str,
     ) -> impl Future<Output = Result<LotQcWrite<LotDetail>, RepoError>> + Send;
 }

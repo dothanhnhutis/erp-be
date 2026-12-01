@@ -262,6 +262,7 @@ impl Fx {
                 action,
                 self.qc,
                 notes.map(str::to_owned),
+                None,
                 &self.qc.to_string(),
             )
             .await
@@ -1039,7 +1040,7 @@ async fn qc_waits_for_a_transfer_that_is_posting(pool: PgPool) {
     let lots = fx.lots.clone();
     let qc = fx.qc;
     let hold = tokio::spawn(async move {
-        lots.change_status(lot, QcAction::Hold, qc, Some("kiểm lại".into()), "qc")
+        lots.change_status(lot, QcAction::Hold, qc, Some("kiểm lại".into()), None, "qc")
             .await
             .unwrap()
     });

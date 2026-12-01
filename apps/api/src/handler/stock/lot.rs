@@ -3,7 +3,9 @@
 
 use application::{
     authz::{Actor, Granted},
-    dto::stock::{LotDetailResponse, LotListQuery, LotQcRequest, UpdateLotRequest},
+    dto::stock::{
+        LotDetailResponse, LotListQuery, LotQcRequest, RetestDateRequest, UpdateLotRequest,
+    },
 };
 use axum::{Json, extract::State, response::IntoResponse};
 use domain::{
@@ -70,8 +72,9 @@ async fn qc(
     ))
 }
 
-/// `POST /lots/{id}/release` `{"notes": "…"?}` — chờ QC → đã duyệt. Hàng quản lý theo lô phải
-/// có lô NCC kèm COA; lô hết hạn không duyệt được (409).
+/// `POST /lots/{id}/release` `{"notes": "…"?, "retest_date": "YYYY-MM-DD"?}` — chờ QC → đã
+/// duyệt. Hàng quản lý theo lô phải có lô NCC kèm COA; lô hết hạn không duyệt được (409).
+/// Ngày kiểm lại phải sau hôm nay; vắng = lô không có ngày kiểm lại.
 pub async fn release_lot_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -103,4 +106,21 @@ pub async fn hold_lot_handler(
     ValidatedBodyJson(body): ValidatedBodyJson<LotQcRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     qc(state, actor, granted, id, QcAction::Hold, body).await
+}
+
+/// `PUT /lots/{id}/retest-date` `{"retest_date": "YYYY-MM-DD" | null}` — đặt / bỏ ngày kiểm lại
+/// của lô đã duyệt (lô khác → 409).
+pub async fn set_lot_retest_date_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<RetestDateRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .lot_service
+            .set_retest_date(granted, &actor, id, body)
+            .await?,
+    ))
 }

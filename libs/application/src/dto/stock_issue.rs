@@ -1,8 +1,12 @@
 //! Phiếu xuất kho (`/stock-issues`, `/stock-issues/{id}/lines/{line_id}`) + gợi ý lô
 //! (`POST /stock/pick-suggestions`).
 //!
-//! - Loại phiếu: `PRODUCTION` (ghi `batch_ref`), `QC_SAMPLE`, `SALE`, `RETURN_VENDOR` (chọn NCC
-//!   hoặc ghi `counterparty`), `SCRAP`. Không đổi được loại sau khi tạo.
+//! - Loại phiếu: `PRODUCTION` (gắn `production_order_id` — lệnh đã phát / đang sản xuất),
+//!   `QC_SAMPLE`, `SALE`, `RETURN_VENDOR` (chọn NCC hoặc ghi `counterparty`), `SCRAP`. Không đổi
+//!   được loại / lệnh sau khi tạo.
+//! - Xuất sản xuất: mỗi dòng gắn một dòng định mức của lệnh (`material_id`, vắng thì tự gắn khi
+//!   lệnh chỉ có một dòng của hàng đó); lệnh pha chế phải có người kiểm cân từng dòng
+//!   (`POST /stock-issues/{id}/lines/{line_id}/verify`, khác người lập phiếu) mới ghi sổ được.
 //! - Dòng gửi lên: hàng + số lượng (+ lô, vị trí, kho nếu muốn chỉ định). Server chọn lô theo
 //!   FEFO và có thể tách thành nhiều dòng; hàng quản lý theo lô phải gửi `lot_id`.
 //! - PATCH: trường vắng mặt = giữ nguyên; văn bản `""` / `vendor_id: null` = xoá.
@@ -28,23 +32,25 @@ use crate::dto::{
     pagination::{
         SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys,
     },
+    production::ProductionOrderRefResponse,
     purchasing::{ItemRefResponse, UserRefResponse, VendorRefResponse, nullable},
     stock::{LotSummaryResponse, StockBinResponse},
 };
 
-/// `GET /stock-issues?page=&page_size=&q=&status=&issue_type=&vendor_id=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
+/// `GET /stock-issues?page=&page_size=&q=&status=&issue_type=&vendor_id=&production_order_id=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct StockIssueListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số phiếu, số lô / lệnh sản xuất, bên nhận, lý do, ghi chú.
+    /// Tìm trong số phiếu, số lệnh sản xuất / số lô ra, bên nhận, lý do, ghi chú.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<StockDocStatus>,
     pub issue_type: Option<IssueType>,
     pub vendor_id: Option<Uuid>,
+    pub production_order_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
     pub lot_id: Option<Uuid>,
     /// Chỉ phiếu có dòng xuất từ kho này.
@@ -70,6 +76,7 @@ impl StockIssueListQuery {
                 status: self.status,
                 issue_type: self.issue_type,
                 vendor_id: self.vendor_id,
+                production_order_id: self.production_order_id,
                 item_id: self.item_id,
                 lot_id: self.lot_id,
                 location_id: self.location_id,
@@ -98,6 +105,8 @@ pub struct IssueLineRequest {
     pub location_id: Option<Uuid>,
     pub uom_id: Option<Uuid>,
     pub qty: Decimal,
+    /// Xuất sản xuất: dòng định mức của lệnh.
+    pub material_id: Option<Uuid>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
@@ -108,8 +117,8 @@ pub struct IssueLineRequest {
 #[serde(deny_unknown_fields)]
 pub struct CreateStockIssueRequest {
     pub issue_type: IssueType,
-    #[validate(length(max = 50, message = "Số lô / lệnh sản xuất tối đa 50 ký tự"))]
-    pub batch_ref: Option<String>,
+    /// Bắt buộc với `PRODUCTION`, không có với loại khác.
+    pub production_order_id: Option<Uuid>,
     pub vendor_id: Option<Uuid>,
     #[validate(length(max = 255, message = "Bên nhận tối đa 255 ký tự"))]
     pub counterparty: Option<String>,
@@ -127,8 +136,6 @@ pub struct CreateStockIssueRequest {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateStockIssueRequest {
-    #[validate(length(max = 50, message = "Số lô / lệnh sản xuất tối đa 50 ký tự"))]
-    pub batch_ref: Option<String>,
     /// `null` = bỏ NCC.
     #[serde(default, deserialize_with = "nullable")]
     pub vendor_id: Option<Option<Uuid>>,
@@ -157,6 +164,8 @@ pub struct UpdateIssueLineRequest {
 #[serde(deny_unknown_fields)]
 pub struct PickSuggestionRequest {
     pub issue_type: IssueType,
+    /// Xuất sản xuất: tính cả phần lệnh này đang giữ, ưu tiên lô đã giữ.
+    pub production_order_id: Option<Uuid>,
     pub issued_at: Option<DateTime<Utc>>,
     #[validate(nested)]
     pub lines: Vec<IssueLineRequest>,
@@ -169,7 +178,7 @@ pub struct StockIssueResponse {
     pub id: Uuid,
     pub issue_number: String,
     pub issue_type: IssueType,
-    pub batch_ref: Option<String>,
+    pub production_order: Option<ProductionOrderRefResponse>,
     pub vendor: Option<VendorRefResponse>,
     pub counterparty: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -198,7 +207,7 @@ impl From<StockIssueRecord> for StockIssueResponse {
             id: r.id,
             issue_number: r.issue_number,
             issue_type: r.issue_type,
-            batch_ref: r.batch_ref,
+            production_order: r.production_order.map(Into::into),
             vendor: r.vendor.map(Into::into),
             counterparty: r.counterparty,
             issued_at: r.issued_at,
@@ -233,6 +242,12 @@ pub struct StockIssueLineResponse {
     pub conversion_factor: Decimal,
     pub qty: Decimal,
     pub qty_base: Decimal,
+    /// Dòng định mức của lệnh sản xuất.
+    pub material_id: Option<Uuid>,
+    /// Người kiểm cân (xuất cho lệnh pha chế).
+    pub verified_by: Option<UserRefResponse>,
+    #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
+    pub verified_at: Option<DateTime<Utc>>,
     pub notes: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -254,6 +269,9 @@ impl From<StockIssueLineRecord> for StockIssueLineResponse {
             conversion_factor: r.conversion_factor.normalize(),
             qty: r.qty.normalize(),
             qty_base: r.qty_base.normalize(),
+            material_id: r.material_id,
+            verified_by: r.verified_by.map(Into::into),
+            verified_at: r.verified_at,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,

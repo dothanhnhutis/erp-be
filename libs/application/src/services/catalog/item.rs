@@ -1,8 +1,9 @@
 use domain::{
-    entities::item::ConversionRejection,
+    entities::item::{ConversionRejection, ItemStockLevels},
     permissions::{ItemCreate as ItemCreatePermission, ItemDelete, ItemUpdate, ItemView},
     repositories::item::{ConversionWrite, ItemCreate, ItemDeletion, ItemPatch, ItemRepo, NewItem},
 };
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::{ITEM_CODE_MAX_CHARS, ITEM_NAME_MAX_CHARS, check_positive_decimal};
@@ -15,10 +16,12 @@ use crate::{
         },
         pagination::Page,
     },
-    errors::{AppError, UNTRACKED_NO_LOT_QC, UOM_NOT_FOUND},
+    errors::{AppError, UNTRACKED_NO_LOT_QC, UNTRACKED_NO_STOCK_LEVELS, UOM_NOT_FOUND},
     media::PublicUrls,
     services::{
-        master_data::{normalize_code, normalize_name, normalize_optional_text},
+        master_data::{
+            DecimalLimit, check_decimal, normalize_code, normalize_name, normalize_optional_text,
+        },
         user_service::NOTHING_TO_UPDATE,
     },
 };
@@ -35,6 +38,43 @@ pub const CONVERSION_SAME_AS_BASE: &str =
 pub const CONVERSION_SAME_DIMENSION: &str = "Đơn vị cùng nhóm với đơn vị chính được hệ thống tự \
      quy đổi theo tỉ lệ chuẩn; không cần khai báo";
 pub const CONVERSION_NOT_FOUND: &str = "Hàng hoá chưa khai báo quy đổi cho đơn vị này";
+pub const INVALID_MIN_STOCK: &str =
+    "Tồn tối thiểu phải lớn hơn 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân";
+pub const INVALID_REORDER_QTY: &str =
+    "Lượng đặt gợi ý phải lớn hơn 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân";
+pub const INVALID_EXPIRY_WARNING_DAYS: &str = "Số ngày cảnh báo hạn dùng phải từ 1 đến 3650";
+pub const INVALID_SHELF_LIFE: &str = "Số tháng hạn dùng phải từ 1 đến 600";
+
+/// Khớp `NUMERIC(18, 6)` của mức tồn, phải > 0.
+const STOCK_LEVEL_LIMIT: DecimalLimit = DecimalLimit {
+    max_scale: 6,
+    int_digits: 12,
+    allow_zero: false,
+};
+
+fn check_min_stock(value: Decimal) -> Result<Decimal, AppError> {
+    check_decimal(value, STOCK_LEVEL_LIMIT, INVALID_MIN_STOCK)
+}
+
+fn check_reorder_qty(value: Decimal) -> Result<Decimal, AppError> {
+    check_decimal(value, STOCK_LEVEL_LIMIT, INVALID_REORDER_QTY)
+}
+
+fn check_warning_days(days: i32) -> Result<i32, AppError> {
+    if (1..=3650).contains(&days) {
+        Ok(days)
+    } else {
+        Err(AppError::Validation(INVALID_EXPIRY_WARNING_DAYS.into()))
+    }
+}
+
+fn check_shelf_life(months: i32) -> Result<i32, AppError> {
+    if (1..=600).contains(&months) {
+        Ok(months)
+    } else {
+        Err(AppError::Validation(INVALID_SHELF_LIFE.into()))
+    }
+}
 
 /// Hàng hoá và bảng quy đổi của nó. Đơn vị chính không đổi sau khi tạo: tồn kho và chứng từ
 /// đều lưu theo đơn vị này.
@@ -98,6 +138,18 @@ impl<R: ItemRepo> ItemService<R> {
         } else {
             (false, false)
         };
+        let stock_levels = ItemStockLevels {
+            min_stock_qty_base: req.min_stock_qty_base.map(check_min_stock).transpose()?,
+            reorder_qty_base: req.reorder_qty_base.map(check_reorder_qty).transpose()?,
+            expiry_warning_days: req
+                .expiry_warning_days
+                .map(check_warning_days)
+                .transpose()?,
+            shelf_life_months: req.shelf_life_months.map(check_shelf_life).transpose()?,
+        };
+        if !is_stock_tracked && !stock_levels.is_empty() {
+            return Err(AppError::Validation(UNTRACKED_NO_STOCK_LEVELS.into()));
+        }
         let item = NewItem {
             code: normalize_code(&req.code, ITEM_CODE_MAX_CHARS)?,
             name: normalize_name(&req.name, ITEM_NAME_MAX_CHARS, ITEM_NAME_REQUIRED)?,
@@ -107,6 +159,7 @@ impl<R: ItemRepo> ItemService<R> {
             is_lot_managed,
             requires_qc,
             is_stock_tracked,
+            stock_levels,
         };
         let record = match self.repo.create(item, &actor.audit_id()).await? {
             ItemCreate::Done(record) => *record,
@@ -144,6 +197,22 @@ impl<R: ItemRepo> ItemService<R> {
             is_lot_managed: req.is_lot_managed,
             requires_qc: req.requires_qc,
             is_active: req.is_active,
+            min_stock_qty_base: req
+                .min_stock_qty_base
+                .map(|v| v.map(check_min_stock).transpose())
+                .transpose()?,
+            reorder_qty_base: req
+                .reorder_qty_base
+                .map(|v| v.map(check_reorder_qty).transpose())
+                .transpose()?,
+            expiry_warning_days: req
+                .expiry_warning_days
+                .map(|v| v.map(check_warning_days).transpose())
+                .transpose()?,
+            shelf_life_months: req
+                .shelf_life_months
+                .map(|v| v.map(check_shelf_life).transpose())
+                .transpose()?,
         };
         if patch.code.is_none()
             && patch.name.is_none()
@@ -152,6 +221,10 @@ impl<R: ItemRepo> ItemService<R> {
             && patch.is_lot_managed.is_none()
             && patch.requires_qc.is_none()
             && patch.is_active.is_none()
+            && patch.min_stock_qty_base.is_none()
+            && patch.reorder_qty_base.is_none()
+            && patch.expiry_warning_days.is_none()
+            && patch.shelf_life_months.is_none()
         {
             return Err(AppError::Validation(NOTHING_TO_UPDATE.into()));
         }
@@ -277,6 +350,7 @@ mod tests {
             is_lot_managed: true,
             requires_qc: true,
             is_stock_tracked: true,
+            stock_levels: ItemStockLevels::default(),
             is_active: true,
             primary_image: None,
             created_at: now,
@@ -351,6 +425,10 @@ mod tests {
                 is_lot_managed: None,
                 requires_qc: Some(false),
                 is_stock_tracked: None,
+                min_stock_qty_base: None,
+                reorder_qty_base: None,
+                expiry_warning_days: None,
+                shelf_life_months: None,
             },
         )
         .await
@@ -376,6 +454,10 @@ mod tests {
             is_lot_managed: lot,
             requires_qc: qc,
             is_stock_tracked: Some(false),
+            min_stock_qty_base: None,
+            reorder_qty_base: None,
+            expiry_warning_days: None,
+            shelf_life_months: None,
         };
         svc.create(grant(), &Actor::System, req(None, Some(false)))
             .await
@@ -405,6 +487,10 @@ mod tests {
             is_lot_managed: None,
             requires_qc: None,
             is_active: None,
+            min_stock_qty_base: None,
+            reorder_qty_base: None,
+            expiry_warning_days: None,
+            shelf_life_months: None,
         };
         svc.update(grant(), &Actor::System, Uuid::now_v7(), req(Some("")))
             .await
@@ -414,6 +500,73 @@ mod tests {
             svc.update(grant(), &Actor::System, Uuid::now_v7(), req(None)).await,
             Err(AppError::Validation(m)) if m == NOTHING_TO_UPDATE
         ));
+    }
+
+    #[tokio::test]
+    async fn stock_levels_are_checked_and_can_be_cleared() {
+        use std::str::FromStr;
+        let d = |s: &str| Decimal::from_str(s).unwrap();
+        let svc = ItemService::new(FakeItems::default(), PublicUrls::new("https://cdn.test"));
+        let create = |tracked: bool, min: Option<&str>, days: Option<i32>| CreateItemRequest {
+            code: "NL-002".into(),
+            name: "Niacinamide".into(),
+            alias: None,
+            item_type: ItemType::RawMaterial,
+            base_uom_id: Uuid::now_v7(),
+            is_lot_managed: None,
+            requires_qc: None,
+            is_stock_tracked: Some(tracked),
+            min_stock_qty_base: min.map(d),
+            reorder_qty_base: None,
+            expiry_warning_days: days,
+            shelf_life_months: None,
+        };
+        svc.create(
+            grant(),
+            &Actor::System,
+            create(true, Some("25.500"), Some(120)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            svc.repo.created.lock().unwrap()[0].stock_levels,
+            ItemStockLevels {
+                min_stock_qty_base: Some(d("25.5")),
+                reorder_qty_base: None,
+                expiry_warning_days: Some(120),
+                shelf_life_months: None,
+            }
+        );
+        for (min, days, message) in [
+            (Some("0"), None, INVALID_MIN_STOCK),
+            (Some("1.0000001"), None, INVALID_MIN_STOCK),
+            (None, Some(0), INVALID_EXPIRY_WARNING_DAYS),
+            (None, Some(3651), INVALID_EXPIRY_WARNING_DAYS),
+        ] {
+            assert!(matches!(
+                svc.create(grant(), &Actor::System, create(true, min, days)).await,
+                Err(AppError::Validation(m)) if m == message
+            ));
+        }
+        // Hàng không quản lý tồn kho (nước RO) không có mức tồn.
+        assert!(matches!(
+            svc.create(grant(), &Actor::System, create(false, Some("10"), None)).await,
+            Err(AppError::Validation(m)) if m == UNTRACKED_NO_STOCK_LEVELS
+        ));
+
+        // PATCH: `null` = bỏ đặt; chỉ đổi mức tồn vẫn là một thay đổi.
+        let patch: UpdateItemRequest = serde_json::from_value(serde_json::json!({
+            "min_stock_qty_base": null,
+            "reorder_qty_base": "100",
+        }))
+        .unwrap();
+        svc.update(grant(), &Actor::System, Uuid::now_v7(), patch)
+            .await
+            .unwrap();
+        let patches = svc.repo.patches.lock().unwrap();
+        assert_eq!(patches[0].min_stock_qty_base, Some(None));
+        assert_eq!(patches[0].reorder_qty_base, Some(Some(d("100"))));
+        assert_eq!(patches[0].expiry_warning_days, None);
     }
 
     async fn put(

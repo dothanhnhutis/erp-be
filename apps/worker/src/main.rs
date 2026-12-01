@@ -7,10 +7,12 @@
 //! - Mất kết nối RabbitMQ → kết nối lại với backoff 1s..30s; job vẫn nằm an toàn trong outbox/queue.
 //! - SIGTERM / Ctrl-C → ngừng nhận job mới, chờ job đang chạy ack/nack xong rồi thoát.
 //! - Chạy nhiều replica được: relay dùng `SKIP LOCKED`, queue chia đều message cho consumer.
+//! - Lịch chạy hằng ngày (cảnh báo kho, dọn thông báo cũ) chạy riêng, không phụ thuộc RabbitMQ.
 
 mod consumer;
 mod jobs;
 mod relay;
+mod scheduler;
 
 use std::{sync::Arc, time::Duration};
 
@@ -19,9 +21,11 @@ use application::{
     jobs::topics,
     services::{
         activation_service::ActivationService, notification::NotificationDispatcher,
-        password_reset_service::PasswordResetService,
+        password_reset_service::PasswordResetService, scheduled_job::DailyJobs,
+        stock::alert::alert_settings,
     },
 };
+use domain::entities::scheduled_job::DailySchedule;
 use infrastructure::{
     cache::connect::init_redis,
     mail::build_mailer,
@@ -29,7 +33,7 @@ use infrastructure::{
     postgres::pool::create_db_pool,
     repositories::{
         notification::PgNotificationRepo, password_token_repo::PgPasswordTokenRepo,
-        user_repo::PgUserRepo,
+        scheduled_job::PgScheduledJobRepo, user_repo::PgUserRepo,
     },
     storage::s3::S3Storage,
 };
@@ -75,7 +79,8 @@ async fn main() -> Result<()> {
             PgPasswordTokenRepo::new(pool.clone()),
         ),
         notifications: NotificationDispatcher::new(
-            PgNotificationRepo::new(pool.clone()),
+            PgNotificationRepo::new(pool.clone())
+                .with_alert_settings(alert_settings(&config.stock_alerts)),
             RedisNotificationPublisher::new(redis),
         ),
         mailer,
@@ -87,6 +92,13 @@ async fn main() -> Result<()> {
 
     let shutdown = shutdown_signal();
     tracing::info!(app_env = %config.app_env, "erp-worker bắt đầu");
+
+    let daily = DailyJobs::new(
+        PgScheduledJobRepo::new(pool.clone()),
+        DailySchedule::new(config.schedule.stock_alert_digest_at),
+        config.schedule.notification_retention_days,
+    );
+    let scheduler = tokio::spawn(scheduler::run(daily, shutdown.clone()));
 
     let mut backoff = MIN_BACKOFF;
     loop {
@@ -104,6 +116,8 @@ async fn main() -> Result<()> {
         }
     }
 
+    // Vòng lặp chỉ thoát khi có tín hiệu dừng → lịch chạy cũng đang dừng.
+    let _ = scheduler.await;
     pool.close().await;
     tracing::info!("erp-worker đã dừng");
     Ok(())

@@ -116,6 +116,23 @@ define_permissions! {
     StockCountDelete => STOCK_COUNT_DELETE : "Xoá phiếu kiểm kê nháp";
     StockCountPost   => STOCK_COUNT_POST   : "Xem tồn sổ + chênh lệch; ghi sổ, huỷ phiếu kiểm kê; nhận thông báo phiếu đã đếm xong";
 
+    InventoryPeriodClose => INVENTORY_PERIOD_CLOSE : "Khoá sổ kho theo tháng, mở lại kỳ khoá gần nhất; nhận thông báo kỳ được mở lại";
+
+    StockAlertReceive => STOCK_ALERT_RECEIVE : "Nhận thông báo cảnh báo kho hằng ngày (lô sắp / đã hết hạn, đến ngày kiểm lại, hàng dưới tồn tối thiểu)";
+
+    BomView    => BOM_VIEW    : "Xem công thức (BOM)";
+    BomCreate  => BOM_CREATE  : "Tạo công thức nháp, tạo version mới từ công thức có sẵn";
+    BomUpdate  => BOM_UPDATE  : "Sửa công thức nháp (pha, dòng), gửi duyệt";
+    BomDelete  => BOM_DELETE  : "Xoá công thức nháp";
+    BomApprove => BOM_APPROVE : "Duyệt / trả lại / ngưng công thức (người duyệt khác người lập); nhận thông báo công thức chờ duyệt";
+
+    ProductionOrderView     => PRODUCTION_ORDER_VIEW     : "Xem lệnh sản xuất";
+    ProductionOrderCreate   => PRODUCTION_ORDER_CREATE   : "Tạo lệnh sản xuất nháp";
+    ProductionOrderUpdate   => PRODUCTION_ORDER_UPDATE   : "Sửa lệnh sản xuất nháp; trả vật tư thừa về kho";
+    ProductionOrderDelete   => PRODUCTION_ORDER_DELETE   : "Xoá lệnh sản xuất nháp";
+    ProductionOrderRelease  => PRODUCTION_ORDER_RELEASE  : "Phát lệnh, giữ / nhả hàng cho lệnh, huỷ lệnh";
+    ProductionOrderComplete => PRODUCTION_ORDER_COMPLETE : "Nhập thành phẩm / bán thành phẩm và hoàn thành lệnh (kèm đối chiếu bao bì)";
+
     LabelPrint        => LABEL_PRINT         : "In nhãn thùng, nhãn trạng thái QC của lô, nhãn vị trí (in lại phải ghi lý do)";
 }
 

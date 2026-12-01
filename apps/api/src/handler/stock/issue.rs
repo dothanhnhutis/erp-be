@@ -25,7 +25,7 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /stock-issues?page=&page_size=&q=&status=&issue_type=&vendor_id=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
+/// `GET /stock-issues?page=&page_size=&q=&status=&issue_type=&vendor_id=&production_order_id=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
 pub async fn list_stock_issues_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockIssueView>,
@@ -131,6 +131,22 @@ pub async fn delete_stock_issue_line_handler(
         .delete_line(granted, &actor, id, line_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /stock-issues/{id}/lines/{line_id}/verify` — người kiểm cân xác nhận dòng (phiếu nháp;
+/// khác người lập phiếu → không thì 422). Sửa dòng sau đó phải kiểm lại.
+pub async fn verify_stock_issue_line_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<StockIssueUpdate>,
+    ValidPath((id, line_id)): ValidPath<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .stock_issue_service
+            .verify_line(granted, &actor, id, line_id)
+            .await?,
+    ))
 }
 
 /// `POST /stock-issues/{id}/post` — DRAFT → POSTED (trừ tồn). Lô / vị trí không còn hợp luật →

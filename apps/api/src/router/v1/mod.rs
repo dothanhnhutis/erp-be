@@ -1,6 +1,7 @@
 mod auth;
 mod item;
 mod notification;
+mod production;
 mod purchasing;
 mod role;
 mod stock;
@@ -43,11 +44,20 @@ where
             stock::create_stock_adjustment_routes(),
         )
         .nest("/stock-counts", stock::create_stock_count_routes())
+        .nest(
+            "/inventory-periods",
+            stock::create_inventory_period_routes(),
+        )
         .nest("/packages", stock::create_package_routes())
         .nest("/labels", stock::create_label_routes())
         .nest(
             "/goods-receipts",
             stock::create_goods_receipt_routes(state.clone()),
+        )
+        .nest("/boms", production::create_bom_routes())
+        .nest(
+            "/production-orders",
+            production::create_production_order_routes(),
         )
         .nest("/notifications", notification::create_notification_routes())
         .nest("/auth", auth::create_private_routes())

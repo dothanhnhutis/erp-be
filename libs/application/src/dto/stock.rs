@@ -288,6 +288,16 @@ pub struct UpdateLotRequest {
 pub struct LotQcRequest {
     #[validate(length(max = 1000, message = "Ghi chú QC tối đa 1000 ký tự"))]
     pub notes: Option<String>,
+    /// Chỉ khi duyệt: ngày kiểm lại (sau hôm nay). Vắng = lô không có ngày kiểm lại.
+    pub retest_date: Option<NaiveDate>,
+}
+
+/// `PUT /lots/{id}/retest-date`: `{"retest_date": "2027-06-01"}` đặt, `{"retest_date": null}` bỏ.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct RetestDateRequest {
+    #[serde(default, deserialize_with = "nullable")]
+    pub retest_date: Option<Option<NaiveDate>>,
 }
 
 /// `POST /vendor-lots`. `vendor_id` vắng = mua trực tiếp / tiểu ngạch.
@@ -389,6 +399,10 @@ pub struct BalanceResponse {
     pub lot: LotSummaryResponse,
     pub bin: StockBinResponse,
     pub qty_base: Decimal,
+    /// Đang giữ cho lệnh sản xuất.
+    pub reserved_qty_base: Decimal,
+    /// Còn xuất được cho chứng từ khác = tồn − đang giữ.
+    pub available_qty_base: Decimal,
     pub unit_cost_vnd: Decimal,
     pub value_vnd: Decimal,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -402,6 +416,8 @@ impl From<BalanceRecord> for BalanceResponse {
             lot: b.lot.into(),
             bin: b.bin.into(),
             qty_base: b.qty_base.normalize(),
+            reserved_qty_base: b.reserved_qty_base.normalize(),
+            available_qty_base: (b.qty_base - b.reserved_qty_base).normalize(),
             unit_cost_vnd: b.unit_cost_vnd.normalize(),
             value_vnd: b.value_vnd.normalize(),
             updated_at: b.updated_at,
@@ -606,6 +622,11 @@ pub struct LotResponse {
     pub rejected_at: Option<DateTime<Utc>>,
     pub rejected_by: Option<UserRefResponse>,
     pub qc_notes: Option<String>,
+    /// Ngày kiểm lại (QC đặt lúc duyệt); quá ngày chỉ cảnh báo, không chặn xuất.
+    pub retest_date: Option<NaiveDate>,
+    /// NSX của lô tự sản xuất (lô mua về: xem `vendor_lot`).
+    pub mfg_date: Option<NaiveDate>,
+    /// Hạn dùng: của lô tự sản xuất, không thì theo lô NCC.
     pub expiry_date: Option<PartialDate>,
     pub is_expired: bool,
     /// Tổng tồn mọi vị trí.
@@ -633,6 +654,8 @@ impl From<LotRecord> for LotResponse {
             rejected_at: l.rejected_at,
             rejected_by: l.rejected_by.map(Into::into),
             qc_notes: l.qc_notes,
+            retest_date: l.retest_date,
+            mfg_date: l.mfg_date,
             expiry_date: l.expiry,
             is_expired: l.is_expired,
             qty_base: l.qty_base.normalize(),

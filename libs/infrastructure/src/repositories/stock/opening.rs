@@ -1074,6 +1074,9 @@ impl StockOpeningRepo for PgStockOpeningRepo {
                 qc_by: user_id,
                 qc_notes: (*status != LotStatus::Quarantine).then_some(qc_notes.as_str()),
                 created_note: &qc_notes,
+                mfg_date: None,
+                expiry_date: None,
+                production_order_id: None,
             };
             let lot_id = match line.lot_code.as_deref() {
                 Some(code) => match lot_by_code.get(code) {

@@ -22,6 +22,16 @@ pub enum NotificationType {
     LotRejected,
     /// Phiếu kiểm kê đã đếm đủ mọi dòng → chờ ghi sổ.
     StockCountCounted,
+    /// Kỳ kho đã khoá được mở lại → số liệu kỳ có thể đổi, cần khoá lại.
+    InventoryPeriodReopened,
+    /// Hằng ngày: lô sắp / đã hết hạn, đến ngày kiểm lại, hàng dưới tồn tối thiểu.
+    StockAlertDigest,
+    /// Công thức vừa được gửi duyệt.
+    BomPendingApproval,
+    /// Lệnh SX vừa được phát → kho chuẩn bị nguyên vật liệu.
+    ProductionOrderReleased,
+    /// Phát lệnh / giữ hàng còn thiếu nguyên vật liệu → mua hàng.
+    ProductionShortage,
 }
 
 impl NotificationType {
@@ -31,6 +41,11 @@ impl NotificationType {
         NotificationType::LotReleased,
         NotificationType::LotRejected,
         NotificationType::StockCountCounted,
+        NotificationType::InventoryPeriodReopened,
+        NotificationType::StockAlertDigest,
+        NotificationType::BomPendingApproval,
+        NotificationType::ProductionOrderReleased,
+        NotificationType::ProductionShortage,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -40,6 +55,11 @@ impl NotificationType {
             NotificationType::LotReleased => "LOT_RELEASED",
             NotificationType::LotRejected => "LOT_REJECTED",
             NotificationType::StockCountCounted => "STOCK_COUNT_COUNTED",
+            NotificationType::InventoryPeriodReopened => "INVENTORY_PERIOD_REOPENED",
+            NotificationType::StockAlertDigest => "STOCK_ALERT_DIGEST",
+            NotificationType::BomPendingApproval => "BOM_PENDING_APPROVAL",
+            NotificationType::ProductionOrderReleased => "PRODUCTION_ORDER_RELEASED",
+            NotificationType::ProductionShortage => "PRODUCTION_SHORTAGE",
         }
     }
 
@@ -51,6 +71,15 @@ impl NotificationType {
             NotificationType::LotReleased => "Lô đã được QC duyệt (cần cất hàng)",
             NotificationType::LotRejected => "Lô không đạt QC",
             NotificationType::StockCountCounted => "Phiếu kiểm kê đã đếm xong (chờ ghi sổ)",
+            NotificationType::InventoryPeriodReopened => "Kỳ kho đã khoá được mở lại",
+            NotificationType::StockAlertDigest => {
+                "Cảnh báo kho hằng ngày (hết hạn, kiểm lại, tồn tối thiểu)"
+            }
+            NotificationType::BomPendingApproval => "Công thức (BOM) chờ duyệt",
+            NotificationType::ProductionOrderReleased => {
+                "Lệnh sản xuất đã phát (chuẩn bị nguyên vật liệu)"
+            }
+            NotificationType::ProductionShortage => "Lệnh sản xuất thiếu nguyên vật liệu",
         }
     }
 
@@ -64,26 +93,43 @@ impl NotificationType {
                 &[codes::STOCK_TRANSFER_CREATE, codes::PURCHASE_ORDER_CREATE]
             }
             NotificationType::StockCountCounted => &[codes::STOCK_COUNT_POST],
+            NotificationType::InventoryPeriodReopened => &[codes::INVENTORY_PERIOD_CLOSE],
+            NotificationType::StockAlertDigest => &[codes::STOCK_ALERT_RECEIVE],
+            NotificationType::BomPendingApproval => &[codes::BOM_APPROVE],
+            NotificationType::ProductionOrderReleased => &[codes::STOCK_ISSUE_CREATE],
+            NotificationType::ProductionShortage => &[codes::PURCHASE_ORDER_CREATE],
         }
     }
 
+    /// Mức độ mặc định; nội dung có thể nâng lên (vd cảnh báo kho có lô đã hết hạn → CRITICAL).
     pub fn severity(self) -> Severity {
         match self {
             NotificationType::LotQcPending => Severity::Warning,
             NotificationType::PoConfirmed
             | NotificationType::LotReleased
-            | NotificationType::StockCountCounted => Severity::Info,
-            NotificationType::LotRejected => Severity::Warning,
+            | NotificationType::StockCountCounted
+            | NotificationType::BomPendingApproval
+            | NotificationType::ProductionOrderReleased => Severity::Info,
+            NotificationType::LotRejected
+            | NotificationType::InventoryPeriodReopened
+            | NotificationType::StockAlertDigest
+            | NotificationType::ProductionShortage => Severity::Warning,
         }
     }
 
     /// Gửi email khi người nhận chưa chọn bật / tắt cho loại này.
     pub fn email_by_default(self) -> bool {
         match self {
-            NotificationType::LotQcPending | NotificationType::LotRejected => true,
+            NotificationType::LotQcPending
+            | NotificationType::LotRejected
+            | NotificationType::InventoryPeriodReopened
+            | NotificationType::StockAlertDigest
+            | NotificationType::BomPendingApproval
+            | NotificationType::ProductionShortage => true,
             NotificationType::PoConfirmed
             | NotificationType::LotReleased
-            | NotificationType::StockCountCounted => false,
+            | NotificationType::StockCountCounted
+            | NotificationType::ProductionOrderReleased => false,
         }
     }
 
@@ -143,6 +189,12 @@ pub enum NotificationEntity {
     StockOpening,
     PurchaseOrder,
     StockCount,
+    /// Dòng lịch sử khoá / mở lại kỳ (`inventory_period_events`).
+    InventoryPeriod,
+    /// Một lần chạy cảnh báo kho hằng ngày (id sinh lúc lên lịch, không có bảng riêng).
+    StockAlert,
+    Bom,
+    ProductionOrder,
 }
 
 impl NotificationEntity {
@@ -153,17 +205,27 @@ impl NotificationEntity {
             NotificationEntity::StockOpening => "STOCK_OPENING",
             NotificationEntity::PurchaseOrder => "PURCHASE_ORDER",
             NotificationEntity::StockCount => "STOCK_COUNT",
+            NotificationEntity::InventoryPeriod => "INVENTORY_PERIOD",
+            NotificationEntity::StockAlert => "STOCK_ALERT",
+            NotificationEntity::Bom => "BOM",
+            NotificationEntity::ProductionOrder => "PRODUCTION_ORDER",
         }
     }
 
     /// Đường dẫn trang chứng từ trên erp-web (giống đường dẫn API), dùng cho link trong email.
+    /// Kỳ kho: trang danh sách kỳ (id là dòng lịch sử, không phải đường dẫn của kỳ). Cảnh báo
+    /// kho: trang cảnh báo (id chỉ là lần chạy).
     pub fn web_path(self, id: Uuid) -> String {
         let base = match self {
+            NotificationEntity::InventoryPeriod => return "/inventory-periods".to_owned(),
+            NotificationEntity::StockAlert => return "/stock/alerts".to_owned(),
             NotificationEntity::Lot => "lots",
             NotificationEntity::GoodsReceipt => "goods-receipts",
             NotificationEntity::StockOpening => "stock-openings",
             NotificationEntity::PurchaseOrder => "purchase-orders",
             NotificationEntity::StockCount => "stock-counts",
+            NotificationEntity::Bom => "boms",
+            NotificationEntity::ProductionOrder => "production-orders",
         };
         format!("/{base}/{id}")
     }
@@ -178,6 +240,10 @@ impl std::str::FromStr for NotificationEntity {
             "STOCK_OPENING" => Ok(NotificationEntity::StockOpening),
             "PURCHASE_ORDER" => Ok(NotificationEntity::PurchaseOrder),
             "STOCK_COUNT" => Ok(NotificationEntity::StockCount),
+            "INVENTORY_PERIOD" => Ok(NotificationEntity::InventoryPeriod),
+            "STOCK_ALERT" => Ok(NotificationEntity::StockAlert),
+            "BOM" => Ok(NotificationEntity::Bom),
+            "PRODUCTION_ORDER" => Ok(NotificationEntity::ProductionOrder),
             other => Err(DomainError::InvalidNotificationEntity(other.to_owned())),
         }
     }
@@ -240,6 +306,11 @@ mod tests {
             NotificationEntity::GoodsReceipt,
             NotificationEntity::StockOpening,
             NotificationEntity::PurchaseOrder,
+            NotificationEntity::StockCount,
+            NotificationEntity::InventoryPeriod,
+            NotificationEntity::StockAlert,
+            NotificationEntity::Bom,
+            NotificationEntity::ProductionOrder,
         ] {
             assert_eq!(NotificationEntity::from_str(e.as_str()).unwrap(), e);
         }
@@ -261,6 +332,22 @@ mod tests {
         assert_eq!(
             NotificationEntity::GoodsReceipt.web_path(id),
             format!("/goods-receipts/{id}")
+        );
+        assert_eq!(
+            NotificationEntity::InventoryPeriod.web_path(id),
+            "/inventory-periods"
+        );
+        assert_eq!(NotificationEntity::StockAlert.web_path(id), "/stock/alerts");
+        assert_eq!(
+            NotificationEntity::ProductionOrder.web_path(id),
+            format!("/production-orders/{id}")
+        );
+        assert!(NotificationType::BomPendingApproval.received_by(|c| c == codes::BOM_APPROVE));
+        assert!(
+            NotificationType::ProductionShortage.received_by(|c| c == codes::PURCHASE_ORDER_CREATE)
+        );
+        assert!(
+            NotificationType::StockAlertDigest.received_by(|c| c == codes::STOCK_ALERT_RECEIVE)
         );
         assert!(NotificationType::LotQcPending.received_by(|c| c == codes::LOT_QC));
         assert!(!NotificationType::PoConfirmed.received_by(|c| c == codes::LOT_QC));

@@ -2,15 +2,21 @@ use domain::{
     errors::DomainError,
     repositories::{
         CHK_ROLES_SYSTEM_PROTECTED, FK_ROLE_PERMISSIONS_PERMISSION, FK_USER_ROLES_ROLE, RepoError,
+        bom::{CHK_BOM_LINES_NO_CYCLE, CHK_BOMS_APPROVER, EX_BOMS_ACTIVE_PERIOD},
         goods_receipt::{
             CHK_GOODS_RECEIPTS_INVOICE, CHK_GOODS_RECEIPTS_SELLER, CHK_GOODS_RECEIPTS_VND_RATE,
             UQ_GOODS_RECEIPTS_GR_NUMBER,
         },
+        inventory_period::CHK_INVENTORY_MOVEMENTS_PERIOD_CLOSED,
         item::{
-            CHK_ITEMS_UNTRACKED_NO_LOT_QC, CHK_UOMS_SYSTEM_PROTECTED, FK_CONVERSIONS_ITEM,
+            CHK_ITEMS_UNTRACKED_NO_LOT_QC, CHK_ITEMS_UNTRACKED_NO_SHELF_LIFE,
+            CHK_ITEMS_UNTRACKED_NO_STOCK_LEVELS, CHK_UOMS_SYSTEM_PROTECTED, FK_CONVERSIONS_ITEM,
             FK_CONVERSIONS_UOM, FK_ITEMS_BASE_UOM, UQ_ITEMS_CODE, UQ_UOMS_CODE,
         },
         item_file::{CHK_ITEM_DOCUMENTS_EXPIRES_ON, FK_ITEM_DOCUMENTS_VENDOR},
+        production::{
+            CHK_LOTS_OWN_DATES, CHK_STOCK_BALANCES_RESERVED, UQ_PRODUCTION_ORDERS_BATCH_NO,
+        },
         purchasing::{
             CHK_PURCHASE_ORDERS_EXPECTED_DELIVERY_DATE, CHK_PURCHASE_ORDERS_VND_RATE,
             FK_PURCHASE_ORDER_LINES_ITEM, FK_PURCHASE_ORDER_LINES_UOM, FK_PURCHASE_ORDERS_VENDOR,
@@ -22,7 +28,8 @@ use domain::{
             CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG, UQ_VENDOR_LOTS_ITEM_VENDOR_CODE,
         },
         stock_issue::{
-            CHK_STOCK_ISSUES_BATCH_REF, CHK_STOCK_ISSUES_RETURN_VENDOR, FK_STOCK_ISSUES_VENDOR,
+            CHK_STOCK_ISSUES_PRODUCTION_ORDER, CHK_STOCK_ISSUES_RETURN_VENDOR,
+            FK_STOCK_ISSUES_PRODUCTION_ORDER, FK_STOCK_ISSUES_VENDOR,
         },
         stock_opening::UQ_LOTS_LOT_CODE,
         warehouse::{
@@ -34,7 +41,7 @@ use domain::{
 use thiserror::Error;
 
 use crate::services::stock::{
-    issue::{BATCH_REF_REQUIRED, RETURN_TARGET_REQUIRED},
+    issue::{PRODUCTION_ORDER_RULE, RETURN_TARGET_REQUIRED},
     receipt::{INVOICE_CHECK_FAILED, SELLER_REQUIRED},
     vendor_lot::EXPIRY_NOT_AFTER_MFG,
 };
@@ -56,6 +63,21 @@ pub const UOM_NOT_FOUND: &str = "Không tìm thấy đơn vị tính";
 
 /// Hàng không quản lý tồn kho (vd nước RO) bật theo lô / kiểm nhập.
 pub const UNTRACKED_NO_LOT_QC: &str = "Hàng không quản lý tồn kho không theo lô và không kiểm nhập";
+pub const UNTRACKED_NO_STOCK_LEVELS: &str = "Hàng không quản lý tồn kho không đặt được tồn tối \
+     thiểu, lượng đặt gợi ý, số ngày cảnh báo hạn dùng và số tháng hạn dùng";
+
+pub const UNTRACKED_NO_SHELF_LIFE: &str =
+    "Hàng không quản lý tồn kho không đặt được số tháng hạn dùng";
+pub const STOCK_RESERVED: &str = "Hàng đang được giữ cho lệnh sản xuất (hoặc vừa bị chứng từ khác \
+     lấy); nhả phần giữ ở lệnh sản xuất hoặc tải lại rồi thử lại";
+pub const LOT_HAS_OWN_DATES: &str =
+    "Lô tự sản xuất có NSX / hạn dùng riêng, không gắn lô nhà cung cấp được";
+pub const BOM_CYCLE: &str =
+    "Công thức tạo vòng lặp: một thành phần (ở cấp nào đó) lại dùng chính hàng ra";
+pub const BOM_PERIOD_OVERLAP: &str = "Đã có công thức đang dùng của hàng này chồng khoảng hiệu \
+     lực; ngưng công thức đó hoặc đổi ngày hiệu lực";
+pub const BOM_SELF_APPROVAL: &str = "Người duyệt công thức phải khác người lập";
+pub const BATCH_NO_TAKEN: &str = "Số lô ra đã được dùng (lô có sẵn hoặc lệnh sản xuất khác)";
 
 /// Số vượt độ chính xác của cột (vd tổng tiền phiếu do trigger cộng dồn).
 pub const NUMERIC_OVERFLOW: &str = "Số lượng hoặc số tiền vượt giới hạn cho phép";
@@ -67,6 +89,8 @@ pub const DOCUMENT_EXPIRES_BEFORE_ISSUED: &str =
 pub const STOCK_INSUFFICIENT: &str =
     "Không đủ tồn kho (hàng vừa được chứng từ khác xuất / chuyển); hãy tải lại rồi thử lại";
 pub const ITEM_NOT_STOCK_TRACKED: &str = "Hàng hoá không quản lý tồn kho, không ghi sổ kho được";
+pub const PERIOD_CLOSED: &str = "Ngày chứng từ thuộc kỳ kho đã khoá sổ; chọn ngày trong kỳ đang \
+     mở, hoặc nhờ kế toán mở lại kỳ";
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -124,6 +148,13 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidIssueType(m)
             | DomainError::InvalidAdjustmentReason(m)
             | DomainError::InvalidCountStatus(m)
+            | DomainError::InvalidPeriodMonth(m)
+            | DomainError::InvalidPeriodStatus(m)
+            | DomainError::InvalidPeriodAction(m)
+            | DomainError::InvalidProductionType(m)
+            | DomainError::InvalidBomStatus(m)
+            | DomainError::InvalidProductionOrderStatus(m)
+            | DomainError::InvalidReservationStatus(m)
             | DomainError::InvalidPasswordTokenType(m)
             | DomainError::RevokedPasswordToken(m) => AppError::Validation(m),
             DomainError::Conflict(m) => AppError::Conflict(m),
@@ -155,6 +186,7 @@ impl From<RepoError> for AppError {
                     UQ_LOTS_LOT_CODE => {
                         "Mã lô vừa được chứng từ khác ghi sổ; hãy đổi mã lô hoặc tải lại phiếu"
                     }
+                    UQ_PRODUCTION_ORDERS_BATCH_NO => BATCH_NO_TAKEN,
                     _ => "Dữ liệu đã tồn tại",
                 };
                 AppError::Conflict(msg.into())
@@ -174,6 +206,7 @@ impl From<RepoError> for AppError {
                     | FK_PURCHASE_ORDERS_VENDOR
                     | FK_ITEM_DOCUMENTS_VENDOR
                     | FK_STOCK_ISSUES_VENDOR => "Nhà cung cấp không tồn tại",
+                    FK_STOCK_ISSUES_PRODUCTION_ORDER => "Lệnh sản xuất không tồn tại",
                     _ => "Tham chiếu không hợp lệ",
                 };
                 AppError::Validation(msg.into())
@@ -190,6 +223,28 @@ impl From<RepoError> for AppError {
             RepoError::CheckViolation(c) if c == CHK_ITEMS_UNTRACKED_NO_LOT_QC => {
                 AppError::Validation(UNTRACKED_NO_LOT_QC.into())
             }
+            RepoError::CheckViolation(c) if c == CHK_ITEMS_UNTRACKED_NO_STOCK_LEVELS => {
+                AppError::Validation(UNTRACKED_NO_STOCK_LEVELS.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_ITEMS_UNTRACKED_NO_SHELF_LIFE => {
+                AppError::Validation(UNTRACKED_NO_SHELF_LIFE.into())
+            }
+            // Lớp chặn cuối của giữ hàng: chứng từ khác lấy vào phần lệnh SX đang giữ.
+            RepoError::CheckViolation(c) if c == CHK_STOCK_BALANCES_RESERVED => {
+                AppError::Conflict(STOCK_RESERVED.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_LOTS_OWN_DATES => {
+                AppError::Validation(LOT_HAS_OWN_DATES.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_BOM_LINES_NO_CYCLE => {
+                AppError::Validation(BOM_CYCLE.into())
+            }
+            RepoError::CheckViolation(c) if c == EX_BOMS_ACTIVE_PERIOD => {
+                AppError::Conflict(BOM_PERIOD_OVERLAP.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_BOMS_APPROVER => {
+                AppError::Conflict(BOM_SELF_APPROVAL.into())
+            }
             RepoError::CheckViolation(c)
                 if c == CHK_PURCHASE_ORDERS_VND_RATE || c == CHK_GOODS_RECEIPTS_VND_RATE =>
             {
@@ -204,9 +259,9 @@ impl From<RepoError> for AppError {
             RepoError::CheckViolation(c) if c == CHK_GOODS_RECEIPTS_SELLER => {
                 AppError::Validation(SELLER_REQUIRED.into())
             }
-            // Sửa phiếu xuất làm thiếu số lô sản xuất / bên nhận hàng trả.
-            RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_BATCH_REF => {
-                AppError::Validation(BATCH_REF_REQUIRED.into())
+            // Xuất sản xuất thiếu lệnh / loại khác gắn lệnh; sửa phiếu làm thiếu bên nhận hàng trả.
+            RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_PRODUCTION_ORDER => {
+                AppError::Validation(PRODUCTION_ORDER_RULE.into())
             }
             RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_RETURN_VENDOR => {
                 AppError::Validation(RETURN_TARGET_REQUIRED.into())
@@ -223,6 +278,9 @@ impl From<RepoError> for AppError {
             }
             RepoError::CheckViolation(c) if c == CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED => {
                 AppError::Validation(ITEM_NOT_STOCK_TRACKED.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_INVENTORY_MOVEMENTS_PERIOD_CLOSED => {
+                AppError::Conflict(PERIOD_CLOSED.into())
             }
             RepoError::CheckViolation(c) => AppError::Internal(format!("vi phạm ràng buộc {c}")),
             RepoError::NumericOverflow => AppError::Validation(NUMERIC_OVERFLOW.into()),

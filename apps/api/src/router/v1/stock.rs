@@ -16,6 +16,10 @@ use crate::{
                 list_stock_adjustments_handler, post_stock_adjustment_handler,
                 update_stock_adjustment_handler, update_stock_adjustment_line_handler,
             },
+            alert::{
+                alert_summary_handler, expiring_alerts_handler, low_stock_alerts_handler,
+                retest_due_alerts_handler,
+            },
             count::{
                 add_stock_count_line_handler, cancel_stock_count_handler,
                 create_stock_count_handler, delete_stock_count_handler, get_stock_count_handler,
@@ -28,10 +32,11 @@ use crate::{
                 delete_stock_issue_line_handler, get_stock_issue_handler,
                 list_stock_issues_handler, pick_suggestions_handler, post_stock_issue_handler,
                 update_stock_issue_handler, update_stock_issue_line_handler,
+                verify_stock_issue_line_handler,
             },
             lot::{
                 get_lot_handler, hold_lot_handler, list_lots_handler, reject_lot_handler,
-                release_lot_handler, update_lot_handler,
+                release_lot_handler, set_lot_retest_date_handler, update_lot_handler,
             },
             opening::{
                 add_stock_opening_line_handler, cancel_stock_opening_handler,
@@ -43,6 +48,10 @@ use crate::{
             package::{
                 list_lot_packages_handler, print_labels_handler, replace_lot_packages_handler,
                 scan_package_handler,
+            },
+            period::{
+                close_inventory_period_handler, get_inventory_period_handler,
+                list_inventory_periods_handler, reopen_inventory_period_handler,
             },
             query::{
                 list_balances_handler, list_movements_handler, stock_card_handler,
@@ -75,7 +84,8 @@ use crate::{
     state::AppState,
 };
 
-/// `/stock`: tồn hiện tại, sổ kho, thẻ kho, nhập – xuất – tồn, gợi ý lô xuất (chỉ đọc).
+/// `/stock`: tồn hiện tại, sổ kho, thẻ kho, nhập – xuất – tồn, gợi ý lô xuất, cảnh báo kho
+/// (chỉ đọc).
 pub fn create_stock_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -87,6 +97,10 @@ where
         .route("/items/{item_id}/card", get(stock_card_handler))
         .route("/summary", get(stock_summary_handler))
         .route("/pick-suggestions", post(pick_suggestions_handler))
+        .route("/alerts/expiring", get(expiring_alerts_handler))
+        .route("/alerts/retest-due", get(retest_due_alerts_handler))
+        .route("/alerts/low-stock", get(low_stock_alerts_handler))
+        .route("/alerts/summary", get(alert_summary_handler))
 }
 
 /// `/lots`: lô nội bộ (sinh ra khi ghi sổ phiếu nhập / tồn đầu kỳ) + QC.
@@ -101,6 +115,7 @@ where
         .route("/{id}/release", post(release_lot_handler))
         .route("/{id}/reject", post(reject_lot_handler))
         .route("/{id}/hold", post(hold_lot_handler))
+        .route("/{id}/retest-date", put(set_lot_retest_date_handler))
         .route(
             "/{id}/packages",
             get(list_lot_packages_handler).put(replace_lot_packages_handler),
@@ -228,6 +243,10 @@ where
             "/{id}/lines/{line_id}",
             patch(update_stock_issue_line_handler).delete(delete_stock_issue_line_handler),
         )
+        .route(
+            "/{id}/lines/{line_id}/verify",
+            post(verify_stock_issue_line_handler),
+        )
         .route("/{id}/post", post(post_stock_issue_handler))
         .route("/{id}/cancel", post(cancel_stock_issue_handler))
 }
@@ -284,6 +303,19 @@ where
         )
         .route("/{id}/post", post(post_stock_count_handler))
         .route("/{id}/cancel", post(cancel_stock_count_handler))
+}
+
+/// `/inventory-periods`: khoá sổ kho theo tháng (`{period}` = `YYYY-MM`).
+pub fn create_inventory_period_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route("/", get(list_inventory_periods_handler))
+        .route("/{period}", get(get_inventory_period_handler))
+        .route("/{period}/close", post(close_inventory_period_handler))
+        .route("/{period}/reopen", post(reopen_inventory_period_handler))
 }
 
 /// `/goods-receipts`: phiếu nhập kho (theo PO / mua trực tiếp) + dòng + ghi sổ / huỷ + file hoá đơn.

@@ -229,10 +229,14 @@ pub enum MovementType {
     ReturnOut,
     Scrap,
     Adjustment,
+    /// Nhập lô ra của lệnh sản xuất.
+    ProductionIn,
+    /// Trả vật tư thừa của lệnh sản xuất về kho.
+    ProductionReturn,
 }
 
 impl MovementType {
-    pub const ALL: [MovementType; 8] = [
+    pub const ALL: [MovementType; 10] = [
         MovementType::Opening,
         MovementType::Receipt,
         MovementType::TransferOut,
@@ -241,6 +245,8 @@ impl MovementType {
         MovementType::ReturnOut,
         MovementType::Scrap,
         MovementType::Adjustment,
+        MovementType::ProductionIn,
+        MovementType::ProductionReturn,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -253,6 +259,8 @@ impl MovementType {
             MovementType::ReturnOut => "RETURN_OUT",
             MovementType::Scrap => "SCRAP",
             MovementType::Adjustment => "ADJUSTMENT",
+            MovementType::ProductionIn => "PRODUCTION_IN",
+            MovementType::ProductionReturn => "PRODUCTION_RETURN",
         }
     }
 }
@@ -278,16 +286,22 @@ pub enum StockDocKind {
     Issue,
     Count,
     Adjustment,
+    /// Phiếu nhập thành phẩm (`production_receipts`).
+    ProductionReceipt,
+    /// Phiếu trả vật tư thừa của lệnh sản xuất (`production_returns`).
+    ProductionReturn,
 }
 
 impl StockDocKind {
-    pub const ALL: [StockDocKind; 6] = [
+    pub const ALL: [StockDocKind; 8] = [
         StockDocKind::Opening,
         StockDocKind::GoodsReceipt,
         StockDocKind::Transfer,
         StockDocKind::Issue,
         StockDocKind::Count,
         StockDocKind::Adjustment,
+        StockDocKind::ProductionReceipt,
+        StockDocKind::ProductionReturn,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -298,6 +312,8 @@ impl StockDocKind {
             StockDocKind::Issue => "ISSUE",
             StockDocKind::Count => "COUNT",
             StockDocKind::Adjustment => "ADJUSTMENT",
+            StockDocKind::ProductionReceipt => "PRODUCTION_RECEIPT",
+            StockDocKind::ProductionReturn => "PRODUCTION_RETURN",
         }
     }
 }
@@ -449,12 +465,16 @@ pub struct LotRecord {
     pub rejected_at: Option<DateTime<Utc>>,
     pub rejected_by: Option<UserRef>,
     pub qc_notes: Option<String>,
-    /// Hạn dùng (theo lô NCC).
+    /// Ngày kiểm lại do QC đặt lúc duyệt; quá ngày chỉ cảnh báo, không chặn xuất.
+    pub retest_date: Option<NaiveDate>,
+    /// Ngày sản xuất của lô tự sản xuất (lô mua về: xem lô NCC).
+    pub mfg_date: Option<NaiveDate>,
+    /// Hạn dùng: của lô tự sản xuất, không thì theo lô NCC.
     pub expiry: Option<PartialDate>,
     pub is_expired: bool,
     /// Tổng tồn mọi vị trí.
     pub qty_base: Decimal,
-    /// Chứng từ tạo ra lô (phiếu nhập / tồn đầu kỳ).
+    /// Chứng từ tạo ra lô (phiếu nhập / tồn đầu kỳ / nhập thành phẩm).
     pub source: Option<StockDocRef>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -497,6 +517,8 @@ pub struct BalanceRecord {
     pub lot: LotSummary,
     pub bin: StockBinRef,
     pub qty_base: Decimal,
+    /// Đang giữ cho lệnh sản xuất (chứng từ khác không lấy được phần này).
+    pub reserved_qty_base: Decimal,
     pub unit_cost_vnd: Decimal,
     pub value_vnd: Decimal,
     pub updated_at: DateTime<Utc>,
@@ -620,7 +642,7 @@ mod tests {
         }
         assert!(StockDocStatus::from_str("COUNTING").is_err());
         assert!(LotStatus::from_str("released").is_err());
-        assert!(MovementType::from_str("PRODUCTION_IN").is_err());
+        assert!(MovementType::from_str("PRODUCTION").is_err());
     }
 
     #[test]

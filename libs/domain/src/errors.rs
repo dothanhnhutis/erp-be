@@ -75,6 +75,27 @@ pub enum DomainError {
     #[error("Trạng thái phiếu kiểm kê không hợp lệ: {0}")]
     InvalidCountStatus(String),
 
+    #[error("Kỳ kho không hợp lệ (định dạng YYYY-MM): {0}")]
+    InvalidPeriodMonth(String),
+
+    #[error("Trạng thái kỳ kho không hợp lệ: {0}")]
+    InvalidPeriodStatus(String),
+
+    #[error("Thao tác kỳ kho không hợp lệ: {0}")]
+    InvalidPeriodAction(String),
+
+    #[error("Loại sản xuất không hợp lệ: {0}")]
+    InvalidProductionType(String),
+
+    #[error("Trạng thái công thức không hợp lệ: {0}")]
+    InvalidBomStatus(String),
+
+    #[error("Trạng thái lệnh sản xuất không hợp lệ: {0}")]
+    InvalidProductionOrderStatus(String),
+
+    #[error("Trạng thái giữ hàng không hợp lệ: {0}")]
+    InvalidReservationStatus(String),
+
     #[error("Password token không hợp lệ: {0}")]
     InvalidPasswordTokenType(String),
 
