@@ -2061,6 +2061,21 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         if locked.status != StockDocStatus::Posted {
             return Ok(GrWrite::WrongStatus(locked.status));
         }
+        // Hoá đơn NCC gửi ghi sổ khoá phiếu `FOR SHARE` → đọc sau khoá này thấy trạng thái đã chốt.
+        let invoiced: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT inv.invoice_number FROM vendor_invoices inv \
+             JOIN vendor_invoice_lines il ON il.invoice_id = inv.id \
+             JOIN goods_receipt_lines gl ON gl.id = il.gr_line_id \
+             WHERE gl.gr_id = $1 AND inv.status IN ('PENDING_APPROVAL', 'POSTED') \
+             ORDER BY 1",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        if !invoiced.is_empty() {
+            return Ok(GrWrite::Invoiced(invoiced));
+        }
         // Khoá PO → dòng PO trước khi đảo (cùng thứ tự với ghi sổ).
         let po_line_ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT po_line_id FROM goods_receipt_lines \

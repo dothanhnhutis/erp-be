@@ -92,6 +92,12 @@ pub struct AppConfig {
     pub avatar_delete_delay_secs: u32,
     /// Phiếu nhập được nhận vượt số đặt của dòng PO tối đa bao nhiêu % (0–100, mặc định 0).
     pub gr_over_receipt_pct: u32,
+    /// Hoá đơn NCC: đơn giá lệch so với phiếu nhập quá bao nhiêu % thì cần duyệt (0–100, mặc
+    /// định 0 = lệch bao nhiêu cũng cần duyệt).
+    pub vendor_invoice_price_tolerance_pct: u32,
+    /// Hoá đơn NCC: tổng lập hoá đơn của dòng PO vượt lượng đặt quá bao nhiêu % thì cần duyệt
+    /// (0–100, mặc định 0).
+    pub vendor_invoice_qty_tolerance_pct: u32,
     /// Ngưỡng mặc định của các API cảnh báo kho.
     pub stock_alerts: StockAlertConfig,
 }
@@ -312,6 +318,14 @@ impl AppConfig {
             gr_over_receipt_pct: percent(
                 optional_u32("GR_OVER_RECEIPT_PCT", 0)?,
                 "GR_OVER_RECEIPT_PCT",
+            )?,
+            vendor_invoice_price_tolerance_pct: percent(
+                optional_u32("VENDOR_INVOICE_PRICE_TOLERANCE_PCT", 0)?,
+                "VENDOR_INVOICE_PRICE_TOLERANCE_PCT",
+            )?,
+            vendor_invoice_qty_tolerance_pct: percent(
+                optional_u32("VENDOR_INVOICE_QTY_TOLERANCE_PCT", 0)?,
+                "VENDOR_INVOICE_QTY_TOLERANCE_PCT",
             )?,
             stock_alerts: StockAlertConfig::from_lookup(&env_lookup)?,
             db_url: database_url()?,

@@ -2,9 +2,12 @@
 
 use std::net::SocketAddr;
 
-use application::dto::{
-    account::{ChangePasswordRequest, ChangePasswordResponse, MeResponse, UpdateMeRequest},
-    user::UserResponse,
+use application::{
+    authz::Actor,
+    dto::{
+        account::{ChangePasswordRequest, ChangePasswordResponse, MeResponse, UpdateMeRequest},
+        user::UserResponse,
+    },
 };
 use axum::{
     Json,
@@ -15,41 +18,52 @@ use axum::{
 
 use crate::{
     errors::ApiError,
-    extractors::{session::UserSession, user::Me, validate::ValidatedBodyJson},
+    extractors::{
+        permission::CurrentActor, session::UserSession, user::Me, validate::ValidatedBodyJson,
+    },
     helpers::client_ip::client_ip,
     state::AppState,
 };
 
-/// `GET /users/me` — kèm ảnh đại diện (đọc DB mỗi lần, không nằm trong cache phiên).
-pub async fn me_handler(
-    State(state): State<AppState>,
-    Me(user): Me,
-) -> Result<impl IntoResponse, ApiError> {
+/// Thông tin tài khoản + ảnh đại diện + role / quyền (đọc DB mỗi lần, quyền lấy từ `Actor`
+/// mà `require_auth` vừa nạp, tức đúng tập quyền BE dùng để chặn 403).
+async fn me_response(
+    state: &AppState,
+    actor: &Actor,
+    user: UserResponse,
+) -> Result<MeResponse, ApiError> {
     let avatar = state.avatar_service.current(user.id).await?;
-    // Không trả thẳng entity `User`: nó có `password_hash`.
-    Ok((
-        StatusCode::OK,
-        Json(MeResponse {
-            user: UserResponse::from(user),
-            avatar,
-        }),
-    ))
+    let roles = state.account_service.roles(user.id).await?;
+    Ok(MeResponse {
+        user,
+        avatar,
+        permissions: actor.permission_codes(),
+        roles,
+    })
 }
 
-/// `PATCH /users/me` — `{username?}`.
+/// `GET /users/me` — kèm ảnh đại diện, role ACTIVE và mã quyền.
+pub async fn me_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Me(user): Me,
+) -> Result<impl IntoResponse, ApiError> {
+    // Không trả thẳng entity `User`: nó có `password_hash`.
+    let me = me_response(&state, &actor, UserResponse::from(user)).await?;
+    Ok((StatusCode::OK, Json(me)))
+}
+
+/// `PATCH /users/me` — `{username?}`. Trả cùng dạng với `GET /users/me`.
 pub async fn update_me_handler(
     State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
     Me(user): Me,
     ValidatedBodyJson(body): ValidatedBodyJson<UpdateMeRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let updated = state.account_service.update_me(user.id, body).await?;
     // Các phiên của user đang cache bản user cũ → xoá cache để /users/me thấy tên mới ngay.
     state.auth_service.refresh_cached_user(user.id).await;
-    let avatar = state.avatar_service.current(user.id).await?;
-    Ok(Json(MeResponse {
-        user: updated,
-        avatar,
-    }))
+    Ok(Json(me_response(&state, &actor, updated).await?))
 }
 
 /// `PUT /users/me/password` — `{current_password, new_password}`. Giữ phiên hiện tại,

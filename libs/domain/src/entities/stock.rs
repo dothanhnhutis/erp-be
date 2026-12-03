@@ -233,10 +233,13 @@ pub enum MovementType {
     ProductionIn,
     /// Trả vật tư thừa của lệnh sản xuất về kho.
     ProductionReturn,
+    /// Điều chỉnh giá vốn lô theo hoá đơn NCC: CHỈ có giá trị (lượng 0) — chênh lệch của phần
+    /// còn tồn ở (lô, vị trí).
+    CostAdjustment,
 }
 
 impl MovementType {
-    pub const ALL: [MovementType; 10] = [
+    pub const ALL: [MovementType; 11] = [
         MovementType::Opening,
         MovementType::Receipt,
         MovementType::TransferOut,
@@ -247,6 +250,7 @@ impl MovementType {
         MovementType::Adjustment,
         MovementType::ProductionIn,
         MovementType::ProductionReturn,
+        MovementType::CostAdjustment,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -261,6 +265,7 @@ impl MovementType {
             MovementType::Adjustment => "ADJUSTMENT",
             MovementType::ProductionIn => "PRODUCTION_IN",
             MovementType::ProductionReturn => "PRODUCTION_RETURN",
+            MovementType::CostAdjustment => "COST_ADJUSTMENT",
         }
     }
 }
@@ -290,10 +295,12 @@ pub enum StockDocKind {
     ProductionReceipt,
     /// Phiếu trả vật tư thừa của lệnh sản xuất (`production_returns`).
     ProductionReturn,
+    /// Hoá đơn NCC gây ra điều chỉnh giá vốn (`vendor_invoices`).
+    VendorInvoice,
 }
 
 impl StockDocKind {
-    pub const ALL: [StockDocKind; 8] = [
+    pub const ALL: [StockDocKind; 9] = [
         StockDocKind::Opening,
         StockDocKind::GoodsReceipt,
         StockDocKind::Transfer,
@@ -302,6 +309,7 @@ impl StockDocKind {
         StockDocKind::Adjustment,
         StockDocKind::ProductionReceipt,
         StockDocKind::ProductionReturn,
+        StockDocKind::VendorInvoice,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -314,6 +322,7 @@ impl StockDocKind {
             StockDocKind::Adjustment => "ADJUSTMENT",
             StockDocKind::ProductionReceipt => "PRODUCTION_RECEIPT",
             StockDocKind::ProductionReturn => "PRODUCTION_RETURN",
+            StockDocKind::VendorInvoice => "VENDOR_INVOICE",
         }
     }
 }
@@ -555,6 +564,8 @@ pub struct StockCardEntry {
     pub out_qty: Decimal,
     pub in_value: Decimal,
     pub out_value: Decimal,
+    /// Bút toán điều chỉnh giá (lượng 0): chênh lệch giá trị; dòng khác = 0.
+    pub adjust_value: Decimal,
     pub balance_qty: Decimal,
     pub balance_value: Decimal,
 }
@@ -568,7 +579,10 @@ pub struct StockTotals {
     pub in_value: Decimal,
     pub out_qty: Decimal,
     pub out_value: Decimal,
+    /// Tổng điều chỉnh giá vốn trong kỳ (không có lượng).
+    pub adjust_value: Decimal,
     pub closing_qty: Decimal,
+    /// = đầu kỳ + nhập − xuất + điều chỉnh giá.
     pub closing_value: Decimal,
 }
 

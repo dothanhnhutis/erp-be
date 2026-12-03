@@ -3,6 +3,7 @@ pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;
 pub mod item_file;
+pub mod lot_cost;
 pub mod notification;
 pub mod package;
 pub mod production;
@@ -15,6 +16,7 @@ pub mod stock_count;
 pub mod stock_issue;
 pub mod stock_opening;
 pub mod stock_transfer;
+pub mod vendor_invoice;
 pub mod warehouse;
 
 use chrono::{DateTime, Utc};
@@ -269,6 +271,12 @@ pub trait AccountRepo: Send + Sync {
         keep_session: Uuid,
         outbox: OutboxMessage,
     ) -> impl Future<Output = Result<Option<Vec<Uuid>>, RepoError>> + Send;
+
+    /// Các role ĐANG ACTIVE của user (khớp tập quyền đang có hiệu lực), theo tên rồi id.
+    fn active_roles(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<Vec<RoleRef>, RepoError>> + Send;
 }
 
 // ==========================================================

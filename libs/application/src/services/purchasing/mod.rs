@@ -7,6 +7,7 @@
 
 pub mod purchase_order;
 pub mod vendor;
+pub mod vendor_invoice;
 
 /// Khớp `vendors.code VARCHAR(50)` / `vendors.name VARCHAR(255)`.
 pub const VENDOR_CODE_MAX_CHARS: usize = 50;

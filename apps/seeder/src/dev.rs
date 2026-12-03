@@ -56,6 +56,12 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::STOCK_COUNT_POST,
             codes::INVENTORY_PERIOD_CLOSE,
             codes::PURCHASE_ORDER_VIEW,
+            codes::VENDOR_VIEW,
+            codes::VENDOR_INVOICE_VIEW,
+            codes::VENDOR_INVOICE_CREATE,
+            codes::VENDOR_INVOICE_UPDATE,
+            codes::VENDOR_INVOICE_DELETE,
+            codes::VENDOR_INVOICE_POST,
             codes::BOM_VIEW,
             codes::PRODUCTION_ORDER_VIEW,
         ],
@@ -120,6 +126,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::PURCHASE_ORDER_DELETE,
             codes::STOCK_VIEW,
             codes::GOODS_RECEIPT_VIEW,
+            codes::VENDOR_INVOICE_VIEW,
             codes::STOCK_ALERT_RECEIVE,
             codes::PRODUCTION_ORDER_VIEW,
         ],
@@ -163,6 +170,22 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::STOCK_ISSUE_VIEW,
             codes::STOCK_ISSUE_UPDATE,
             codes::LABEL_PRINT,
+        ],
+    },
+    // Duyệt hoá đơn NCC lệch giá / lượng do kế toán lập (người duyệt khác người lập). Để cuối
+    // danh sách: user mẫu nhận role theo thứ tự (`i % số role`), thêm ở giữa sẽ đổi role của
+    // user01..05.
+    SampleRole {
+        name: "Kế toán trưởng",
+        description: "Duyệt hoá đơn nhà cung cấp lệch so với phiếu nhập / PO",
+        permissions: &[
+            codes::STOCK_VIEW,
+            codes::GOODS_RECEIPT_VIEW,
+            codes::PURCHASE_ORDER_VIEW,
+            codes::VENDOR_VIEW,
+            codes::VENDOR_INVOICE_VIEW,
+            codes::VENDOR_INVOICE_POST,
+            codes::VENDOR_INVOICE_APPROVE,
         ],
     },
 ];

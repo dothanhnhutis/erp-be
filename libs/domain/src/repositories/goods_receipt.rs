@@ -308,6 +308,8 @@ pub enum GrWrite<T> {
     BinsCounting(Vec<String>),
     /// Gỡ file hoá đơn khi chưa có.
     NoInvoiceFile,
+    /// Huỷ: phiếu đã có hoá đơn NCC chờ duyệt / đã ghi sổ (số nội bộ các hoá đơn).
+    Invoiced(Vec<String>),
 }
 
 pub trait GoodsReceiptRepo: Send + Sync {

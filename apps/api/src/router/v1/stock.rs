@@ -8,6 +8,7 @@ use axum::{
 
 use crate::{
     handler::{
+        purchasing::vendor_invoice::uninvoiced_receipts_handler,
         stock::{
             adjustment::{
                 add_stock_adjustment_line_handler, cancel_stock_adjustment_handler,
@@ -336,6 +337,8 @@ where
             "/",
             get(list_goods_receipts_handler).post(create_goods_receipt_handler),
         )
+        // Trước `/{id}`: đường dẫn tĩnh, quyền `VENDOR_INVOICE_VIEW`.
+        .route("/uninvoiced", get(uninvoiced_receipts_handler))
         .route(
             "/{id}",
             get(get_goods_receipt_handler)

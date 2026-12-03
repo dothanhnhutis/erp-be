@@ -3,6 +3,7 @@ pub mod coa;
 pub mod document;
 pub mod item_image;
 pub mod upload_image;
+pub mod xml;
 
 /// Dựng URL công khai cho object trong bucket public: `{base}/{key}`.
 /// Ghép lúc trả response (DB chỉ lưu key) → đổi domain CDN không phải sửa dữ liệu.

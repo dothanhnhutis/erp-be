@@ -52,10 +52,13 @@ use crate::{
         master_data::{
             DecimalLimit, check_decimal, normalize_name, normalize_optional_text, ten_pow,
         },
-        purchasing::purchase_order::{
-            INVALID_EXCHANGE_RATE, INVALID_QTY, INVALID_UNIT_PRICE, MONEY_LIMIT, PRICE_LIMIT,
-            RATE_LIMIT, TOO_MANY_LINES, USD_RATE_REQUIRED, VENDOR_INACTIVE, VENDOR_NOT_FOUND,
-            status_label,
+        purchasing::{
+            purchase_order::{
+                INVALID_EXCHANGE_RATE, INVALID_QTY, INVALID_UNIT_PRICE, MONEY_LIMIT, PRICE_LIMIT,
+                RATE_LIMIT, TOO_MANY_LINES, USD_RATE_REQUIRED, VENDOR_INACTIVE, VENDOR_NOT_FOUND,
+                status_label,
+            },
+            vendor_invoice::receipt_invoiced_error,
         },
         user_service::NOTHING_TO_UPDATE,
     },
@@ -252,6 +255,7 @@ fn map_write<T>(written: GrWrite<T>, op: Op) -> Result<T, AppError> {
         GrWrite::Shortfall(short) => Err(shortfall_error("huỷ phiếu", &short)),
         GrWrite::BinsCounting(bins) => Err(bins_counting_error("huỷ phiếu", bins)),
         GrWrite::NoInvoiceFile => Err(AppError::NotFound(NO_INVOICE_FILE.into())),
+        GrWrite::Invoiced(invoices) => Err(receipt_invoiced_error(&invoices)),
     }
 }
 
@@ -854,6 +858,7 @@ mod tests {
                 GrWrite::Shortfall(s) => GrWrite::Shortfall(s),
                 GrWrite::BinsCounting(b) => GrWrite::BinsCounting(b),
                 GrWrite::NoInvoiceFile => GrWrite::NoInvoiceFile,
+                GrWrite::Invoiced(v) => GrWrite::Invoiced(v),
             }
         }
     }
@@ -1375,6 +1380,18 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, AppError::Conflict(m) if m.ends_with("K1/NL/TT")),
+            "{err:?}"
+        );
+        let err = service(Some(GrWrite::Invoiced(vec![
+            "VI2612-0001".into(),
+            "VI2612-0002".into(),
+        ])))
+        .cancel(grant(), &actor, id, cancel())
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Conflict(m)
+                if m.contains("VI2612-0001, VI2612-0002") && m.contains("huỷ hoá đơn trước")),
             "{err:?}"
         );
         let err = service(Some(GrWrite::NoInvoiceFile))

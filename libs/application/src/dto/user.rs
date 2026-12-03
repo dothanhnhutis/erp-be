@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use domain::{
     entities::user::{User, UserStatus},
     pagination::{PageRequest, SortKey, SortOrder},
-    repositories::{UserFilter, UserSort, UserWithRoles},
+    repositories::{RoleRef, UserFilter, UserSort, UserWithRoles},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -107,6 +107,16 @@ pub struct RoleRefResponse {
     pub code: Option<String>,
 }
 
+impl From<RoleRef> for RoleRefResponse {
+    fn from(r: RoleRef) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            code: r.code,
+        }
+    }
+}
+
 /// User kèm vai trò — dùng cho danh sách, chi tiết và kết quả sửa. KHÔNG có `password_hash`.
 #[derive(Debug, Clone, Serialize)]
 pub struct UserDetailResponse {
@@ -132,15 +142,7 @@ impl UserDetailResponse {
             email: u.user.email,
             username: u.user.username,
             status: u.user.status,
-            roles: u
-                .roles
-                .into_iter()
-                .map(|r| RoleRefResponse {
-                    id: r.id,
-                    name: r.name,
-                    code: r.code,
-                })
-                .collect(),
+            roles: u.roles.into_iter().map(Into::into).collect(),
             deactivated_at: u.user.deactivated_at,
             created_at: u.user.created_at,
             updated_at: u.user.updated_at,

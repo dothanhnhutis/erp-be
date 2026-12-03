@@ -32,6 +32,11 @@ use domain::{
             FK_STOCK_ISSUES_PRODUCTION_ORDER, FK_STOCK_ISSUES_VENDOR,
         },
         stock_opening::UQ_LOTS_LOT_CODE,
+        vendor_invoice::{
+            CHK_LOT_COST_ADJUSTMENTS_COST, CHK_LOT_COST_ADJUSTMENTS_PERIOD_CLOSED,
+            CHK_VENDOR_INVOICES_DUE_DATE, CHK_VENDOR_INVOICES_VND_RATE,
+            UQ_VENDOR_INVOICES_INVOICE_NUMBER, UQ_VENDOR_INVOICES_VENDOR_NUMBER,
+        },
         warehouse::{
             FK_BINS_ZONE, FK_ZONES_LOCATION, UQ_BINS_ZONE_CODE, UQ_LOCATIONS_CODE,
             UQ_ZONES_LOCATION_CODE,
@@ -40,10 +45,13 @@ use domain::{
 };
 use thiserror::Error;
 
-use crate::services::stock::{
-    issue::{PRODUCTION_ORDER_RULE, RETURN_TARGET_REQUIRED},
-    receipt::{INVOICE_CHECK_FAILED, SELLER_REQUIRED},
-    vendor_lot::EXPIRY_NOT_AFTER_MFG,
+use crate::services::{
+    purchasing::vendor_invoice::{COST_BELOW_ZERO, DUE_BEFORE_INVOICE, DUPLICATE_SUPPLIER_NUMBER},
+    stock::{
+        issue::{PRODUCTION_ORDER_RULE, RETURN_TARGET_REQUIRED},
+        receipt::{INVOICE_CHECK_FAILED, SELLER_REQUIRED},
+        vendor_lot::EXPIRY_NOT_AFTER_MFG,
+    },
 };
 
 /// Gán role không tồn tại / đã vô hiệu hoá / đã xoá.
@@ -155,6 +163,9 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidBomStatus(m)
             | DomainError::InvalidProductionOrderStatus(m)
             | DomainError::InvalidReservationStatus(m)
+            | DomainError::InvalidInvoiceStatus(m)
+            | DomainError::InvalidMatchStatus(m)
+            | DomainError::InvalidInvoiceLineType(m)
             | DomainError::InvalidPasswordTokenType(m)
             | DomainError::RevokedPasswordToken(m) => AppError::Validation(m),
             DomainError::Conflict(m) => AppError::Conflict(m),
@@ -187,6 +198,8 @@ impl From<RepoError> for AppError {
                         "Mã lô vừa được chứng từ khác ghi sổ; hãy đổi mã lô hoặc tải lại phiếu"
                     }
                     UQ_PRODUCTION_ORDERS_BATCH_NO => BATCH_NO_TAKEN,
+                    UQ_VENDOR_INVOICES_VENDOR_NUMBER => DUPLICATE_SUPPLIER_NUMBER,
+                    UQ_VENDOR_INVOICES_INVOICE_NUMBER => "Số hoá đơn nội bộ đã tồn tại",
                     _ => "Dữ liệu đã tồn tại",
                 };
                 AppError::Conflict(msg.into())
@@ -246,7 +259,9 @@ impl From<RepoError> for AppError {
                 AppError::Conflict(BOM_SELF_APPROVAL.into())
             }
             RepoError::CheckViolation(c)
-                if c == CHK_PURCHASE_ORDERS_VND_RATE || c == CHK_GOODS_RECEIPTS_VND_RATE =>
+                if c == CHK_PURCHASE_ORDERS_VND_RATE
+                    || c == CHK_GOODS_RECEIPTS_VND_RATE
+                    || c == CHK_VENDOR_INVOICES_VND_RATE =>
             {
                 AppError::Validation(VND_RATE_MUST_BE_ONE.into())
             }
@@ -279,8 +294,17 @@ impl From<RepoError> for AppError {
             RepoError::CheckViolation(c) if c == CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED => {
                 AppError::Validation(ITEM_NOT_STOCK_TRACKED.into())
             }
-            RepoError::CheckViolation(c) if c == CHK_INVENTORY_MOVEMENTS_PERIOD_CLOSED => {
+            RepoError::CheckViolation(c)
+                if c == CHK_INVENTORY_MOVEMENTS_PERIOD_CLOSED
+                    || c == CHK_LOT_COST_ADJUSTMENTS_PERIOD_CLOSED =>
+            {
                 AppError::Conflict(PERIOD_CLOSED.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_LOT_COST_ADJUSTMENTS_COST => {
+                AppError::Conflict(COST_BELOW_ZERO.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_VENDOR_INVOICES_DUE_DATE => {
+                AppError::Validation(DUE_BEFORE_INVOICE.into())
             }
             RepoError::CheckViolation(c) => AppError::Internal(format!("vi phạm ràng buộc {c}")),
             RepoError::NumericOverflow => AppError::Validation(NUMERIC_OVERFLOW.into()),

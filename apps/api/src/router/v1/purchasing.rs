@@ -1,6 +1,8 @@
+use application::media::{coa::MAX_COA_BYTES, xml::MAX_XML_BYTES};
 use axum::{
     Router,
-    extract::FromRef,
+    extract::{DefaultBodyLimit, FromRef},
+    middleware::from_fn_with_state,
     routing::{get, patch, post, put},
 };
 
@@ -18,7 +20,21 @@ use crate::{
             get_vendor_handler, list_vendor_items_handler, list_vendors_handler,
             put_vendor_item_handler, update_vendor_handler,
         },
+        vendor_invoice::{
+            add_vendor_invoice_line_handler, approve_vendor_invoice_handler,
+            cancel_vendor_invoice_handler, create_vendor_invoice_handler,
+            delete_vendor_invoice_handler, delete_vendor_invoice_line_handler,
+            download_vendor_invoice_file_handler, download_vendor_invoice_xml_handler,
+            get_cost_adjustment_handler, get_vendor_invoice_handler, list_cost_adjustments_handler,
+            list_vendor_invoices_handler, match_vendor_invoice_handler,
+            post_vendor_invoice_handler, reject_vendor_invoice_handler,
+            remove_vendor_invoice_file_handler, remove_vendor_invoice_xml_handler,
+            update_vendor_invoice_handler, update_vendor_invoice_line_handler,
+            upload_vendor_invoice_file_handler, upload_vendor_invoice_xml_handler,
+        },
     },
+    handler::upload::MULTIPART_OVERHEAD,
+    middlewares::route_limit::{RouteLimit, policy, route_limit},
     state::AppState,
 };
 
@@ -67,4 +83,68 @@ where
         )
         .route("/{id}/confirm", post(confirm_purchase_order_handler))
         .route("/{id}/cancel", post(cancel_purchase_order_handler))
+}
+
+/// `/vendor-invoices`: hoá đơn NCC + dòng + gửi ghi sổ / duyệt / trả lại / huỷ + đối chiếu + file
+/// PDF / ảnh và XML.
+pub fn create_vendor_invoice_routes<S>(state: AppState) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    let limit = || {
+        from_fn_with_state(
+            RouteLimit::new(state.clone(), &policy::INVOICE_FILE_UPLOAD),
+            route_limit,
+        )
+    };
+    Router::new()
+        .route(
+            "/",
+            get(list_vendor_invoices_handler).post(create_vendor_invoice_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_vendor_invoice_handler)
+                .patch(update_vendor_invoice_handler)
+                .delete(delete_vendor_invoice_handler),
+        )
+        .route("/{id}/match", get(match_vendor_invoice_handler))
+        .route("/{id}/lines", post(add_vendor_invoice_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_vendor_invoice_line_handler).delete(delete_vendor_invoice_line_handler),
+        )
+        .route("/{id}/post", post(post_vendor_invoice_handler))
+        .route("/{id}/approve", post(approve_vendor_invoice_handler))
+        .route("/{id}/reject", post(reject_vendor_invoice_handler))
+        .route("/{id}/cancel", post(cancel_vendor_invoice_handler))
+        .route(
+            "/{id}/invoice-file",
+            // `.layer` chỉ bọc các method đã thêm trước nó → GET / DELETE không bị tính lượt.
+            put(upload_vendor_invoice_file_handler)
+                .layer(DefaultBodyLimit::max(MAX_COA_BYTES + MULTIPART_OVERHEAD))
+                .layer(limit())
+                .get(download_vendor_invoice_file_handler)
+                .delete(remove_vendor_invoice_file_handler),
+        )
+        .route(
+            "/{id}/xml-file",
+            put(upload_vendor_invoice_xml_handler)
+                .layer(DefaultBodyLimit::max(MAX_XML_BYTES + MULTIPART_OVERHEAD))
+                .layer(limit())
+                .get(download_vendor_invoice_xml_handler)
+                .delete(remove_vendor_invoice_xml_handler),
+        )
+}
+
+/// `/cost-adjustments`: điều chỉnh giá vốn lô do hoá đơn NCC (chỉ đọc).
+pub fn create_cost_adjustment_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route("/", get(list_cost_adjustments_handler))
+        .route("/{id}", get(get_cost_adjustment_handler))
 }

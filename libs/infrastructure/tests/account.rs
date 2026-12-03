@@ -151,3 +151,58 @@ async fn inactive_user_cannot_change_password_or_name(pool: PgPool) {
         .unwrap();
     assert!(repo.update_username(active, "Nữa").await.unwrap().is_none());
 }
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn active_roles_skip_deactivated_ones_and_sort_by_name(pool: PgPool) {
+    let repo = PgUserRepo::new(pool.clone());
+    let user = insert_user(&pool, "roles@erp.vn", "ACTIVE").await;
+    let lonely = insert_user(&pool, "lonely@erp.vn", "ACTIVE").await;
+    let mut ids = Vec::new();
+    for (name, status) in [
+        ("Thủ kho", "ACTIVE"),
+        ("Kế toán", "ACTIVE"),
+        ("Đã tắt", "DEACTIVATED"),
+    ] {
+        let id: Uuid =
+            sqlx::query_scalar("INSERT INTO roles (name, status) VALUES ($1, $2) RETURNING id")
+                .bind(name)
+                .bind(status)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)")
+            .bind(user)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+
+    let roles = repo.active_roles(user).await.unwrap();
+    assert_eq!(
+        roles
+            .iter()
+            .map(|r| (r.id, r.name.as_str(), r.code.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![(ids[1], "Kế toán", None), (ids[0], "Thủ kho", None)]
+    );
+    assert!(repo.active_roles(lonely).await.unwrap().is_empty());
+
+    // Role hệ thống trả kèm `code`.
+    let super_admin: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (code, name) VALUES ('SUPER_ADMIN', 'Super Admin') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)")
+        .bind(lonely)
+        .bind(super_admin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let roles = repo.active_roles(lonely).await.unwrap();
+    assert_eq!(roles.len(), 1);
+    assert_eq!(roles[0].code.as_deref(), Some("SUPER_ADMIN"));
+}

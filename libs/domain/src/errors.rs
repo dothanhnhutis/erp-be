@@ -96,6 +96,15 @@ pub enum DomainError {
     #[error("Trạng thái giữ hàng không hợp lệ: {0}")]
     InvalidReservationStatus(String),
 
+    #[error("Trạng thái hoá đơn NCC không hợp lệ: {0}")]
+    InvalidInvoiceStatus(String),
+
+    #[error("Kết quả đối chiếu hoá đơn không hợp lệ: {0}")]
+    InvalidMatchStatus(String),
+
+    #[error("Loại dòng hoá đơn không hợp lệ: {0}")]
+    InvalidInvoiceLineType(String),
+
     #[error("Password token không hợp lệ: {0}")]
     InvalidPasswordTokenType(String),
 

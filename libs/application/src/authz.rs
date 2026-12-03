@@ -56,6 +56,18 @@ impl Actor {
         }
     }
 
+    /// Mã quyền đang có (sắp theo chữ cái), cho `GET /users/me`. `System` không có danh sách.
+    pub fn permission_codes(&self) -> Vec<String> {
+        match self {
+            Actor::User { permissions, .. } => {
+                let mut codes: Vec<String> = permissions.iter().cloned().collect();
+                codes.sort_unstable();
+                codes
+            }
+            Actor::System => Vec::new(),
+        }
+    }
+
     pub fn user_id(&self) -> Option<Uuid> {
         match self {
             Actor::User { id, .. } => Some(*id),
@@ -121,6 +133,16 @@ mod tests {
         let actor = user_with(&[codes::USER_VIEW, codes::USER_CREATE]);
         assert!(actor.require::<UserCreate>().is_ok());
         assert!(actor.require::<UserView>().is_ok());
+    }
+
+    #[test]
+    fn permission_codes_are_sorted_and_system_has_none() {
+        let actor = user_with(&[codes::USER_VIEW, codes::STOCK_VIEW, codes::LOT_QC]);
+        assert_eq!(
+            actor.permission_codes(),
+            vec![codes::LOT_QC, codes::STOCK_VIEW, codes::USER_VIEW]
+        );
+        assert!(Actor::System.permission_codes().is_empty());
     }
 
     #[test]

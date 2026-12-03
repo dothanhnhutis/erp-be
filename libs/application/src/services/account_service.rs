@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     dto::{
         account::{ChangePasswordRequest, UpdateMeRequest},
-        user::{UserResponse, normalize_display_name},
+        user::{RoleRefResponse, UserResponse, normalize_display_name},
     },
     errors::AppError,
     jobs::PasswordChangedEmailJob,
@@ -59,6 +59,17 @@ where
             user_repo,
             throttle: LoginThrottle::new(rate_limiter),
         }
+    }
+
+    /// Role ACTIVE của user (cho `GET|PATCH /users/me`), theo tên.
+    pub async fn roles(&self, user_id: Uuid) -> Result<Vec<RoleRefResponse>, AppError> {
+        Ok(self
+            .user_repo
+            .active_roles(user_id)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     /// `PATCH /users/me`
@@ -176,7 +187,7 @@ mod tests {
     use domain::{
         entities::user::{NewPendingUser, User},
         outbox::OutboxMessage,
-        repositories::{EmailThrottle, RepoError, UserEmailEnqueue},
+        repositories::{EmailThrottle, RepoError, RoleRef, UserEmailEnqueue},
     };
 
     use super::*;
@@ -253,6 +264,13 @@ mod tests {
             });
             Ok((!self.stale).then(|| self.revoked.clone()))
         }
+        async fn active_roles(&self, _: Uuid) -> Result<Vec<RoleRef>, RepoError> {
+            Ok(vec![RoleRef {
+                id: Uuid::nil(),
+                name: "Kế toán".into(),
+                code: None,
+            }])
+        }
     }
 
     const CURRENT: &str = "MatKhauCu@1";
@@ -295,6 +313,16 @@ mod tests {
     }
     fn validation(e: &AppError) -> Option<&String> {
         if let AppError::Validation(m) = e { Some(m) } else { None }
+    }
+
+    #[tokio::test]
+    async fn roles_map_repo_refs_to_response() {
+        let user = active_user();
+        let id = user.id;
+        let roles = service(user, false).roles(id).await.unwrap();
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles[0].name, "Kế toán");
+        assert_eq!(roles[0].code, None);
     }
 
     #[tokio::test]

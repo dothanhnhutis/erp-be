@@ -22,4 +22,5 @@ pub mod stock_issue;
 pub mod stock_opening;
 pub mod stock_transfer;
 pub mod user;
+pub mod vendor_invoice;
 pub mod warehouse;

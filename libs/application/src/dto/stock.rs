@@ -492,7 +492,10 @@ pub struct StockTotalsResponse {
     pub in_value: Decimal,
     pub out_qty: Decimal,
     pub out_value: Decimal,
+    /// Điều chỉnh giá vốn trong kỳ (hoá đơn NCC; không có lượng).
+    pub adjust_value: Decimal,
     pub closing_qty: Decimal,
+    /// = đầu kỳ + nhập − xuất + điều chỉnh giá.
     pub closing_value: Decimal,
 }
 
@@ -505,6 +508,7 @@ impl From<StockTotals> for StockTotalsResponse {
             in_value: t.in_value,
             out_qty: t.out_qty,
             out_value: t.out_value,
+            adjust_value: t.adjust_value,
             closing_qty: t.closing_qty,
             closing_value: t.closing_value,
         }
@@ -519,6 +523,8 @@ pub struct StockCardEntryResponse {
     pub out_qty: Decimal,
     pub in_value: Decimal,
     pub out_value: Decimal,
+    /// Bút toán điều chỉnh giá vốn (`COST_ADJUSTMENT`, lượng 0): chênh lệch giá trị; dòng khác 0.
+    pub adjust_value: Decimal,
     /// Tồn luỹ kế sau bút toán.
     pub balance_qty: Decimal,
     pub balance_value: Decimal,
@@ -532,6 +538,7 @@ impl From<StockCardEntry> for StockCardEntryResponse {
             out_qty: e.out_qty,
             in_value: e.in_value,
             out_value: e.out_value,
+            adjust_value: e.adjust_value,
             balance_qty: e.balance_qty,
             balance_value: e.balance_value,
         }

@@ -68,6 +68,7 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::StockAlert => "cảnh báo kho",
         NotificationEntity::Bom => "công thức",
         NotificationEntity::ProductionOrder => "lệnh sản xuất",
+        NotificationEntity::VendorInvoice => "hoá đơn NCC",
     }
 }
 
@@ -457,18 +458,23 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
             json!({ "order_number": o.order_number, "batch_no": o.batch_no }),
         ),
         NotificationFacts::ProductionShortage { order, shortages } => {
+            // Chừa chỗ cho dòng "… và N hàng khác." (tên hàng dài thì dừng sớm hơn 15 dòng).
+            const RESERVE: usize = 40;
             let mut body = format!("{}\nCòn thiếu:", order_lines(order));
+            let mut listed = 0;
             for s in shortages.iter().take(MAX_LISTED_SHORTAGES) {
-                body.push_str(&format!(
+                let line = format!(
                     "\n- {} – {}: thiếu {} {}",
                     s.item.code, s.item.name, s.short_qty_base, s.item.base_uom_code
-                ));
+                );
+                if body.chars().count() + line.chars().count() > BODY_MAX_CHARS - RESERVE {
+                    break;
+                }
+                body.push_str(&line);
+                listed += 1;
             }
-            if shortages.len() > MAX_LISTED_SHORTAGES {
-                body.push_str(&format!(
-                    "\n… và {} hàng khác.",
-                    shortages.len() - MAX_LISTED_SHORTAGES
-                ));
+            if listed < shortages.len() {
+                body.push_str(&format!("\n… và {} hàng khác.", shortages.len() - listed));
             }
             (
                 format!(
@@ -481,10 +487,68 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                     "order_number": order.order_number,
                     "item_codes": shortages
                         .iter()
-                        .take(MAX_LISTED_SHORTAGES)
+                        .take(listed)
                         .map(|s| s.item.code.as_str())
                         .collect::<Vec<_>>(),
                     "shortage_count": shortages.len(),
+                }),
+            )
+        }
+        NotificationFacts::VendorInvoiceVariance(f) => {
+            let mut body = format!(
+                "NCC: {} – {}\nSố hoá đơn: {}\nTổng tiền: {} {}",
+                f.vendor_code,
+                f.vendor_name,
+                f.supplier_number,
+                f.total_amount.normalize(),
+                f.currency.as_str(),
+            );
+            if !f.lines.is_empty() {
+                body.push_str("\nDòng lệch:");
+            }
+            // Chừa chỗ cho dòng "… và N dòng khác."
+            const RESERVE: usize = 40;
+            let mut listed = 0;
+            for l in f.lines.iter().take(MAX_LISTED_SHORTAGES) {
+                let mut line = format!(
+                    "\n- Dòng {}: {} – {} ({})",
+                    l.line_no, l.item_code, l.item_name, l.gr_number
+                );
+                if l.gr_price != l.invoice_price {
+                    line.push_str(&format!(
+                        "; giá phiếu nhập {} → hoá đơn {} /{}",
+                        l.gr_price.normalize(),
+                        l.invoice_price.normalize(),
+                        l.uom_code
+                    ));
+                }
+                if let Some((ordered, invoiced)) = l.over_ordered {
+                    line.push_str(&format!(
+                        "; đã lập hoá đơn {} / đặt {} (đơn vị chính)",
+                        invoiced.normalize(),
+                        ordered.normalize()
+                    ));
+                }
+                if body.chars().count() + line.chars().count() > BODY_MAX_CHARS - RESERVE {
+                    break;
+                }
+                body.push_str(&line);
+                listed += 1;
+            }
+            if listed < f.lines.len() {
+                body.push_str(&format!("\n… và {} dòng khác.", f.lines.len() - listed));
+            }
+            (
+                format!(
+                    "Hoá đơn NCC {} lệch so với phiếu nhập – chờ duyệt",
+                    f.invoice_number
+                ),
+                body,
+                json!({
+                    "invoice_number": f.invoice_number,
+                    "supplier_number": f.supplier_number,
+                    "vendor_code": f.vendor_code,
+                    "line_count": f.lines.len(),
                 }),
             )
         }
@@ -983,7 +1047,7 @@ mod tests {
         let n = render(
             &job(NotificationType::ProductionShortage),
             &NotificationFacts::ProductionShortage {
-                order: Box::new(order),
+                order: Box::new(order.clone()),
                 shortages: vec![short("BB-CHAI30", "1026")],
             },
         );
@@ -999,6 +1063,34 @@ mod tests {
             n.data,
             json!({"order_number": "MO2612-0001", "item_codes": ["BB-CHAI30"], "shortage_count": 1})
         );
+
+        // 20 hàng tên dài: dừng trước giới hạn 1.000 ký tự, vẫn giữ câu tổng kết.
+        let long = |i: usize| MaterialShortage {
+            item: ItemRef {
+                code: format!("NL-{i:02}"),
+                name: "Chiết xuất thảo mộc ".repeat(6),
+                ..short("x", "1").item
+            },
+            ..short("x", "12.5")
+        };
+        let n = render(
+            &job(NotificationType::ProductionShortage),
+            &NotificationFacts::ProductionShortage {
+                order: Box::new(order.clone()),
+                shortages: (1..=20).map(long).collect(),
+            },
+        );
+        let listed = n.body.matches("\n- NL-").count();
+        assert!(listed > 0 && listed < MAX_LISTED_SHORTAGES, "{listed}");
+        assert!(n.body.chars().count() <= BODY_MAX_CHARS);
+        assert!(
+            n.body
+                .ends_with(&format!("… và {} hàng khác.", 20 - listed)),
+            "{}",
+            n.body
+        );
+        assert_eq!(n.data["item_codes"].as_array().unwrap().len(), listed);
+        assert_eq!(n.data["shortage_count"], 20);
 
         let n = render(
             &CreateNotificationJob::new(
@@ -1062,6 +1154,70 @@ mod tests {
         let n = render(&job, &alert_digest_facts(0, 1, 0));
         assert_eq!(n.severity, Severity::Warning);
         assert_eq!(n.title, "Cảnh báo kho 02/12/2026: 1 lô sắp hết hạn");
+    }
+
+    #[test]
+    fn invoice_variance_lists_price_and_quantity_differences() {
+        use domain::{
+            entities::currency::Currency,
+            repositories::notification::{InvoiceVarianceFacts, InvoiceVarianceLine},
+        };
+        use rust_decimal::Decimal;
+        let job = CreateNotificationJob::new(
+            NotificationType::VendorInvoiceVariance,
+            NotificationEntity::VendorInvoice,
+            Uuid::now_v7(),
+            None,
+        );
+        let line = |no: i32, invoice_price: i64, over: Option<(i64, i64)>| InvoiceVarianceLine {
+            line_no: no,
+            item_code: "GLY".into(),
+            item_name: "Glycerin".into(),
+            gr_number: "GR2612-0001".into(),
+            uom_code: "kg".into(),
+            gr_price: Decimal::from(25_000),
+            invoice_price: Decimal::from(invoice_price),
+            over_ordered: over.map(|(o, i)| (Decimal::from(o), Decimal::from(i))),
+        };
+        let mut lines = vec![line(1, 26_000, None), line(2, 25_000, Some((100, 140)))];
+        lines.extend((3..=20).map(|no| line(no, 25_500, None)));
+        let n = render(
+            &job,
+            &NotificationFacts::VendorInvoiceVariance(Box::new(InvoiceVarianceFacts {
+                invoice_number: "VI2612-0001".into(),
+                supplier_number: "1C26TAA-0000123".into(),
+                vendor_code: "V1".into(),
+                vendor_name: "Hoá chất A".into(),
+                total_amount: Decimal::from(28_080_000),
+                currency: Currency::Vnd,
+                lines,
+            })),
+        );
+        assert_eq!(
+            n.title,
+            "Hoá đơn NCC VI2612-0001 lệch so với phiếu nhập – chờ duyệt"
+        );
+        assert_eq!(n.severity, Severity::Warning);
+        assert!(n.body.contains("NCC: V1 – Hoá chất A"));
+        assert!(n.body.contains("Số hoá đơn: 1C26TAA-0000123"));
+        assert!(n.body.contains("Tổng tiền: 28080000 VND"));
+        assert!(n.body.contains(
+            "- Dòng 1: GLY – Glycerin (GR2612-0001); giá phiếu nhập 25000 → hoá đơn 26000 /kg"
+        ));
+        // Giá khớp → chỉ báo lệch lượng.
+        assert!(n.body.contains(
+            "- Dòng 2: GLY – Glycerin (GR2612-0001); đã lập hoá đơn 140 / đặt 100 (đơn vị chính)"
+        ));
+        // Hết chỗ trước 15 dòng → vẫn còn câu tổng kết, không bị cắt cụt.
+        assert!(n.body.chars().count() <= BODY_MAX_CHARS);
+        assert!(!n.body.contains("- Dòng 16:"));
+        let listed = n.body.matches("\n- Dòng ").count();
+        assert!(
+            n.body
+                .ends_with(&format!("… và {} dòng khác.", 20 - listed))
+        );
+        assert_eq!(n.data["supplier_number"], "1C26TAA-0000123");
+        assert_eq!(n.data["line_count"], 20);
     }
 
     #[test]

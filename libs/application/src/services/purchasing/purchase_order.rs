@@ -62,7 +62,7 @@ pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của ph
 
 /// Khớp cột: `ordered_qty NUMERIC(15, 3)`, `unit_price NUMERIC(15, 4)`, `vat_rate_pct
 /// NUMERIC(5, 2)`, tiền `NUMERIC(15, 2)`, `exchange_rate NUMERIC(15, 6)`.
-const QTY_LIMIT: DecimalLimit = DecimalLimit {
+pub(crate) const QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 3,
     int_digits: 12,
     allow_zero: false,
@@ -169,7 +169,7 @@ fn user_id(actor: &Actor) -> Result<Uuid, AppError> {
         .ok_or_else(|| AppError::Forbidden(USER_REQUIRED.into()))
 }
 
-fn check_vat(vat: Decimal) -> Result<Decimal, AppError> {
+pub(crate) fn check_vat(vat: Decimal) -> Result<Decimal, AppError> {
     let vat = check_decimal(vat, VAT_LIMIT, INVALID_VAT)?;
     if vat > Decimal::ONE_HUNDRED {
         return Err(AppError::Validation(INVALID_VAT.into()));
@@ -178,7 +178,11 @@ fn check_vat(vat: Decimal) -> Result<Decimal, AppError> {
 }
 
 /// Thành tiền có VAT phải vừa `NUMERIC(15, 2)`. Nhân tràn `Decimal` cũng là quá lớn.
-fn check_line_amount(qty: Decimal, price: Decimal, vat: Decimal) -> Result<(), AppError> {
+pub(crate) fn check_line_amount(
+    qty: Decimal,
+    price: Decimal,
+    vat: Decimal,
+) -> Result<(), AppError> {
     let with_vat = qty
         .checked_mul(price)
         .and_then(|amount| amount.checked_mul(Decimal::ONE + vat / Decimal::ONE_HUNDRED));

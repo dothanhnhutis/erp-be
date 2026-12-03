@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
+        currency::Currency,
         inventory_period::PeriodMonth,
         notification::{
             NotificationEntity, NotificationEvent, NotificationRecord, NotificationType, Severity,
@@ -99,6 +100,35 @@ pub enum NotificationFacts {
         /// Chỉ hàng còn thiếu, theo mã hàng.
         shortages: Vec<MaterialShortage>,
     },
+    /// Hoá đơn NCC vẫn đang chờ duyệt.
+    VendorInvoiceVariance(Box<InvoiceVarianceFacts>),
+}
+
+/// Hoá đơn chờ duyệt trong nội dung thông báo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvoiceVarianceFacts {
+    pub invoice_number: String,
+    /// Ký hiệu + số hoá đơn của NCC (vd `1C26TAA-0000123`).
+    pub supplier_number: String,
+    pub vendor_code: String,
+    pub vendor_name: String,
+    pub total_amount: Decimal,
+    pub currency: Currency,
+    /// Dòng hàng có giá khác phiếu nhập hoặc dòng PO đã lập hoá đơn vượt lượng đặt, theo STT.
+    pub lines: Vec<InvoiceVarianceLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvoiceVarianceLine {
+    pub line_no: i32,
+    pub item_code: String,
+    pub item_name: String,
+    pub gr_number: String,
+    pub uom_code: String,
+    pub gr_price: Decimal,
+    pub invoice_price: Decimal,
+    /// Tổng đã lập hoá đơn của dòng PO vượt lượng đặt: `(đặt, đã lập)` theo đơn vị chính.
+    pub over_ordered: Option<(Decimal, Decimal)>,
 }
 
 /// Lệnh SX trong nội dung thông báo.

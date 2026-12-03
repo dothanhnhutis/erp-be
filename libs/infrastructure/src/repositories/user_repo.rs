@@ -614,6 +614,15 @@ const CHANGE_PASSWORD: &str = r#"
     WHERE id = $1 AND password_hash = $2 AND status = 'ACTIVE' AND deleted_at IS NULL
 "#;
 
+/// Role đang ACTIVE của user (role bị vô hiệu hoá không cho quyền nào).
+const ACTIVE_ROLES_OF_USER: &str = r#"
+    SELECT ro.id, ro.name, ro.code
+    FROM user_roles ur
+    JOIN roles ro ON ro.id = ur.role_id
+    WHERE ur.user_id = $1 AND ro.status = 'ACTIVE'
+    ORDER BY ro.name, ro.id
+"#;
+
 impl AccountRepo for PgUserRepo {
     async fn update_username(
         &self,
@@ -669,6 +678,18 @@ impl AccountRepo for PgUserRepo {
 
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(Some(revoked))
+    }
+
+    async fn active_roles(&self, user_id: uuid::Uuid) -> Result<Vec<RoleRef>, RepoError> {
+        let rows: Vec<(uuid::Uuid, String, Option<String>)> = sqlx::query_as(ACTIVE_ROLES_OF_USER)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, code)| RoleRef { id, name, code })
+            .collect())
     }
 }
 

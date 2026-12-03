@@ -32,6 +32,8 @@ pub enum NotificationType {
     ProductionOrderReleased,
     /// Phát lệnh / giữ hàng còn thiếu nguyên vật liệu → mua hàng.
     ProductionShortage,
+    /// Hoá đơn NCC lệch giá / lượng so với phiếu nhập / PO → chờ duyệt.
+    VendorInvoiceVariance,
 }
 
 impl NotificationType {
@@ -46,6 +48,7 @@ impl NotificationType {
         NotificationType::BomPendingApproval,
         NotificationType::ProductionOrderReleased,
         NotificationType::ProductionShortage,
+        NotificationType::VendorInvoiceVariance,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -60,6 +63,7 @@ impl NotificationType {
             NotificationType::BomPendingApproval => "BOM_PENDING_APPROVAL",
             NotificationType::ProductionOrderReleased => "PRODUCTION_ORDER_RELEASED",
             NotificationType::ProductionShortage => "PRODUCTION_SHORTAGE",
+            NotificationType::VendorInvoiceVariance => "VENDOR_INVOICE_VARIANCE",
         }
     }
 
@@ -80,6 +84,9 @@ impl NotificationType {
                 "Lệnh sản xuất đã phát (chuẩn bị nguyên vật liệu)"
             }
             NotificationType::ProductionShortage => "Lệnh sản xuất thiếu nguyên vật liệu",
+            NotificationType::VendorInvoiceVariance => {
+                "Hoá đơn NCC lệch so với phiếu nhập (chờ duyệt)"
+            }
         }
     }
 
@@ -98,6 +105,7 @@ impl NotificationType {
             NotificationType::BomPendingApproval => &[codes::BOM_APPROVE],
             NotificationType::ProductionOrderReleased => &[codes::STOCK_ISSUE_CREATE],
             NotificationType::ProductionShortage => &[codes::PURCHASE_ORDER_CREATE],
+            NotificationType::VendorInvoiceVariance => &[codes::VENDOR_INVOICE_APPROVE],
         }
     }
 
@@ -113,7 +121,8 @@ impl NotificationType {
             NotificationType::LotRejected
             | NotificationType::InventoryPeriodReopened
             | NotificationType::StockAlertDigest
-            | NotificationType::ProductionShortage => Severity::Warning,
+            | NotificationType::ProductionShortage
+            | NotificationType::VendorInvoiceVariance => Severity::Warning,
         }
     }
 
@@ -125,7 +134,8 @@ impl NotificationType {
             | NotificationType::InventoryPeriodReopened
             | NotificationType::StockAlertDigest
             | NotificationType::BomPendingApproval
-            | NotificationType::ProductionShortage => true,
+            | NotificationType::ProductionShortage
+            | NotificationType::VendorInvoiceVariance => true,
             NotificationType::PoConfirmed
             | NotificationType::LotReleased
             | NotificationType::StockCountCounted
@@ -195,6 +205,7 @@ pub enum NotificationEntity {
     StockAlert,
     Bom,
     ProductionOrder,
+    VendorInvoice,
 }
 
 impl NotificationEntity {
@@ -209,6 +220,7 @@ impl NotificationEntity {
             NotificationEntity::StockAlert => "STOCK_ALERT",
             NotificationEntity::Bom => "BOM",
             NotificationEntity::ProductionOrder => "PRODUCTION_ORDER",
+            NotificationEntity::VendorInvoice => "VENDOR_INVOICE",
         }
     }
 
@@ -226,6 +238,7 @@ impl NotificationEntity {
             NotificationEntity::StockCount => "stock-counts",
             NotificationEntity::Bom => "boms",
             NotificationEntity::ProductionOrder => "production-orders",
+            NotificationEntity::VendorInvoice => "vendor-invoices",
         };
         format!("/{base}/{id}")
     }
@@ -244,6 +257,7 @@ impl std::str::FromStr for NotificationEntity {
             "STOCK_ALERT" => Ok(NotificationEntity::StockAlert),
             "BOM" => Ok(NotificationEntity::Bom),
             "PRODUCTION_ORDER" => Ok(NotificationEntity::ProductionOrder),
+            "VENDOR_INVOICE" => Ok(NotificationEntity::VendorInvoice),
             other => Err(DomainError::InvalidNotificationEntity(other.to_owned())),
         }
     }
@@ -311,6 +325,7 @@ mod tests {
             NotificationEntity::StockAlert,
             NotificationEntity::Bom,
             NotificationEntity::ProductionOrder,
+            NotificationEntity::VendorInvoice,
         ] {
             assert_eq!(NotificationEntity::from_str(e.as_str()).unwrap(), e);
         }

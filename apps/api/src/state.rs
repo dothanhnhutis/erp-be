@@ -10,7 +10,11 @@ use application::services::{
     notification::NotificationService,
     password_reset_service::PasswordResetService,
     production::{bom::BomService, order::ProductionOrderService},
-    purchasing::{purchase_order::PurchaseOrderService, vendor::VendorService},
+    purchasing::{
+        purchase_order::PurchaseOrderService,
+        vendor::VendorService,
+        vendor_invoice::{LotCostService, VendorInvoiceService},
+    },
     role_service::RoleService,
     session_service::SessionService,
     stock::{
@@ -46,14 +50,17 @@ use infrastructure::{
         notification::PgNotificationRepo,
         password_token_repo::PgPasswordTokenRepo,
         production::{bom::PgBomRepo, order::PgProductionOrderRepo},
-        purchasing::{purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo},
+        purchasing::{
+            purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
+            vendor_invoice::PgVendorInvoiceRepo,
+        },
         role_repo::PgRoleRepo,
         session_repo::PgSessionRepo,
         stock::{
             adjustment::PgStockAdjustmentRepo, alert::PgStockAlertRepo, count::PgStockCountRepo,
-            issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo,
-            package::PgPackageRepo, period::PgInventoryPeriodRepo, query::PgStockQueryRepo,
-            receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
+            issue::PgStockIssueRepo, lot::PgLotRepo, lot_cost::PgLotCostRepo,
+            opening::PgStockOpeningRepo, package::PgPackageRepo, period::PgInventoryPeriodRepo,
+            query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
             vendor_lot::PgVendorLotRepo,
         },
         user_repo::PgUserRepo,
@@ -95,6 +102,8 @@ pub struct AppState {
     pub item_file_service: Arc<ItemFileService<PgItemFileRepo, S3Storage>>,
     pub vendor_service: Arc<VendorService<PgVendorRepo>>,
     pub purchase_order_service: Arc<PurchaseOrderService<PgPurchaseOrderRepo>>,
+    pub vendor_invoice_service: Arc<VendorInvoiceService<PgVendorInvoiceRepo, S3Storage>>,
+    pub lot_cost_service: Arc<LotCostService<PgLotCostRepo>>,
     pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
     pub lot_service: Arc<LotService<PgLotRepo>>,
     pub vendor_lot_service: Arc<VendorLotService<PgVendorLotRepo, S3Storage>>,
@@ -235,6 +244,15 @@ impl AppState {
         let production_order_service = Arc::new(ProductionOrderService::new(
             PgProductionOrderRepo::new(pg_pool.clone()),
         ));
+        let vendor_invoice_service = Arc::new(VendorInvoiceService::new(
+            PgVendorInvoiceRepo::new(
+                pg_pool.clone(),
+                config.vendor_invoice_price_tolerance_pct,
+                config.vendor_invoice_qty_tolerance_pct,
+            ),
+            S3Storage::new(&config.storage),
+        ));
+        let lot_cost_service = Arc::new(LotCostService::new(PgLotCostRepo::new(pg_pool.clone())));
         let goods_receipt_service = Arc::new(GoodsReceiptService::new(
             PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
             S3Storage::new(&config.storage),
@@ -266,6 +284,8 @@ impl AppState {
             item_file_service,
             vendor_service,
             purchase_order_service,
+            vendor_invoice_service,
+            lot_cost_service,
             stock_query_service,
             lot_service,
             vendor_lot_service,

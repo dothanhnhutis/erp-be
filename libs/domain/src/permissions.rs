@@ -133,6 +133,13 @@ define_permissions! {
     ProductionOrderRelease  => PRODUCTION_ORDER_RELEASE  : "Phát lệnh, giữ / nhả hàng cho lệnh, huỷ lệnh";
     ProductionOrderComplete => PRODUCTION_ORDER_COMPLETE : "Nhập thành phẩm / bán thành phẩm và hoàn thành lệnh (kèm đối chiếu bao bì)";
 
+    VendorInvoiceView    => VENDOR_INVOICE_VIEW    : "Xem hoá đơn NCC, bảng đối chiếu PO – phiếu nhập – hoá đơn, hàng đã nhận chưa có hoá đơn";
+    VendorInvoiceCreate  => VENDOR_INVOICE_CREATE  : "Tạo hoá đơn NCC nháp";
+    VendorInvoiceUpdate  => VENDOR_INVOICE_UPDATE  : "Sửa hoá đơn NCC nháp và các dòng; gắn / gỡ file hoá đơn";
+    VendorInvoiceDelete  => VENDOR_INVOICE_DELETE  : "Xoá hoá đơn NCC nháp";
+    VendorInvoicePost    => VENDOR_INVOICE_POST    : "Gửi ghi sổ hoá đơn NCC (điều chỉnh giá vốn lô) và huỷ hoá đơn đã ghi sổ";
+    VendorInvoiceApprove => VENDOR_INVOICE_APPROVE : "Duyệt / trả lại hoá đơn NCC lệch giá / lượng (người duyệt khác người lập); nhận thông báo hoá đơn chờ duyệt";
+
     LabelPrint        => LABEL_PRINT         : "In nhãn thùng, nhãn trạng thái QC của lô, nhãn vị trí (in lại phải ghi lý do)";
 }
 

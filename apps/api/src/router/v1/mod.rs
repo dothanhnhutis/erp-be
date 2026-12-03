@@ -30,6 +30,14 @@ where
             "/purchase-orders",
             purchasing::create_purchase_order_routes(),
         )
+        .nest(
+            "/vendor-invoices",
+            purchasing::create_vendor_invoice_routes(state.clone()),
+        )
+        .nest(
+            "/cost-adjustments",
+            purchasing::create_cost_adjustment_routes(),
+        )
         .nest("/stock", stock::create_stock_routes())
         .nest("/lots", stock::create_lot_routes())
         .nest(

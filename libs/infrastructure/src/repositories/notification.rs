@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use domain::{
     entities::{
+        currency::Currency,
         inventory_period::PeriodMonth,
         notification::{
             NotificationActor, NotificationEntity, NotificationRecord, NotificationType,
@@ -23,9 +24,9 @@ use domain::{
     repositories::{
         RepoError,
         notification::{
-            EmailRecipient, NewNotification, NotificationCreated, NotificationDispatchRepo,
-            NotificationFacts, NotificationFilter, NotificationRepo, OrderSummary, PendingEmails,
-            PendingLot,
+            EmailRecipient, InvoiceVarianceFacts, InvoiceVarianceLine, NewNotification,
+            NotificationCreated, NotificationDispatchRepo, NotificationFacts, NotificationFilter,
+            NotificationRepo, OrderSummary, PendingEmails, PendingLot,
         },
     },
 };
@@ -258,6 +259,33 @@ const BOM_PENDING_FACTS: &str = "\
     FROM boms b JOIN items i ON i.id = b.item_id \
     WHERE b.id = $1 AND b.status = 'DRAFT' AND b.submitted_at IS NOT NULL";
 
+/// Hoá đơn NCC vẫn đang chờ duyệt.
+const INVOICE_VARIANCE_FACTS: &str = "\
+    SELECT inv.invoice_number, inv.series, inv.number, v.code, v.name, inv.total_amount, \
+           inv.currency \
+    FROM vendor_invoices inv JOIN vendors v ON v.id = inv.vendor_id \
+    WHERE inv.id = $1 AND inv.status = 'PENDING_APPROVAL'";
+
+/// Dòng hàng có giá khác phiếu nhập, hoặc dòng PO (tính mọi hoá đơn chờ duyệt / đã ghi sổ, gồm
+/// hoá đơn này) đã lập hoá đơn vượt lượng đặt. Không áp dung sai: liệt kê để người duyệt xem.
+const INVOICE_VARIANCE_LINES: &str = "\
+    SELECT il.line_no, i.code, i.name, g.gr_number, il.uom_code, gl.unit_cost, il.unit_price, \
+           CASE WHEN p.qty_base > pol.ordered_qty_base THEN pol.ordered_qty_base END, \
+           CASE WHEN p.qty_base > pol.ordered_qty_base THEN p.qty_base END \
+    FROM vendor_invoice_lines il \
+    JOIN goods_receipt_lines gl ON gl.id = il.gr_line_id \
+    JOIN goods_receipts g ON g.id = gl.gr_id \
+    JOIN items i ON i.id = il.item_id \
+    LEFT JOIN purchase_order_lines pol ON pol.id = gl.po_line_id \
+    LEFT JOIN LATERAL (SELECT sum(x.qty_base) AS qty_base FROM vendor_invoice_lines x \
+        JOIN vendor_invoices xi ON xi.id = x.invoice_id \
+        JOIN goods_receipt_lines xg ON xg.id = x.gr_line_id \
+        WHERE xg.po_line_id = gl.po_line_id \
+          AND xi.status IN ('PENDING_APPROVAL', 'POSTED')) p ON TRUE \
+    WHERE il.invoice_id = $1 AND il.line_type = 'GOODS' \
+      AND (il.unit_price <> gl.unit_cost OR p.qty_base > pol.ordered_qty_base) \
+    ORDER BY il.line_no";
+
 /// Lệnh SX còn mở + ngày kết thúc kế hoạch (để tính thiếu hàng).
 const ORDER_SUMMARY_FACTS: &str = "\
     SELECT o.order_number, o.batch_no, o.production_type, i.code, i.name, o.planned_qty, \
@@ -397,6 +425,83 @@ async fn order_summary(
     )
     .transpose()
     .map_err(|e: domain::errors::DomainError| RepoError::from(e))
+}
+
+async fn invoice_variance(pool: &PgPool, id: Uuid) -> Result<Option<NotificationFacts>, RepoError> {
+    type Head = (
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        Decimal,
+        String,
+    );
+    let head: Option<Head> = sqlx::query_as(INVOICE_VARIANCE_FACTS)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    let Some((invoice_number, series, number, vendor_code, vendor_name, total, currency)) = head
+    else {
+        return Ok(None);
+    };
+    type Line = (
+        i32,
+        String,
+        String,
+        String,
+        String,
+        Decimal,
+        Decimal,
+        Option<Decimal>,
+        Option<Decimal>,
+    );
+    let lines: Vec<Line> = sqlx::query_as(INVOICE_VARIANCE_LINES)
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(Some(NotificationFacts::VendorInvoiceVariance(Box::new(
+        InvoiceVarianceFacts {
+            invoice_number,
+            supplier_number: match series {
+                Some(series) => format!("{series}-{number}"),
+                None => number,
+            },
+            vendor_code,
+            vendor_name,
+            total_amount: total,
+            currency: Currency::from_str(&currency).map_err(RepoError::from)?,
+            lines: lines
+                .into_iter()
+                .map(
+                    |(
+                        line_no,
+                        item_code,
+                        item_name,
+                        gr_number,
+                        uom_code,
+                        gr_price,
+                        price,
+                        o,
+                        i,
+                    )| {
+                        InvoiceVarianceLine {
+                            line_no,
+                            item_code,
+                            item_name,
+                            gr_number,
+                            uom_code,
+                            gr_price,
+                            invoice_price: price,
+                            over_ordered: o.zip(i),
+                        }
+                    },
+                )
+                .collect(),
+        },
+    ))))
 }
 
 impl NotificationDispatchRepo for PgNotificationRepo {
@@ -553,6 +658,9 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                         shortages,
                     }),
                 )
+            }
+            (NotificationType::VendorInvoiceVariance, NotificationEntity::VendorInvoice) => {
+                invoice_variance(&self.pool, entity_id).await
             }
             _ => Ok(None),
         }

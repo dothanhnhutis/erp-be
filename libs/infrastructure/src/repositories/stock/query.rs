@@ -65,6 +65,9 @@ const IS_IN: &str = "CASE \
          (CASE WHEN m.reverses_movement_id IS NULL THEN m.qty_base ELSE -m.qty_base END) > 0 \
      ELSE FALSE END";
 
+/// Bút toán điều chỉnh giá vốn (lượng 0): không là nhập cũng không là xuất.
+const IS_ADJ: &str = "m.movement_type = 'COST_ADJUSTMENT'";
+
 /// Vị trí đi / đến của bút toán chuyển kho (`fz`, `tz`) + khu của chính bút toán (`mz`).
 const SCOPE_JOINS: &str = "JOIN storage_bins mb ON mb.id = m.storage_bin_id \
      JOIN warehouse_zones mz ON mz.id = mb.zone_id \
@@ -74,6 +77,21 @@ const SCOPE_JOINS: &str = "JOIN storage_bins mb ON mb.id = m.storage_bin_id \
      LEFT JOIN storage_bins tb ON tb.id = tl.to_bin_id \
      LEFT JOIN warehouse_zones tz ON tz.id = tb.zone_id";
 
+/// Loại / id / số chứng từ của bút toán `m` (đọc kèm [`DOC_JOINS`]).
+pub(crate) const DOC_COLUMNS: &str = "CASE WHEN m.opening_line_id IS NOT NULL THEN 'OPENING' \
+     WHEN m.gr_line_id IS NOT NULL THEN 'GOODS_RECEIPT' \
+     WHEN m.transfer_line_id IS NOT NULL THEN 'TRANSFER' \
+     WHEN m.issue_line_id IS NOT NULL THEN 'ISSUE' \
+     WHEN m.count_line_id IS NOT NULL THEN 'COUNT' \
+     WHEN m.production_receipt_id IS NOT NULL THEN 'PRODUCTION_RECEIPT' \
+     WHEN m.production_return_line_id IS NOT NULL THEN 'PRODUCTION_RETURN' \
+     WHEN m.cost_adjustment_id IS NOT NULL THEN 'VENDOR_INVOICE' \
+     ELSE 'ADJUSTMENT' END AS doc_kind, \
+     COALESCE(so.id, gr.id, st.id, si.id, sc.id, sa.id, prc.id, prt.id, vi.id) AS doc_id, \
+     COALESCE(so.opening_number, gr.gr_number, st.transfer_number, si.issue_number, \
+              sc.count_number, sa.adjustment_number, prc.receipt_number, \
+              prt.return_number, vi.invoice_number) AS doc_number";
+
 /// Cột của một bút toán (đọc kèm [`MOVEMENT_JOINS`]).
 static MOVEMENT_COLUMNS: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -81,31 +99,13 @@ static MOVEMENT_COLUMNS: LazyLock<String> = LazyLock::new(|| {
          m.reverses_movement_id, m.notes, m.created_at, \
          cu.id AS created_by_id, cu.username AS created_by_username, \
          cu.email AS created_by_email, \
-         CASE WHEN m.opening_line_id IS NOT NULL THEN 'OPENING' \
-              WHEN m.gr_line_id IS NOT NULL THEN 'GOODS_RECEIPT' \
-              WHEN m.transfer_line_id IS NOT NULL THEN 'TRANSFER' \
-              WHEN m.issue_line_id IS NOT NULL THEN 'ISSUE' \
-              WHEN m.count_line_id IS NOT NULL THEN 'COUNT' \
-              WHEN m.production_receipt_id IS NOT NULL THEN 'PRODUCTION_RECEIPT' \
-              WHEN m.production_return_line_id IS NOT NULL THEN 'PRODUCTION_RETURN' \
-              ELSE 'ADJUSTMENT' END AS doc_kind, \
-         COALESCE(so.id, gr.id, st.id, si.id, sc.id, sa.id, prc.id, prt.id) AS doc_id, \
-         COALESCE(so.opening_number, gr.gr_number, st.transfer_number, si.issue_number, \
-                  sc.count_number, sa.adjustment_number, prc.receipt_number, \
-                  prt.return_number) AS doc_number, \
+         {DOC_COLUMNS}, \
          {ITEM_COLUMNS}, {LOT_SUMMARY_COLUMNS}, {BIN_COLUMNS}"
     )
 });
 
-const MOVEMENT_JOINS: &str = "JOIN users cu ON cu.id = m.created_by \
-     JOIN items i ON i.id = m.item_id \
-     JOIN uoms bu ON bu.id = i.base_uom_id \
-     JOIN lots l ON l.id = m.lot_id \
-     LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
-     JOIN storage_bins sb ON sb.id = m.storage_bin_id \
-     JOIN warehouse_zones z ON z.id = sb.zone_id \
-     JOIN locations lo ON lo.id = z.location_id \
-     LEFT JOIN stock_opening_lines sol ON sol.id = m.opening_line_id \
+/// Chứng từ nguồn của bút toán `m`: `si` = phiếu xuất (đủ cột cho [`DOC_COLUMNS`]).
+pub(crate) const DOC_JOINS: &str = "LEFT JOIN stock_opening_lines sol ON sol.id = m.opening_line_id \
      LEFT JOIN stock_openings so ON so.id = sol.opening_id \
      LEFT JOIN goods_receipt_lines grl ON grl.id = m.gr_line_id \
      LEFT JOIN goods_receipts gr ON gr.id = grl.gr_id \
@@ -119,7 +119,23 @@ const MOVEMENT_JOINS: &str = "JOIN users cu ON cu.id = m.created_by \
      LEFT JOIN stock_adjustments sa ON sa.id = sal.adjustment_id \
      LEFT JOIN production_receipts prc ON prc.id = m.production_receipt_id \
      LEFT JOIN production_return_lines prl ON prl.id = m.production_return_line_id \
-     LEFT JOIN production_returns prt ON prt.id = prl.return_id";
+     LEFT JOIN production_returns prt ON prt.id = prl.return_id \
+     LEFT JOIN lot_cost_adjustments lca ON lca.id = m.cost_adjustment_id \
+     LEFT JOIN vendor_invoices vi ON vi.id = lca.invoice_id";
+
+static MOVEMENT_JOINS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "JOIN users cu ON cu.id = m.created_by \
+         JOIN items i ON i.id = m.item_id \
+         JOIN uoms bu ON bu.id = i.base_uom_id \
+         JOIN lots l ON l.id = m.lot_id \
+         LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
+         JOIN storage_bins sb ON sb.id = m.storage_bin_id \
+         JOIN warehouse_zones z ON z.id = sb.zone_id \
+         JOIN locations lo ON lo.id = z.location_id \
+         {DOC_JOINS}"
+    )
+});
 
 /// Hàng của lô + ngày (giờ VN) của bút toán đầu tiên, chưa có bút toán thì ngày nhận lô.
 const LOT_SPAN: &str = "SELECT l.item_id, \
@@ -129,8 +145,8 @@ const LOT_SPAN: &str = "SELECT l.item_id, \
 
 static SELECT_MOVEMENTS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT {} FROM inventory_movements m {MOVEMENT_JOINS}",
-        *MOVEMENT_COLUMNS
+        "SELECT {} FROM inventory_movements m {}",
+        *MOVEMENT_COLUMNS, *MOVEMENT_JOINS
     )
 });
 
@@ -164,7 +180,7 @@ const CARD_SCOPED: &str = r#"
     scoped AS (
         SELECT m.id, m.qty_base, m.value_vnd, m.movement_at,
                m.movement_at >= ($5::DATE)::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh' AS in_range,
-               {IS_IN} AS is_in
+               {IS_IN} AS is_in, {IS_ADJ} AS is_adj
         FROM inventory_movements m
         {SCOPE_JOINS}
         WHERE m.item_id = $1
@@ -187,8 +203,11 @@ static CARD_TOTALS: LazyLock<String> = LazyLock::new(|| {
              + COALESCE(sum(value_vnd) FILTER (WHERE NOT in_range), 0) AS opening_value, \
          COALESCE(sum(qty_base) FILTER (WHERE in_range AND is_in), 0) AS in_qty, \
          COALESCE(sum(value_vnd) FILTER (WHERE in_range AND is_in), 0) AS in_value, \
-         COALESCE(sum(-qty_base) FILTER (WHERE in_range AND NOT is_in), 0) AS out_qty, \
-         COALESCE(sum(-value_vnd) FILTER (WHERE in_range AND NOT is_in), 0) AS out_value, \
+         COALESCE(sum(-qty_base) FILTER (WHERE in_range AND NOT is_in AND NOT is_adj), 0) \
+             AS out_qty, \
+         COALESCE(sum(-value_vnd) FILTER (WHERE in_range AND NOT is_in AND NOT is_adj), 0) \
+             AS out_value, \
+         COALESCE(sum(value_vnd) FILTER (WHERE in_range AND is_adj), 0) AS adjust_value, \
          count(*) FILTER (WHERE in_range) AS entry_count \
          FROM scoped",
         card_scoped()
@@ -199,16 +218,17 @@ static CARD_TOTALS: LazyLock<String> = LazyLock::new(|| {
 static CARD_ENTRIES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{}, rng AS ( \
-             SELECT s.id, s.is_in, \
+             SELECT s.id, s.is_in, s.is_adj, \
                     sum(s.qty_base) OVER w AS run_qty, sum(s.value_vnd) OVER w AS run_value \
              FROM scoped s WHERE s.in_range \
              WINDOW w AS (ORDER BY s.movement_at, s.id ROWS UNBOUNDED PRECEDING) \
          ) \
-         SELECT {}, rng.is_in, rng.run_qty, rng.run_value \
-         FROM rng JOIN inventory_movements m ON m.id = rng.id {MOVEMENT_JOINS} \
+         SELECT {}, rng.is_in, rng.is_adj, rng.run_qty, rng.run_value \
+         FROM rng JOIN inventory_movements m ON m.id = rng.id {} \
          ORDER BY m.movement_at, m.id LIMIT $7 OFFSET $8",
         card_scoped(),
-        *MOVEMENT_COLUMNS
+        *MOVEMENT_COLUMNS,
+        *MOVEMENT_JOINS
     )
 });
 
@@ -216,6 +236,7 @@ fn card_scoped() -> String {
     CARD_SCOPED
         .replace("{SINCE}", &SINCE.replace("{FROM}", "$5"))
         .replace("{IS_IN}", IS_IN)
+        .replace("{IS_ADJ}", IS_ADJ)
         .replace("{SCOPE_JOINS}", SCOPE_JOINS)
 }
 
@@ -236,7 +257,7 @@ static SUMMARY_BASE: LazyLock<String> = LazyLock::new(|| {
         scoped AS (
             SELECT m.item_id, m.qty_base, m.value_vnd,
                    m.movement_at >= ($1::DATE)::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh' AS in_range,
-                   {IS_IN} AS is_in
+                   {IS_IN} AS is_in, {IS_ADJ} AS is_adj
             FROM inventory_movements m
             {SCOPE_JOINS}
             WHERE m.movement_at >= (SELECT at FROM since)
@@ -251,8 +272,11 @@ static SUMMARY_BASE: LazyLock<String> = LazyLock::new(|| {
                    COALESCE(sum(value_vnd) FILTER (WHERE NOT in_range), 0) AS opening_value,
                    COALESCE(sum(qty_base) FILTER (WHERE in_range AND is_in), 0) AS in_qty,
                    COALESCE(sum(value_vnd) FILTER (WHERE in_range AND is_in), 0) AS in_value,
-                   COALESCE(sum(-qty_base) FILTER (WHERE in_range AND NOT is_in), 0) AS out_qty,
-                   COALESCE(sum(-value_vnd) FILTER (WHERE in_range AND NOT is_in), 0) AS out_value
+                   COALESCE(sum(-qty_base) FILTER (WHERE in_range AND NOT is_in AND NOT is_adj), 0)
+                       AS out_qty,
+                   COALESCE(sum(-value_vnd) FILTER (WHERE in_range AND NOT is_in AND NOT is_adj), 0)
+                       AS out_value,
+                   COALESCE(sum(value_vnd) FILTER (WHERE in_range AND is_adj), 0) AS adjust_value
             FROM scoped
             GROUP BY item_id
         ),
@@ -263,7 +287,8 @@ static SUMMARY_BASE: LazyLock<String> = LazyLock::new(|| {
                    COALESCE(mv.in_qty, 0) AS in_qty,
                    COALESCE(mv.in_value, 0) AS in_value,
                    COALESCE(mv.out_qty, 0) AS out_qty,
-                   COALESCE(mv.out_value, 0) AS out_value
+                   COALESCE(mv.out_value, 0) AS out_value,
+                   COALESCE(mv.adjust_value, 0) AS adjust_value
             FROM mv FULL JOIN base ON base.item_id = mv.item_id
         )
         "#,
@@ -278,13 +303,14 @@ const SUMMARY_FROM: &str = r#"
     WHERE ($4::VARCHAR IS NULL OR i.item_type = $4)
       AND ($5::VARCHAR IS NULL OR i.code ILIKE $5 ESCAPE '\' OR i.name ILIKE $5 ESCAPE '\')
       AND (agg.opening_qty <> 0 OR agg.opening_value <> 0 OR agg.in_qty <> 0
-           OR agg.in_value <> 0 OR agg.out_qty <> 0 OR agg.out_value <> 0)
+           OR agg.in_value <> 0 OR agg.out_qty <> 0 OR agg.out_value <> 0
+           OR agg.adjust_value <> 0)
 "#;
 
 static SUMMARY_ROWS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{} SELECT agg.opening_qty, agg.opening_value, agg.in_qty, agg.in_value, agg.out_qty, \
-         agg.out_value, {ITEM_COLUMNS} {SUMMARY_FROM} ORDER BY i.code, i.id LIMIT $6 OFFSET $7",
+         agg.out_value, agg.adjust_value, {ITEM_COLUMNS} {SUMMARY_FROM} ORDER BY i.code, i.id LIMIT $6 OFFSET $7",
         *SUMMARY_BASE
     )
 });
@@ -376,6 +402,7 @@ struct CardEntryRow {
     #[sqlx(flatten)]
     movement: MovementRow,
     is_in: bool,
+    is_adj: bool,
     run_qty: Decimal,
     run_value: Decimal,
 }
@@ -388,6 +415,7 @@ struct TotalsRow {
     in_value: Decimal,
     out_qty: Decimal,
     out_value: Decimal,
+    adjust_value: Decimal,
 }
 
 impl From<TotalsRow> for StockTotals {
@@ -399,8 +427,10 @@ impl From<TotalsRow> for StockTotals {
             in_value: t.in_value.normalize(),
             out_qty: t.out_qty.normalize(),
             out_value: t.out_value.normalize(),
+            adjust_value: t.adjust_value.normalize(),
             closing_qty: (t.opening_qty + t.in_qty - t.out_qty).normalize(),
-            closing_value: (t.opening_value + t.in_value - t.out_value).normalize(),
+            closing_value: (t.opening_value + t.in_value - t.out_value + t.adjust_value)
+                .normalize(),
         }
     }
 }
@@ -681,10 +711,13 @@ impl StockQueryRepo for PgStockQueryRepo {
             .map(|r| {
                 let qty = r.movement.qty_base;
                 let value = r.movement.value_vnd;
-                let (in_qty, out_qty, in_value, out_value) = if r.is_in {
-                    (qty, Decimal::ZERO, value, Decimal::ZERO)
+                let z = Decimal::ZERO;
+                let (in_qty, out_qty, in_value, out_value, adjust_value) = if r.is_adj {
+                    (z, z, z, z, value)
+                } else if r.is_in {
+                    (qty, z, value, z, z)
                 } else {
-                    (Decimal::ZERO, -qty, Decimal::ZERO, -value)
+                    (z, -qty, z, -value, z)
                 };
                 Ok(StockCardEntry {
                     movement: r.movement.try_into()?,
@@ -692,6 +725,7 @@ impl StockQueryRepo for PgStockQueryRepo {
                     out_qty: out_qty.normalize(),
                     in_value: in_value.normalize(),
                     out_value: out_value.normalize(),
+                    adjust_value: adjust_value.normalize(),
                     balance_qty: (opening_qty + r.run_qty).normalize(),
                     balance_value: (opening_value + r.run_value).normalize(),
                 })
