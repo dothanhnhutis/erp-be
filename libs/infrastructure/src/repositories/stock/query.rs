@@ -25,7 +25,7 @@ use domain::{
     repositories::{
         RepoError,
         stock::{
-            BalanceFilter, BalanceSort, MovementFilter, StockCardQuery, StockQueryRepo,
+            BalanceFilter, BalanceSort, LotSpan, MovementFilter, StockCardQuery, StockQueryRepo,
             StockSummaryFilter,
         },
     },
@@ -120,6 +120,12 @@ const MOVEMENT_JOINS: &str = "JOIN users cu ON cu.id = m.created_by \
      LEFT JOIN production_receipts prc ON prc.id = m.production_receipt_id \
      LEFT JOIN production_return_lines prl ON prl.id = m.production_return_line_id \
      LEFT JOIN production_returns prt ON prt.id = prl.return_id";
+
+/// Hàng của lô + ngày (giờ VN) của bút toán đầu tiên, chưa có bút toán thì ngày nhận lô.
+const LOT_SPAN: &str = "SELECT l.item_id, \
+     (COALESCE((SELECT min(m.movement_at) FROM inventory_movements m WHERE m.lot_id = l.id), \
+               l.received_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE \
+     FROM lots l WHERE l.id = $1";
 
 static SELECT_MOVEMENTS: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -739,5 +745,17 @@ impl StockQueryRepo for PgStockQueryRepo {
                 .collect::<Result<_, DomainError>>()?,
             total: count(total),
         })
+    }
+
+    async fn lot_span(&self, lot_id: Uuid) -> Result<Option<LotSpan>, RepoError> {
+        let row: Option<(Uuid, NaiveDate)> = sqlx::query_as(LOT_SPAN)
+            .bind(lot_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_sqlx_error)?;
+        Ok(row.map(|(item_id, first_date)| LotSpan {
+            item_id,
+            first_date,
+        }))
     }
 }

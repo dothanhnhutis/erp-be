@@ -3,8 +3,11 @@
 
 use application::{
     authz::{Actor, Granted},
-    dto::stock::{
-        LotDetailResponse, LotListQuery, LotQcRequest, RetestDateRequest, UpdateLotRequest,
+    dto::{
+        lot_trace::{LotMovementsQuery, LotTraceQuery},
+        stock::{
+            LotDetailResponse, LotListQuery, LotQcRequest, RetestDateRequest, UpdateLotRequest,
+        },
     },
 };
 use axum::{Json, extract::State, response::IntoResponse};
@@ -41,6 +44,34 @@ pub async fn get_lot_handler(
     ValidPath(id): ValidPath<Uuid>,
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(state.lot_service.get(granted, id).await?))
+}
+
+/// `GET /lots/{id}/trace?direction=backward|forward` — truy vết lô qua lệnh sản xuất.
+/// Ngược: thành phẩm → lô nguyên liệu + nguồn nhập. Xuôi: nguyên liệu → lô thành phẩm + đã xuất
+/// cho ai + tồn còn lại (thu hồi).
+pub async fn trace_lot_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidQuery(query): ValidQuery<LotTraceQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(state.lot_service.trace(granted, id, query).await?))
+}
+
+/// `GET /lots/{id}/movements?page=&page_size=` — thẻ kho của riêng lô (cũ trước, có tồn luỹ kế),
+/// từ bút toán đầu tiên tới hôm nay.
+pub async fn lot_movements_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidQuery(query): ValidQuery<LotMovementsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .stock_query_service
+            .lot_movements(granted, id, query)
+            .await?,
+    ))
 }
 
 /// `PATCH /lots/{id}` `{"vendor_lot_id": "…" | null}` — lô đã qua QC chỉ gắn được lần đầu → 409.

@@ -13,6 +13,7 @@ use super::{LOT_NOT_FOUND, today_vn};
 use crate::{
     authz::{Actor, Granted},
     dto::{
+        lot_trace::{LotTraceQuery, LotTraceResponse},
         pagination::Page,
         stock::{
             LotDetailResponse, LotListQuery, LotQcRequest, LotResponse, RetestDateRequest,
@@ -115,6 +116,20 @@ impl<R: LotRepo> LotService<R> {
     ) -> Result<LotDetailResponse, AppError> {
         self.repo
             .find(id)
+            .await?
+            .map(Into::into)
+            .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))
+    }
+
+    /// `GET /lots/{id}/trace`
+    pub async fn trace(
+        &self,
+        _granted: Granted<StockView>,
+        id: Uuid,
+        query: LotTraceQuery,
+    ) -> Result<LotTraceResponse, AppError> {
+        self.repo
+            .trace(id, query.direction)
             .await?
             .map(Into::into)
             .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))
@@ -232,7 +247,10 @@ mod tests {
     use std::sync::Mutex;
 
     use domain::{
-        entities::stock::{LotDetail, LotRecord},
+        entities::{
+            lot_trace::{LotTrace, TraceDirection},
+            stock::{LotDetail, LotRecord},
+        },
         pagination::{PageRequest, Paged},
         repositories::{
             RepoError,
@@ -307,6 +325,10 @@ mod tests {
                 _ => LotQcWrite::NotFound,
             })
         }
+
+        async fn trace(&self, _: Uuid, _: TraceDirection) -> Result<Option<LotTrace>, RepoError> {
+            Ok(None)
+        }
     }
 
     fn grant() -> Granted<LotUpdate> {
@@ -347,6 +369,21 @@ mod tests {
             AppError::Conflict(m) => m,
             other => panic!("cần 409, nhận {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn trace_of_missing_lot_is_404() {
+        let err = service(LotWrite::NotFound)
+            .trace(
+                Actor::System.require().unwrap(),
+                Uuid::now_v7(),
+                LotTraceQuery {
+                    direction: TraceDirection::Forward,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(m) if m == LOT_NOT_FOUND));
     }
 
     #[tokio::test]

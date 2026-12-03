@@ -2,14 +2,15 @@
 
 use domain::{
     permissions::StockView,
-    repositories::stock::{StockCardQuery, StockQueryRepo},
+    repositories::stock::{StockCardQuery, StockQueryRepo, StockScope},
 };
 use uuid::Uuid;
 
-use super::check_date_range;
+use super::{LOT_NOT_FOUND, check_date_range, today_vn};
 use crate::{
     authz::Granted,
     dto::{
+        lot_trace::LotMovementsQuery,
         pagination::{Page, page_request},
         stock::{
             BalanceListQuery, BalanceResponse, MovementListQuery, MovementResponse,
@@ -81,6 +82,38 @@ impl<R: StockQueryRepo> StockQueryService<R> {
             .await?
             .ok_or_else(|| AppError::NotFound(ITEM_NOT_FOUND.into()))?;
         Ok(StockCardResponse::new(card, params.from, params.to, page))
+    }
+
+    /// `GET /lots/{id}/movements`: thẻ kho của riêng lô, từ ngày có bút toán đầu tiên tới hôm
+    /// nay (giờ Việt Nam).
+    pub async fn lot_movements(
+        &self,
+        _granted: Granted<StockView>,
+        lot_id: Uuid,
+        query: LotMovementsQuery,
+    ) -> Result<StockCardResponse, AppError> {
+        let span = self
+            .repo
+            .lot_span(lot_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))?;
+        let page = page_request(query.page, query.page_size);
+        let to = today_vn().max(span.first_date);
+        let card_query = StockCardQuery {
+            item_id: span.item_id,
+            from: span.first_date,
+            to,
+            scope: StockScope {
+                lot_id: Some(lot_id),
+                ..StockScope::default()
+            },
+        };
+        let card = self
+            .repo
+            .stock_card(card_query, page)
+            .await?
+            .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))?;
+        Ok(StockCardResponse::new(card, span.first_date, to, page))
     }
 
     /// `GET /stock/summary`

@@ -5,6 +5,7 @@ pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;
 pub mod item_file;
+pub mod lot_trace;
 pub mod notification;
 pub mod package;
 pub mod pagination;

@@ -636,6 +636,26 @@ async fn fetch_record(
         .map_err(RepoError::from)
 }
 
+/// Các lệnh theo id, sắp theo số lệnh (id không tồn tại bị bỏ qua).
+pub(crate) async fn fetch_records(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<Vec<ProductionOrderRecord>, RepoError> {
+    let mut qb = QueryBuilder::<Postgres>::new(SELECT_ORDER.as_str());
+    qb.push(" WHERE o.id = ANY(")
+        .push_bind(ids.to_vec())
+        .push(") ORDER BY o.order_number");
+    let rows: Vec<OrderRow> = qb
+        .build_query_as()
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(rows
+        .into_iter()
+        .map(ProductionOrderRecord::try_from)
+        .collect::<Result<_, _>>()?)
+}
+
 async fn fetch_materials(
     conn: &mut PgConnection,
     id: Uuid,

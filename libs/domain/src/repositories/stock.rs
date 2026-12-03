@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         item::ItemType,
+        lot_trace::{LotTrace, TraceDirection},
         stock::{
             BalanceRecord, LotDetail, LotRecord, LotStatus, MovementRecord, MovementType,
             PartialDate, QcAction, StockCard, StockSummaryRow, VendorLotRecord,
@@ -141,6 +142,13 @@ pub struct StockCardQuery {
     pub from: NaiveDate,
     pub to: NaiveDate,
     pub scope: StockScope,
+}
+
+/// Hàng của lô + ngày (giờ Việt Nam) của bút toán đầu tiên; lô chưa có bút toán: ngày nhận lô.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LotSpan {
+    pub item_id: Uuid,
+    pub first_date: NaiveDate,
 }
 
 /// Nhập – xuất – tồn theo hàng hoá, sắp theo mã hàng. Bỏ hàng không có tồn đầu lẫn phát sinh.
@@ -300,6 +308,12 @@ pub trait StockQueryRepo: Send + Sync {
         filter: &StockSummaryFilter,
         page: PageRequest,
     ) -> impl Future<Output = Result<Paged<StockSummaryRow>, RepoError>> + Send;
+
+    /// Phạm vi thẻ kho của một lô (`None` = lô không tồn tại).
+    fn lot_span(
+        &self,
+        lot_id: Uuid,
+    ) -> impl Future<Output = Result<Option<LotSpan>, RepoError>> + Send;
 }
 
 pub trait LotRepo: Send + Sync {
@@ -345,6 +359,15 @@ pub trait LotRepo: Send + Sync {
         retest_date: Option<NaiveDate>,
         actor: &str,
     ) -> impl Future<Output = Result<LotQcWrite<LotDetail>, RepoError>> + Send;
+
+    /// Truy vết lô qua lệnh sản xuất (`None` = lô không tồn tại). Mọi truy vấn chạy trong một
+    /// transaction `REPEATABLE READ READ ONLY` nên thấy cùng một trạng thái dữ liệu. Xem
+    /// [`crate::entities::lot_trace`].
+    fn trace(
+        &self,
+        lot_id: Uuid,
+        direction: TraceDirection,
+    ) -> impl Future<Output = Result<Option<LotTrace>, RepoError>> + Send;
 }
 
 pub trait VendorLotRepo: Send + Sync {

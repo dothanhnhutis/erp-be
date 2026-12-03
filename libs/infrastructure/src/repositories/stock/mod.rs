@@ -16,6 +16,7 @@ pub mod package;
 pub mod period;
 pub mod query;
 pub mod receipt;
+pub(crate) mod trace;
 pub mod transfer;
 pub mod vendor_lot;
 

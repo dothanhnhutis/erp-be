@@ -35,8 +35,9 @@ use crate::{
                 verify_stock_issue_line_handler,
             },
             lot::{
-                get_lot_handler, hold_lot_handler, list_lots_handler, reject_lot_handler,
-                release_lot_handler, set_lot_retest_date_handler, update_lot_handler,
+                get_lot_handler, hold_lot_handler, list_lots_handler, lot_movements_handler,
+                reject_lot_handler, release_lot_handler, set_lot_retest_date_handler,
+                trace_lot_handler, update_lot_handler,
             },
             opening::{
                 add_stock_opening_line_handler, cancel_stock_opening_handler,
@@ -116,6 +117,8 @@ where
         .route("/{id}/reject", post(reject_lot_handler))
         .route("/{id}/hold", post(hold_lot_handler))
         .route("/{id}/retest-date", put(set_lot_retest_date_handler))
+        .route("/{id}/trace", get(trace_lot_handler))
+        .route("/{id}/movements", get(lot_movements_handler))
         .route(
             "/{id}/packages",
             get(list_lot_packages_handler).put(replace_lot_packages_handler),
