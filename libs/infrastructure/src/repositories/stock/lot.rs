@@ -228,7 +228,7 @@ impl TryFrom<LotRow> for LotRecord {
 
 const SELECT_EVENTS: &str = "SELECT e.id, e.from_status, e.to_status, e.notes, e.created_at, \
      u.id AS user_id, u.username, u.email \
-     FROM lot_status_events e JOIN users u ON u.id = e.created_by \
+     FROM lot_status_events e LEFT JOIN users u ON u.id = e.created_by \
      WHERE e.lot_id = $1 ORDER BY e.created_at, e.id";
 
 /// Lô cần cho QC, khoá `FOR UPDATE` (lô NCC khoá riêng: không khoá được phía NULL của LEFT JOIN).
@@ -273,9 +273,10 @@ struct EventRow {
     to_status: String,
     notes: Option<String>,
     created_at: DateTime<Utc>,
-    user_id: Uuid,
+    /// NULL = hệ thống.
+    user_id: Option<Uuid>,
     username: Option<String>,
-    email: String,
+    email: Option<String>,
 }
 
 impl TryFrom<EventRow> for LotStatusEvent {
@@ -290,11 +291,11 @@ impl TryFrom<EventRow> for LotStatusEvent {
                 .transpose()?,
             to_status: LotStatus::from_str(&r.to_status)?,
             notes: r.notes,
-            created_by: UserRef {
-                id: r.user_id,
+            created_by: r.user_id.zip(r.email).map(|(id, email)| UserRef {
+                id,
                 username: r.username,
-                email: r.email,
-            },
+                email,
+            }),
             created_at: r.created_at,
         })
     }
@@ -617,6 +618,7 @@ impl LotRepo for PgLotRepo {
             QcAction::Release => NotificationType::LotReleased,
             QcAction::Reject => NotificationType::LotRejected,
             QcAction::Hold => NotificationType::LotQcPending,
+            QcAction::Retest => NotificationType::LotRetestDue,
         };
         notification::enqueue(
             &mut tx,

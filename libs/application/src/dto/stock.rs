@@ -693,14 +693,15 @@ impl From<LotBalance> for LotBalanceResponse {
     }
 }
 
-/// Một dòng hồ sơ QC. `from_status: null` = lô được tạo (ghi sổ phiếu nhập / tồn đầu kỳ).
+/// Một dòng hồ sơ QC. `from_status: null` = lô được tạo (ghi sổ phiếu nhập / tồn đầu kỳ);
+/// `created_by: null` = hệ thống (tự chuyển sang chờ kiểm nghiệm lại khi tới ngày kiểm lại).
 #[derive(Debug, Serialize)]
 pub struct LotStatusEventResponse {
     pub id: Uuid,
     pub from_status: Option<LotStatus>,
     pub to_status: LotStatus,
     pub notes: Option<String>,
-    pub created_by: UserRefResponse,
+    pub created_by: Option<UserRefResponse>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
 }
@@ -712,7 +713,7 @@ impl From<LotStatusEvent> for LotStatusEventResponse {
             from_status: e.from_status,
             to_status: e.to_status,
             notes: e.notes,
-            created_by: e.created_by.into(),
+            created_by: e.created_by.map(Into::into),
             created_at: e.created_at,
         }
     }

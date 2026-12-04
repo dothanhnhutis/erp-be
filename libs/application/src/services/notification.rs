@@ -19,6 +19,7 @@ use domain::{
     repositories::notification::{
         NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
         NotificationPublisher, NotificationRepo, OrderSummary, PendingEmails, PendingLot,
+        RetestLot,
     },
 };
 use serde_json::json;
@@ -264,6 +265,36 @@ fn lot_lines(lots: &[PendingLot]) -> String {
     body
 }
 
+/// Thông báo gộp lô tới ngày kiểm lại: danh sách lô (trong giới hạn độ dài) + việc cần làm.
+/// Trả nội dung + số lô đã liệt kê.
+fn retest_lot_lines(lots: &[RetestLot]) -> (String, usize) {
+    const FOOTER: &str = "\nCác lô bị khoá xuất sản xuất / bán cho tới khi QC kết luận; giữ \
+                          nguyên vị trí, lấy mẫu bằng phiếu xuất mẫu QC.";
+    // Chừa chỗ cho dòng "… và N lô khác." + dòng việc cần làm.
+    let reserve = 40 + FOOTER.chars().count();
+    let mut body = "Đã tới ngày kiểm lại, chuyển sang chờ kiểm nghiệm lại:".to_owned();
+    let mut listed = 0;
+    for lot in lots.iter().take(MAX_LISTED_LOTS) {
+        let line = format!(
+            "\n- {} · {} – {} (kiểm lại {})",
+            lot.lot_code,
+            lot.item_code,
+            lot.item_name,
+            lot.retest_date.format("%d/%m/%Y")
+        );
+        if body.chars().count() + line.chars().count() > BODY_MAX_CHARS - reserve {
+            break;
+        }
+        body.push_str(&line);
+        listed += 1;
+    }
+    if listed < lots.len() {
+        body.push_str(&format!("\n… và {} lô khác.", lots.len() - listed));
+    }
+    body.push_str(FOOTER);
+    (body, listed)
+}
+
 /// Số vị trí liệt kê tối đa trong nội dung thông báo về lô.
 const MAX_LISTED_BINS: usize = 10;
 
@@ -304,6 +335,11 @@ fn lot_qc_body(
         NotificationType::LotQcPending if needs(|t| t == BinType::Temporary) => {
             Some("Cần chuyển về khu tạm trữ, không xuất dùng cho tới khi QC kết luận.")
         }
+        // Khoá bằng trạng thái: không phải chuyển khu.
+        NotificationType::LotRetestDue => Some(
+            "Lô bị khoá xuất sản xuất / bán cho tới khi QC kết luận; giữ nguyên vị trí, lấy mẫu \
+             bằng phiếu xuất mẫu QC.",
+        ),
         _ => None,
     };
     if let Some(hint) = hint {
@@ -382,6 +418,9 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                 }
                 NotificationType::LotRejected => {
                     format!("Lô {lot_code} ({item_code}) không đạt QC")
+                }
+                NotificationType::LotRetestDue => {
+                    format!("Lô {lot_code} ({item_code}) chờ kiểm nghiệm lại")
                 }
                 _ => format!("Lô {lot_code} ({item_code}) được đưa về chờ kiểm nghiệm"),
             };
@@ -550,6 +589,15 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                     "vendor_code": f.vendor_code,
                     "line_count": f.lines.len(),
                 }),
+            )
+        }
+        NotificationFacts::LotRetestDue { lots } => {
+            let (body, listed) = retest_lot_lines(lots);
+            let lot_codes: Vec<&str> = lots[..listed].iter().map(|l| l.lot_code.as_str()).collect();
+            (
+                format!("{} lô tới ngày kiểm lại – chờ kiểm nghiệm lại", lots.len()),
+                body,
+                json!({ "lot_count": lots.len(), "lot_codes": lot_codes }),
             )
         }
         NotificationFacts::StockAlertDigest(digest) => {
@@ -1312,6 +1360,65 @@ mod tests {
         let n = render(&job(NotificationType::LotRejected), &facts(&[], Some("x")));
         assert!(!n.body.contains("Đang ở"), "{}", n.body);
         assert!(!n.body.contains("Cần chuyển"), "{}", n.body);
+
+        // QC bấm kiểm lại: khoá bằng trạng thái, không bảo chuyển khu.
+        let n = render(
+            &job(NotificationType::LotRetestDue),
+            &facts(&[("K1/NL/A01", BinType::Preservation)], None),
+        );
+        assert_eq!(n.title, "Lô LOT2611-0007 (GLY) chờ kiểm nghiệm lại");
+        assert!(n.body.contains("giữ nguyên vị trí"), "{}", n.body);
+        assert!(!n.body.contains("Cần chuyển"), "{}", n.body);
+        assert_eq!(n.severity, Severity::Warning);
+    }
+
+    #[test]
+    fn retest_digest_lists_lots_within_the_body_limit() {
+        let lot = |i: usize, name: &str| RetestLot {
+            lot_code: format!("LOT2612-{i:04}"),
+            item_code: format!("NL-{i:02}"),
+            item_name: name.to_owned(),
+            retest_date: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+        };
+        let job = CreateNotificationJob::new(
+            NotificationType::LotRetestDue,
+            NotificationEntity::StockAlert,
+            Uuid::now_v7(),
+            None,
+        );
+        let few = vec![lot(1, "Glycerin"), lot(2, "Propylene glycol")];
+        let n = render(&job, &NotificationFacts::LotRetestDue { lots: few });
+        assert_eq!(n.title, "2 lô tới ngày kiểm lại – chờ kiểm nghiệm lại");
+        assert_eq!(
+            n.body,
+            "Đã tới ngày kiểm lại, chuyển sang chờ kiểm nghiệm lại:\n\
+             - LOT2612-0001 · NL-01 – Glycerin (kiểm lại 04/12/2026)\n\
+             - LOT2612-0002 · NL-02 – Propylene glycol (kiểm lại 04/12/2026)\n\
+             Các lô bị khoá xuất sản xuất / bán cho tới khi QC kết luận; giữ nguyên vị trí, lấy \
+             mẫu bằng phiếu xuất mẫu QC."
+        );
+        assert_eq!(n.data["lot_codes"], json!(["LOT2612-0001", "LOT2612-0002"]));
+        assert_eq!(
+            n.entity,
+            Some((NotificationEntity::StockAlert, job.entity_id))
+        );
+
+        // Tên dài: dừng sớm, vẫn còn dòng tổng kết + việc cần làm, mã lô khớp nội dung.
+        let long = "Chiết xuất rau má hữu cơ tiêu chuẩn mỹ phẩm ".repeat(3);
+        let many: Vec<RetestLot> = (1..=40).map(|i| lot(i, &long)).collect();
+        let n = render(&job, &NotificationFacts::LotRetestDue { lots: many });
+        assert!(n.body.chars().count() <= BODY_MAX_CHARS, "{}", n.body);
+        let listed = n.body.matches("\n- LOT").count();
+        assert!(listed > 0 && listed < MAX_LISTED_LOTS, "{listed}");
+        assert!(
+            n.body
+                .contains(&format!("\n… và {} lô khác.\nCác lô bị khoá", 40 - listed)),
+            "{}",
+            n.body
+        );
+        assert!(n.body.ends_with("phiếu xuất mẫu QC."), "{}", n.body);
+        assert_eq!(n.data["lot_codes"].as_array().unwrap().len(), listed);
+        assert_eq!(n.data["lot_count"], 40);
     }
 
     #[derive(Default)]
@@ -1564,8 +1671,14 @@ mod tests {
         let actor = qc_user();
 
         let list = svc.preferences(&actor).await.unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].kind, NotificationType::LotQcPending);
+        let kinds: Vec<_> = list.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                NotificationType::LotQcPending,
+                NotificationType::LotRetestDue
+            ]
+        );
         assert!(list[0].email_enabled && list[0].email_default);
 
         let off = |kind| NotificationPreferenceItem {

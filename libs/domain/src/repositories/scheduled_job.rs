@@ -13,6 +13,15 @@ pub trait ScheduledJobRepo: Send + Sync {
         run_date: NaiveDate,
     ) -> impl Future<Output = Result<bool, RepoError>> + Send;
 
+    /// Một transaction: ghi lần chạy `lot.retest` của `run_date`; chuyển mọi lô RELEASED có
+    /// `retest_date <= run_date` sang RETEST (hồ sơ QC ghi người = hệ thống); có lô thì xếp MỘT
+    /// job thông báo `LOT_RETEST_DUE`. `None` = hôm nay đã chạy; `Some(n)` = số lô đã chuyển.
+    /// Lấy mọi lô quá ngày (không chỉ đúng ngày) nên ngày worker tắt được bù ở lần chạy sau.
+    fn start_due_retests(
+        &self,
+        run_date: NaiveDate,
+    ) -> impl Future<Output = Result<Option<u64>, RepoError>> + Send;
+
     /// Ghi lần chạy `job` của `run_date`; `false` = hôm nay đã chạy.
     fn claim(
         &self,

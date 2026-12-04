@@ -13,18 +13,22 @@ pub enum ScheduledJob {
     StockAlertDigest,
     /// Xoá thông báo cũ.
     NotificationPurge,
+    /// Chuyển lô đã duyệt tới ngày kiểm lại sang chờ kiểm nghiệm lại (chạy từ đầu ngày).
+    LotRetest,
 }
 
 impl ScheduledJob {
     pub const ALL: &'static [ScheduledJob] = &[
         ScheduledJob::StockAlertDigest,
         ScheduledJob::NotificationPurge,
+        ScheduledJob::LotRetest,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             ScheduledJob::StockAlertDigest => "stock_alert.digest",
             ScheduledJob::NotificationPurge => "notification.purge",
+            ScheduledJob::LotRetest => "lot.retest",
         }
     }
 }
@@ -86,6 +90,9 @@ mod tests {
     #[test]
     fn job_names_match_the_db_check() {
         let names: Vec<_> = ScheduledJob::ALL.iter().map(|j| j.as_str()).collect();
-        assert_eq!(names, ["stock_alert.digest", "notification.purge"]);
+        assert_eq!(
+            names,
+            ["stock_alert.digest", "notification.purge", "lot.retest"]
+        );
     }
 }

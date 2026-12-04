@@ -22,6 +22,22 @@ use crate::{
 
 const SYSTEM_ACTOR: &str = "SYSTEM";
 
+/// Lô đã duyệt tới ngày kiểm lại (`$1` = ngày chạy, giờ VN) → chờ kiểm nghiệm lại; mỗi lô một
+/// dòng hồ sơ QC, người = hệ thống (NULL). Các dòng cùng transaction có cùng `created_at` — thông
+/// báo gộp tìm lại cả lần chạy từ id một dòng. Trả id các dòng hồ sơ.
+const START_DUE_RETESTS: &str = r#"
+    WITH moved AS (
+        UPDATE lots
+        SET status = 'RETEST',
+            qc_notes = 'Tới ngày kiểm lại ' || to_char(retest_date, 'DD/MM/YYYY')
+        WHERE status = 'RELEASED' AND retest_date <= $1
+        RETURNING id, qc_notes
+    )
+    INSERT INTO lot_status_events (lot_id, from_status, to_status, notes, created_by)
+    SELECT id, 'RELEASED', 'RETEST', qc_notes, NULL FROM moved ORDER BY id
+    RETURNING id
+"#;
+
 /// Chèn dòng lần chạy; `false` = đã có (worker khác / lần trước đã chạy hôm nay).
 async fn insert_run(
     conn: &mut PgConnection,
@@ -73,6 +89,35 @@ impl ScheduledJobRepo for PgScheduledJobRepo {
         .await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(true)
+    }
+
+    async fn start_due_retests(&self, run_date: NaiveDate) -> Result<Option<u64>, RepoError> {
+        let mut tx = begin_as(&self.pool, SYSTEM_ACTOR)
+            .await
+            .map_err(map_sqlx_error)?;
+        if !insert_run(&mut tx, ScheduledJob::LotRetest, run_date).await? {
+            return Ok(None);
+        }
+        let events: Vec<Uuid> = sqlx::query_scalar(START_DUE_RETESTS)
+            .bind(run_date)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        // "Chứng từ" của thông báo gộp = một dòng hồ sơ QC của lần chạy.
+        if let Some(first) = events.iter().min() {
+            notification::enqueue(
+                &mut tx,
+                &CreateNotificationJob::new(
+                    NotificationType::LotRetestDue,
+                    NotificationEntity::StockAlert,
+                    *first,
+                    None,
+                ),
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(Some(events.len() as u64))
     }
 
     async fn claim(&self, job: ScheduledJob, run_date: NaiveDate) -> Result<bool, RepoError> {

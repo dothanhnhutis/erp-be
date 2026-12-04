@@ -183,6 +183,8 @@ pub enum ReservationProblem {
     LotStatus(LotStatus),
     /// Lô hết hạn trước / đúng ngày kết thúc kế hoạch.
     LotExpired,
+    /// Lô đã duyệt nhưng đã tới ngày kiểm lại (worker chưa kịp chuyển sang chờ kiểm nghiệm lại).
+    LotRetestDue,
     BinNotFound,
     /// Chỉ giữ hàng ở vị trí bảo quản.
     BinTypeNotAllowed,

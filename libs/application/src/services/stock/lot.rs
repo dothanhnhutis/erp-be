@@ -54,6 +54,7 @@ pub(crate) fn lot_status_label(status: LotStatus) -> &'static str {
         LotStatus::Quarantine => "chờ QC",
         LotStatus::Released => "đã duyệt",
         LotStatus::Rejected => "không đạt",
+        LotStatus::Retest => "chờ kiểm nghiệm lại",
     }
 }
 
@@ -62,6 +63,7 @@ fn qc_action_label(action: QcAction) -> &'static str {
         QcAction::Release => "duyệt",
         QcAction::Reject => "loại",
         QcAction::Hold => "tạm giữ",
+        QcAction::Retest => "kiểm lại",
     }
 }
 
@@ -73,6 +75,9 @@ fn qc_wrong_status(action: QcAction, status: LotStatus) -> AppError {
     );
     if action == QcAction::Release && status == LotStatus::Rejected {
         message.push_str("; hãy tạm giữ (đưa về chờ QC) để kiểm lại trước khi duyệt");
+    }
+    if action == QcAction::Hold && status == LotStatus::Retest {
+        message.push_str("; lô đang chờ QC — hãy duyệt hoặc loại");
     }
     AppError::Conflict(message)
 }
@@ -168,7 +173,7 @@ impl<R: LotRepo> LotService<R> {
         Ok(detail.into())
     }
 
-    /// `POST /lots/{id}/release` | `/reject` | `/hold`.
+    /// `POST /lots/{id}/release` | `/reject` | `/hold` | `/retest`.
     pub async fn qc(
         &self,
         _granted: Granted<LotQc>,
@@ -480,6 +485,70 @@ mod tests {
         assert_eq!(
             conflict(err),
             "Không tạm giữ được lô đang ở trạng thái chờ QC"
+        );
+    }
+
+    #[tokio::test]
+    async fn retest_needs_no_reason_and_explains_wrong_status() {
+        let user = Actor::user(Uuid::now_v7(), Vec::new());
+        let id = Uuid::now_v7();
+
+        // Kiểm lại: không bắt buộc ghi chú, không nhận ngày kiểm lại.
+        let svc = with_qc(LotQcWrite::NotFound);
+        let err = svc
+            .qc(
+                qc_grant(),
+                &user,
+                id,
+                QcAction::Retest,
+                LotQcRequest::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(m) if m == LOT_NOT_FOUND));
+        let err = svc
+            .qc(
+                qc_grant(),
+                &user,
+                id,
+                QcAction::Retest,
+                LotQcRequest {
+                    notes: None,
+                    retest_date: Some(today_vn().succ_opt().unwrap()),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Validation(m) if m == RETEST_ONLY_ON_RELEASE));
+        assert_eq!(
+            *svc.repo.qc_calls.lock().unwrap(),
+            [(QcAction::Retest, None)]
+        );
+
+        // Lô chưa duyệt không kiểm lại được.
+        let err = with_qc(LotQcWrite::WrongStatus(LotStatus::Quarantine))
+            .qc(
+                qc_grant(),
+                &user,
+                id,
+                QcAction::Retest,
+                LotQcRequest::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            conflict(err),
+            "Không kiểm lại được lô đang ở trạng thái chờ QC"
+        );
+        // Lô đang chờ kiểm nghiệm lại: không tạm giữ, chỉ duyệt / loại.
+        let err = with_qc(LotQcWrite::WrongStatus(LotStatus::Retest))
+            .qc(qc_grant(), &user, id, QcAction::Hold, notes("khiếu nại"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            conflict(err),
+            "Không tạm giữ được lô đang ở trạng thái chờ kiểm nghiệm lại; lô đang chờ QC — hãy \
+             duyệt hoặc loại"
         );
     }
 

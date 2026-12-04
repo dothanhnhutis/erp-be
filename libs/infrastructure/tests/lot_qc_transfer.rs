@@ -373,7 +373,7 @@ async fn qc_follows_rules_and_keeps_an_append_only_history(pool: PgPool) {
     let created = &detail.qc_events[0];
     assert_eq!(created.from_status, None);
     assert_eq!(created.to_status, LotStatus::Quarantine);
-    assert_eq!(created.created_by.id, fx.user);
+    assert_eq!(created.created_by.as_ref().unwrap().id, fx.user);
     assert_eq!(
         created.notes.as_deref(),
         Some(format!("Tồn đầu kỳ {}", ob.opening.opening_number).as_str())
@@ -484,7 +484,11 @@ async fn qc_follows_rules_and_keeps_an_append_only_history(pool: PgPool) {
             ),
         ]
     );
-    assert!(lot.qc_events[1..].iter().all(|e| e.created_by.id == fx.qc));
+    assert!(
+        lot.qc_events[1..]
+            .iter()
+            .all(|e| e.created_by.as_ref().is_some_and(|u| u.id == fx.qc))
+    );
     assert_eq!(
         notification_jobs(&fx.pool, gly).await,
         ["LOT_RELEASED", "LOT_QC_PENDING", "LOT_REJECTED"]

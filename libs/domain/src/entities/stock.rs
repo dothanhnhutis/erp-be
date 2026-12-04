@@ -131,13 +131,17 @@ pub enum LotStatus {
     Released,
     /// QC không đạt: trả NCC / huỷ.
     Rejected,
+    /// Chờ kiểm nghiệm lại: lô đã duyệt tới ngày kiểm lại (worker tự chuyển) hoặc QC chủ động
+    /// kiểm lại. Nằm nguyên vị trí bảo quản, khoá bằng trạng thái: không xuất SX / bán.
+    Retest,
 }
 
 impl LotStatus {
-    pub const ALL: [LotStatus; 3] = [
+    pub const ALL: [LotStatus; 4] = [
         LotStatus::Quarantine,
         LotStatus::Released,
         LotStatus::Rejected,
+        LotStatus::Retest,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -145,6 +149,7 @@ impl LotStatus {
             LotStatus::Quarantine => "QUARANTINE",
             LotStatus::Released => "RELEASED",
             LotStatus::Rejected => "REJECTED",
+            LotStatus::Retest => "RETEST",
         }
     }
 }
@@ -168,6 +173,8 @@ pub enum QcAction {
     Reject,
     /// Đã duyệt / không đạt → chờ QC (khiếu nại, cần kiểm lại).
     Hold,
+    /// Đã duyệt → chờ kiểm nghiệm lại (định kỳ, trước ngày kiểm lại hoặc khi tới ngày).
+    Retest,
 }
 
 impl QcAction {
@@ -176,32 +183,37 @@ impl QcAction {
             QcAction::Release => LotStatus::Released,
             QcAction::Reject => LotStatus::Rejected,
             QcAction::Hold => LotStatus::Quarantine,
+            QcAction::Retest => LotStatus::Retest,
         }
     }
 
     /// Lô đang ở `from` có làm được thao tác này không. Lô không đạt muốn duyệt lại phải
-    /// tạm giữ (về chờ QC) trước — để có một lần kiểm lại được ghi nhận.
+    /// tạm giữ (về chờ QC) trước — để có một lần kiểm lại được ghi nhận. Lô đang chờ kiểm
+    /// nghiệm lại không tạm giữ được (đã đang chờ QC): duyệt hoặc loại.
     pub fn allowed_from(self, from: LotStatus) -> bool {
         match self {
-            QcAction::Release => from == LotStatus::Quarantine,
+            QcAction::Release => matches!(from, LotStatus::Quarantine | LotStatus::Retest),
             QcAction::Reject => from != LotStatus::Rejected,
-            QcAction::Hold => from != LotStatus::Quarantine,
+            QcAction::Hold => matches!(from, LotStatus::Released | LotStatus::Rejected),
+            QcAction::Retest => from == LotStatus::Released,
         }
     }
 
-    /// Bắt buộc ghi lý do (loại, tạm giữ); duyệt thì tuỳ chọn.
+    /// Bắt buộc ghi lý do (loại, tạm giữ); duyệt / kiểm lại thì tuỳ chọn.
     pub fn notes_required(self) -> bool {
-        !matches!(self, QcAction::Release)
+        matches!(self, QcAction::Reject | QcAction::Hold)
     }
 }
 
 /// Vị trí ĐẾN của phiếu chuyển kho theo trạng thái QC của lô (đóng luồng QC):
-/// chờ QC → tạm trữ; đã duyệt → bảo quản; không đạt → hàng trả về / loại bỏ.
+/// chờ QC → tạm trữ; đã duyệt → bảo quản; không đạt → hàng trả về / loại bỏ; chờ kiểm
+/// nghiệm lại → bảo quản (nằm nguyên chỗ) hoặc tạm trữ.
 pub fn transfer_bin_allowed(status: LotStatus, bin_type: BinType) -> bool {
     match status {
         LotStatus::Quarantine => bin_type == BinType::Temporary,
         LotStatus::Released => bin_type == BinType::Preservation,
         LotStatus::Rejected => matches!(bin_type, BinType::Returns | BinType::Disposal),
+        LotStatus::Retest => matches!(bin_type, BinType::Preservation | BinType::Temporary),
     }
 }
 
@@ -213,7 +225,8 @@ pub struct LotStatusEvent {
     pub from_status: Option<LotStatus>,
     pub to_status: LotStatus,
     pub notes: Option<String>,
-    pub created_by: UserRef,
+    /// `None` = hệ thống (worker tự chuyển lô tới ngày kiểm lại sang chờ kiểm nghiệm lại).
+    pub created_by: Option<UserRef>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -668,14 +681,20 @@ mod tests {
                 .filter(|s| a.allowed_from(*s))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(from(QcAction::Release), [Quarantine]);
-        assert_eq!(from(QcAction::Reject), [Quarantine, Released]);
+        assert_eq!(from(QcAction::Release), [Quarantine, Retest]);
+        assert_eq!(from(QcAction::Reject), [Quarantine, Released, Retest]);
         assert_eq!(from(QcAction::Hold), [Released, Rejected]);
-        for a in [QcAction::Release, QcAction::Reject, QcAction::Hold] {
+        assert_eq!(from(QcAction::Retest), [Released]);
+        for a in [
+            QcAction::Release,
+            QcAction::Reject,
+            QcAction::Hold,
+            QcAction::Retest,
+        ] {
             // Không bao giờ "đổi" sang chính trạng thái đang có.
             assert!(!a.allowed_from(a.target()));
         }
-        assert!(!QcAction::Release.notes_required());
+        assert!(!QcAction::Release.notes_required() && !QcAction::Retest.notes_required());
         assert!(QcAction::Reject.notes_required() && QcAction::Hold.notes_required());
     }
 
@@ -691,5 +710,6 @@ mod tests {
         assert_eq!(allowed(LotStatus::Quarantine), [Temporary]);
         assert_eq!(allowed(LotStatus::Released), [Preservation]);
         assert_eq!(allowed(LotStatus::Rejected), [Disposal, Returns]);
+        assert_eq!(allowed(LotStatus::Retest), [Temporary, Preservation]);
     }
 }

@@ -91,6 +91,12 @@ impl IssueType {
     pub fn rejects_expired(self) -> bool {
         matches!(self, IssueType::Production | IssueType::Sale)
     }
+
+    /// Không xuất lô đã duyệt mà tới ngày kiểm lại tại ngày xuất (sản xuất / bán), kể cả khi
+    /// worker chưa kịp chuyển lô sang chờ kiểm nghiệm lại.
+    pub fn rejects_retest_due(self) -> bool {
+        matches!(self, IssueType::Production | IssueType::Sale)
+    }
 }
 
 impl std::str::FromStr for IssueType {
@@ -300,6 +306,11 @@ mod tests {
         assert_eq!(IssueType::ReturnVendor.required_bin_type(), None);
         assert!(IssueType::Production.rejects_expired());
         assert!(!IssueType::Scrap.rejects_expired());
+        assert!(IssueType::Sale.rejects_retest_due());
+        assert!(!IssueType::QcSample.rejects_retest_due());
+        assert!(!IssueType::Production.allows_status(LotStatus::Retest));
+        assert!(IssueType::QcSample.allows_status(LotStatus::Retest));
+        assert!(IssueType::ReturnVendor.allows_status(LotStatus::Retest));
         for t in IssueType::ALL {
             assert_eq!(t.as_str().parse::<IssueType>().unwrap(), t);
         }

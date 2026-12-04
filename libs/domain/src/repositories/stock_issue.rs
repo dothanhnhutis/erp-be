@@ -157,6 +157,8 @@ pub enum IssueLineRejection {
     LotStatusNotAllowed(LotStatus),
     /// Lô đã hết hạn tại ngày xuất (xuất sản xuất / bán).
     LotExpired,
+    /// Lô đã duyệt nhưng tới ngày kiểm lại tại ngày xuất (xuất sản xuất / bán).
+    LotRetestDue,
     /// Xuất sản xuất / bán chỉ lấy hàng ở vị trí bảo quản.
     BinTypeNotAllowed,
     /// Vị trí đang nằm trong phiếu kiểm kê đang đếm.

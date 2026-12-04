@@ -68,6 +68,7 @@ use crate::{
         notification,
         stock::{
             BIN_COLUMNS, BinCols, ITEM_COLUMNS, ItemCols, LOT_SUMMARY_COLUMNS, LotSummaryCols,
+            TODAY_VN,
             ledger::{
                 NewLot, NewMovement, Reversal, Source, create_lot, create_packages, lock_balances,
                 lock_bins, post_movements, reverse_source,
@@ -215,15 +216,20 @@ static SELECT_RECEIPT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Tồn dùng được cho lệnh (alias `sbal`, `l`, `vl`, `sb`, `z`, `lo`): lô đã duyệt, vị trí bảo quản
-/// đang bật và không đang kiểm kê, còn hạn SAU ngày `$2` (ngày kết thúc kế hoạch).
-const ELIGIBLE_STOCK: &str = "l.status = 'RELEASED' AND sb.bin_type = 'PRESERVATION' \
-     AND sb.is_active AND z.is_active AND lo.is_active \
-     AND NOT COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) \
+/// Tồn dùng được cho lệnh (alias `sbal`, `l`, `vl`, `sb`, `z`, `lo`): lô đã duyệt chưa tới ngày
+/// kiểm lại (giờ VN hôm nay), vị trí bảo quản đang bật và không đang kiểm kê, còn hạn SAU ngày
+/// `$2` (ngày kết thúc kế hoạch).
+static ELIGIBLE_STOCK: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "l.status = 'RELEASED' AND NOT COALESCE(l.retest_date <= {TODAY_VN}, FALSE) \
+         AND sb.bin_type = 'PRESERVATION' AND sb.is_active AND z.is_active AND lo.is_active \
+         AND NOT COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) \
      AND NOT EXISTS (SELECT 1 FROM stock_counts sc \
                      WHERE sc.status = 'COUNTING' AND sc.location_id = z.location_id \
                        AND (sc.zone_id IS NULL OR sc.zone_id = z.id) \
-                       AND (sc.storage_bin_id IS NULL OR sc.storage_bin_id = sb.id))";
+                       AND (sc.storage_bin_id IS NULL OR sc.storage_bin_id = sb.id))"
+    )
+});
 
 /// Tình hình theo hàng có quản lý tồn của lệnh `$1` (`$2` = ngày kết thúc kế hoạch).
 static SELECT_MATERIAL_STATUS: LazyLock<String> = LazyLock::new(|| {
@@ -254,7 +260,7 @@ static SELECT_MATERIAL_STATUS: LazyLock<String> = LazyLock::new(|| {
              JOIN warehouse_zones z ON z.id = sb.zone_id \
              JOIN locations lo ON lo.id = z.location_id \
              WHERE sbal.item_id IN (SELECT item_id FROM req) \
-               AND sbal.qty_base > sbal.reserved_qty_base AND {ELIGIBLE_STOCK} \
+               AND sbal.qty_base > sbal.reserved_qty_base AND {eligible} \
              GROUP BY sbal.item_id) \
          SELECT req.qty AS required_qty_base, \
                 COALESCE(iss.qty, 0) - COALESCE(ret.qty, 0) AS issued_qty_base, \
@@ -265,7 +271,20 @@ static SELECT_MATERIAL_STATUS: LazyLock<String> = LazyLock::new(|| {
          LEFT JOIN ret ON ret.item_id = req.item_id \
          LEFT JOIN res ON res.item_id = req.item_id \
          LEFT JOIN avl ON avl.item_id = req.item_id \
-         ORDER BY i.code"
+         ORDER BY i.code",
+        eligible = ELIGIBLE_STOCK.as_str()
+    )
+});
+
+/// Lô của các dòng giữ chỉ định (`$1`), khoá `FOR SHARE`: hết hạn tại ngày `$2` (kết thúc kế
+/// hoạch), đã tới ngày kiểm lại (hôm nay).
+static SELECT_RESERVE_LOTS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT l.id, l.item_id, l.status, \
+         COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE), \
+         COALESCE(l.retest_date <= {TODAY_VN}, FALSE) \
+         FROM lots l LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
+         WHERE l.id = ANY($1) ORDER BY l.id FOR SHARE OF l"
     )
 });
 
@@ -279,9 +298,10 @@ static SELECT_RESERVE_CANDIDATES: LazyLock<String> = LazyLock::new(|| {
          JOIN warehouse_zones z ON z.id = sb.zone_id \
          JOIN locations lo ON lo.id = z.location_id \
          WHERE sbal.item_id = $1 AND sbal.qty_base > sbal.reserved_qty_base \
-           AND {ELIGIBLE_STOCK} \
+           AND {eligible} \
          ORDER BY COALESCE(l.expiry_date, vl.expiry_date) NULLS LAST, l.received_at, \
-                  l.lot_code, lo.code, z.code, sb.code"
+                  l.lot_code, lo.code, z.code, sb.code",
+        eligible = ELIGIBLE_STOCK.as_str()
     )
 });
 
@@ -1070,23 +1090,21 @@ async fn reserve_stock(
         let mut lot_ids: Vec<Uuid> = requests.iter().map(|r| r.lot_id).collect();
         lot_ids.sort_unstable();
         lot_ids.dedup();
-        let lots: HashMap<Uuid, (Uuid, LotStatus, bool)> = sqlx::query_as::<
-            _,
-            (Uuid, Uuid, String, bool),
-        >(
-            "SELECT l.id, l.item_id, l.status, \
-                 COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) \
-                 FROM lots l LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
-                 WHERE l.id = ANY($1) ORDER BY l.id FOR SHARE OF l",
-        )
-        .bind(&lot_ids)
-        .bind(planned_end)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(map_sqlx_error)?
-        .into_iter()
-        .map(|(id, item, status, expired)| Ok((id, (item, LotStatus::from_str(&status)?, expired))))
-        .collect::<Result<_, DomainError>>()?;
+        let lots: HashMap<Uuid, (Uuid, LotStatus, bool, bool)> =
+            sqlx::query_as::<_, (Uuid, Uuid, String, bool, bool)>(SELECT_RESERVE_LOTS.as_str())
+                .bind(&lot_ids)
+                .bind(planned_end)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?
+                .into_iter()
+                .map(|(id, item, status, expired, retest_due)| {
+                    Ok((
+                        id,
+                        (item, LotStatus::from_str(&status)?, expired, retest_due),
+                    ))
+                })
+                .collect::<Result<_, DomainError>>()?;
         let keys: Vec<(Uuid, Uuid)> = requests
             .iter()
             .map(|r| (r.lot_id, r.storage_bin_id))
@@ -1110,7 +1128,8 @@ async fn reserve_stock(
         let mut accepted = Vec::new();
         for (index, req) in (1..).zip(requests) {
             let problem = |p| OrderProblem::Reservation { index, problem: p };
-            let Some((item_id, status, expired)) = lots.get(&req.lot_id).copied() else {
+            let Some((item_id, status, expired, retest_due)) = lots.get(&req.lot_id).copied()
+            else {
                 problems.push(problem(RP::LotNotFound));
                 continue;
             };
@@ -1120,6 +1139,7 @@ async fn reserve_stock(
             };
             let p = match bins.get(&req.storage_bin_id) {
                 _ if status != LotStatus::Released => Some(RP::LotStatus(status)),
+                _ if retest_due => Some(RP::LotRetestDue),
                 _ if expired => Some(RP::LotExpired),
                 None => Some(RP::BinNotFound),
                 Some(b) if b.bin_type != BinType::Preservation || !b.usable => {

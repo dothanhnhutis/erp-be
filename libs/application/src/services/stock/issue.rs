@@ -101,6 +101,7 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
             lot_status_label(*status)
         ),
         LotExpired => "lô đã hết hạn tại ngày xuất".into(),
+        LotRetestDue => "lô đã tới ngày kiểm lại tại ngày xuất (chờ QC kiểm nghiệm lại)".into(),
         BinTypeNotAllowed => "xuất sản xuất / bán chỉ lấy hàng ở vị trí bảo quản".into(),
         BinCounting => "vị trí đang kiểm kê".into(),
         UomNotUsable => "đơn vị tính không dùng được cho hàng hoá này \

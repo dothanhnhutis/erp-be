@@ -139,6 +139,19 @@ pub async fn hold_lot_handler(
     qc(state, actor, granted, id, QcAction::Hold, body).await
 }
 
+/// `POST /lots/{id}/retest` `{"notes": "tuỳ chọn"}` — đã duyệt → chờ kiểm nghiệm lại (kiểm lại
+/// định kỳ trước ngày kiểm lại; tới ngày thì worker tự chuyển). Lô bị khoá xuất SX / bán, nằm
+/// nguyên vị trí; QC duyệt (kèm ngày kiểm lại mới) hoặc loại.
+pub async fn retest_lot_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<LotQcRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    qc(state, actor, granted, id, QcAction::Retest, body).await
+}
+
 /// `PUT /lots/{id}/retest-date` `{"retest_date": "YYYY-MM-DD" | null}` — đặt / bỏ ngày kiểm lại
 /// của lô đã duyệt (lô khác → 409).
 pub async fn set_lot_retest_date_handler(

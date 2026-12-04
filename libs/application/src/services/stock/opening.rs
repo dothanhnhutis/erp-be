@@ -48,6 +48,8 @@ pub const INVALID_LOT_CODE: &str = "Mã lô chỉ gồm chữ cái không dấu,
      (bắt đầu bằng chữ hoặc số, tối đa 50 ký tự)";
 pub const LOT_CODE_RESERVED: &str =
     "Mã lô dạng LOTyymm-nnnn do hệ thống cấp; để trống để hệ thống tự cấp mã";
+pub const RETEST_NOT_ALLOWED: &str = "Tồn đầu kỳ không khai được trạng thái chờ kiểm nghiệm lại; \
+     hãy khai lô đã duyệt (kèm ngày kiểm lại) hoặc chờ QC";
 pub const OPENING_DATE_IN_FUTURE: &str = "Ngày chốt tồn đầu kỳ không được sau hôm nay";
 pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã ghi sổ hãy huỷ";
@@ -203,6 +205,13 @@ fn unit_cost(value: Decimal) -> Result<Decimal, AppError> {
     check_decimal(value, UNIT_COST_LIMIT, INVALID_UNIT_COST)
 }
 
+fn lot_status(status: LotStatus) -> Result<LotStatus, AppError> {
+    if status == LotStatus::Retest {
+        return Err(AppError::Validation(RETEST_NOT_ALLOWED.into()));
+    }
+    Ok(status)
+}
+
 fn new_line(req: OpeningLineRequest) -> Result<NewOpeningLine, AppError> {
     Ok(NewOpeningLine {
         item_id: req.item_id,
@@ -214,7 +223,7 @@ fn new_line(req: OpeningLineRequest) -> Result<NewOpeningLine, AppError> {
             None => None,
         },
         vendor_lot_id: req.vendor_lot_id,
-        lot_status: req.lot_status.unwrap_or(LotStatus::Released),
+        lot_status: lot_status(req.lot_status.unwrap_or(LotStatus::Released))?,
         unit_cost_vnd: unit_cost(req.unit_cost_vnd)?,
         package_count: req.package_count.map(package_count).transpose()?,
         notes: req.notes.as_deref().and_then(normalize_optional_text),
@@ -364,7 +373,7 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
                 .map(normalize_lot_code)
                 .transpose()?,
             vendor_lot_id: req.vendor_lot_id,
-            lot_status: req.lot_status,
+            lot_status: req.lot_status.map(lot_status).transpose()?,
             unit_cost_vnd: req.unit_cost_vnd.map(unit_cost).transpose()?,
             package_count: req
                 .package_count
@@ -688,6 +697,10 @@ mod tests {
                 json!({"lines": [line(json!({"package_count": 1001}))]}),
                 crate::services::stock::receipt::INVALID_PACKAGE_COUNT,
             ),
+            (
+                json!({"lines": [line(json!({"lot_status": "RETEST"}))]}),
+                RETEST_NOT_ALLOWED,
+            ),
         ] {
             let err = svc
                 .create(grant(), &actor, create_req(body.clone()))
@@ -762,10 +775,24 @@ mod tests {
             )
             .await;
         assert_eq!(svc.repo.patches.lock().unwrap()[0].notes, Some(None));
-        let patches = svc.repo.line_patches.lock().unwrap();
-        assert_eq!(patches[0].lot_code, Some(None));
-        assert_eq!(patches[0].vendor_lot_id, Some(None));
-        assert_eq!(patches[0].lot_status, Some(LotStatus::Quarantine));
+        {
+            let patches = svc.repo.line_patches.lock().unwrap();
+            assert_eq!(patches[0].lot_code, Some(None));
+            assert_eq!(patches[0].vendor_lot_id, Some(None));
+            assert_eq!(patches[0].lot_status, Some(LotStatus::Quarantine));
+        }
+        let err = svc
+            .update_line(
+                grant(),
+                &actor,
+                id,
+                line_id,
+                serde_json::from_value(json!({"lot_status": "RETEST"})).unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(validation(err), RETEST_NOT_ALLOWED);
+        assert_eq!(svc.repo.line_patches.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

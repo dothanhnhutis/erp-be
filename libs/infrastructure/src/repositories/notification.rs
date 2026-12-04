@@ -26,7 +26,7 @@ use domain::{
         notification::{
             EmailRecipient, InvoiceVarianceFacts, InvoiceVarianceLine, NewNotification,
             NotificationCreated, NotificationDispatchRepo, NotificationFacts, NotificationFilter,
-            NotificationRepo, OrderSummary, PendingEmails, PendingLot,
+            NotificationRepo, OrderSummary, PendingEmails, PendingLot, RetestLot,
         },
     },
 };
@@ -225,6 +225,17 @@ const LOT_QC_FACTS: &str = "\
     LEFT JOIN goods_receipts g ON g.id = gl.gr_id \
     LEFT JOIN vendors v ON v.id = g.vendor_id \
     WHERE l.id = $1 AND l.status = $2";
+
+/// Lô của một lần worker tự chuyển sang chờ kiểm nghiệm lại (`$1` = id một dòng hồ sơ QC của
+/// lần chạy; các dòng cùng transaction có cùng `created_at`) mà vẫn đang chờ.
+const RETEST_RUN_LOTS: &str = "\
+    SELECT l.lot_code, i.code, i.name, l.retest_date \
+    FROM lot_status_events e JOIN lots l ON l.id = e.lot_id JOIN items i ON i.id = l.item_id \
+    WHERE e.created_by IS NULL AND e.to_status = 'RETEST' \
+      AND e.created_at = (SELECT x.created_at FROM lot_status_events x \
+                          WHERE x.id = $1 AND x.created_by IS NULL) \
+      AND l.status = 'RETEST' AND l.retest_date IS NOT NULL \
+    ORDER BY l.retest_date, l.lot_code";
 
 /// Phiếu kiểm kê đang đếm, đã đếm đủ: số phiếu, phạm vi, số dòng, số dòng lệch.
 const STOCK_COUNT_FACTS: &str = "\
@@ -540,6 +551,29 @@ impl NotificationDispatchRepo for PgNotificationRepo {
             }
             (NotificationType::LotRejected, NotificationEntity::Lot) => {
                 lot_qc(&self.pool, entity_id, LotStatus::Rejected).await
+            }
+            (NotificationType::LotRetestDue, NotificationEntity::Lot) => {
+                lot_qc(&self.pool, entity_id, LotStatus::Retest).await
+            }
+            // Thông báo gộp của lịch chạy hằng ngày: lô QC đã kết luận rồi thì bỏ.
+            (NotificationType::LotRetestDue, NotificationEntity::StockAlert) => {
+                let rows: Vec<(String, String, String, NaiveDate)> =
+                    sqlx::query_as(RETEST_RUN_LOTS)
+                        .bind(entity_id)
+                        .fetch_all(&self.pool)
+                        .await
+                        .map_err(map_sqlx_error)?;
+                Ok((!rows.is_empty()).then(|| NotificationFacts::LotRetestDue {
+                    lots: rows
+                        .into_iter()
+                        .map(|(lot_code, item_code, item_name, retest_date)| RetestLot {
+                            lot_code,
+                            item_code,
+                            item_name,
+                            retest_date,
+                        })
+                        .collect(),
+                }))
             }
             (NotificationType::PoConfirmed, NotificationEntity::PurchaseOrder) => {
                 let row: Option<(String, String, String, Option<NaiveDate>, i64)> = sqlx::query_as(

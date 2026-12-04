@@ -136,16 +136,18 @@ const UPDATE_LINE: &str = r#"
     WHERE id = $2 AND issue_id = $1
 "#;
 
-/// Lô + hạn dùng tại ngày `$2`. Hết hạn TỪ ngày hạn dùng (của lô, không thì của lô NCC).
+/// Lô + hạn dùng tại ngày `$2`. Hết hạn TỪ ngày hạn dùng (của lô, không thì của lô NCC). Tới
+/// ngày kiểm lại TỪ ngày kiểm lại (chỉ lô đã duyệt; lô chờ kiểm nghiệm lại đã bị chặn theo trạng thái).
 const SELECT_LOTS: &str = "SELECT l.id, l.item_id, l.status, l.received_at, \
-     COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) AS expired \
+     COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) AS expired, \
+     COALESCE(l.status = 'RELEASED' AND l.retest_date <= $2::DATE, FALSE) AS retest_due \
      FROM lots l LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id WHERE l.id = ANY($1)";
 static SELECT_LOTS_LOCKED: LazyLock<String> =
     LazyLock::new(|| format!("{SELECT_LOTS} ORDER BY l.id FOR SHARE OF l"));
 
 /// Các (lô, vị trí) còn tồn chưa ai giữ của hàng được xuất theo luật của loại phiếu, theo
 /// FEFO: hạn dùng sớm nhất (lô không hạn xếp cuối) → ngày nhận → mã lô → vị trí. Bỏ vị trí đang
-/// kiểm kê. Có lệnh SX (`$10`) → cộng phần lệnh đang giữ và xếp các chỗ đã giữ lên trước.
+/// kiểm kê. Xuất sản xuất / bán (`$7`, `$11`) bỏ lô hết hạn / tới ngày kiểm lại. Có lệnh SX (`$10`) → cộng phần lệnh đang giữ và xếp các chỗ đã giữ lên trước.
 const SELECT_CANDIDATES: &str = r#"
     SELECT sbal.lot_id, sbal.storage_bin_id,
            sbal.qty_base - sbal.reserved_qty_base + COALESCE(own.qty_base, 0) AS available
@@ -166,6 +168,7 @@ const SELECT_CANDIDATES: &str = r#"
       AND l.status = ANY($5::VARCHAR[])
       AND ($6::VARCHAR IS NULL OR sb.bin_type = $6)
       AND NOT ($7 AND COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $8::DATE, FALSE))
+      AND NOT ($11 AND COALESCE(l.status = 'RELEASED' AND l.retest_date <= $8::DATE, FALSE))
       AND l.received_at <= $9
       AND NOT EXISTS (SELECT 1 FROM stock_counts sc
                       WHERE sc.status = 'COUNTING' AND sc.location_id = z.location_id
@@ -682,13 +685,14 @@ async fn plan_line(
         return Ok(Err(LotRequired));
     }
     if let Some(lot_id) = line.lot_id {
-        let lot: Option<(Uuid, Uuid, String, DateTime<Utc>, bool)> = sqlx::query_as(SELECT_LOTS)
-            .bind(vec![lot_id])
-            .bind(date)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(map_sqlx_error)?;
-        let Some((_, lot_item, status, received_at, expired)) = lot else {
+        let lot: Option<(Uuid, Uuid, String, DateTime<Utc>, bool, bool)> =
+            sqlx::query_as(SELECT_LOTS)
+                .bind(vec![lot_id])
+                .bind(date)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+        let Some((_, lot_item, status, received_at, expired, retest_due)) = lot else {
             return Ok(Err(LotNotFound));
         };
         let status = LotStatus::from_str(&status)?;
@@ -698,6 +702,8 @@ async fn plan_line(
             Some(LotStatusNotAllowed(status))
         } else if expired && issue_type.rejects_expired() {
             Some(LotExpired)
+        } else if retest_due && issue_type.rejects_retest_due() {
+            Some(LotRetestDue)
         } else if at < received_at {
             Some(BeforeLotReceived)
         } else {
@@ -747,6 +753,7 @@ async fn plan_line(
         .bind(date)
         .bind(at)
         .bind(order_id)
+        .bind(issue_type.rejects_retest_due())
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -962,17 +969,25 @@ async fn check_post_lines(
     let mut lot_ids: Vec<Uuid> = lines.iter().map(|l| l.lot_id).collect();
     lot_ids.sort_unstable();
     lot_ids.dedup();
-    let rows: Vec<(Uuid, Uuid, String, DateTime<Utc>, bool)> =
+    let rows: Vec<(Uuid, Uuid, String, DateTime<Utc>, bool, bool)> =
         sqlx::query_as(SELECT_LOTS_LOCKED.as_str())
             .bind(&lot_ids)
             .bind(vn_date(issue.at))
             .fetch_all(&mut *conn)
             .await
             .map_err(map_sqlx_error)?;
-    let lots: HashMap<Uuid, (LotStatus, DateTime<Utc>, bool)> = rows
+    let lots: HashMap<Uuid, (LotStatus, DateTime<Utc>, bool, bool)> = rows
         .into_iter()
-        .map(|(id, _, status, received_at, expired)| {
-            Ok((id, (LotStatus::from_str(&status)?, received_at, expired)))
+        .map(|(id, _, status, received_at, expired, retest_due)| {
+            Ok((
+                id,
+                (
+                    LotStatus::from_str(&status)?,
+                    received_at,
+                    expired,
+                    retest_due,
+                ),
+            ))
         })
         .collect::<Result<_, DomainError>>()?;
 
@@ -983,7 +998,7 @@ async fn check_post_lines(
             rejected.push((line.line_no, BinNotFound));
             continue;
         };
-        let Some((status, received_at, expired)) = lots.get(&line.lot_id) else {
+        let Some((status, received_at, expired, retest_due)) = lots.get(&line.lot_id) else {
             rejected.push((line.line_no, LotNotFound));
             continue;
         };
@@ -993,6 +1008,8 @@ async fn check_post_lines(
             Some(LotStatusNotAllowed(*status))
         } else if *expired && t.rejects_expired() {
             Some(LotExpired)
+        } else if *retest_due && t.rejects_retest_due() {
+            Some(LotRetestDue)
         } else if t.required_bin_type().is_some_and(|b| b != bin.bin_type) {
             Some(BinTypeNotAllowed)
         } else if issue.at < *received_at {

@@ -1161,6 +1161,42 @@ async fn packaging_order_shortage_reconciliation_expiry_and_cancel(pool: PgPool)
     let s1 = fx.lot("S1").await;
     let sp = fx.bin("SP").await;
 
+    // ---- lô đã duyệt nhưng tới ngày kiểm lại (worker chưa chạy) → không giữ được.
+    sqlx::query("UPDATE lots SET retest_date = $2 WHERE id = $1")
+        .bind(s1)
+        .bind(fx.today)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let problems = rejected(
+        fx.orders
+            .release(
+                order,
+                fx.maker,
+                vec![ReservationRequest {
+                    lot_id: s1,
+                    storage_bin_id: sp,
+                    qty_base: dec("30.612245"),
+                }],
+                &maker,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        problems,
+        [OrderProblem::Reservation {
+            index: 1,
+            problem: ReservationProblem::LotRetestDue,
+        }]
+    );
+    sqlx::query("UPDATE lots SET retest_date = $2 WHERE id = $1")
+        .bind(s1)
+        .bind(fx.today + Duration::days(30))
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+
     // ---- phát lệnh: chọn lô bán thành phẩm; chai thiếu 206 → báo mua hàng.
     let OrderWrite::Done(out) = fx
         .orders

@@ -87,6 +87,7 @@ fn allowed_destination(status: LotStatus) -> &'static str {
         LotStatus::Quarantine => "vị trí tạm trữ",
         LotStatus::Released => "vị trí bảo quản",
         LotStatus::Rejected => "khu hàng trả về hoặc loại bỏ",
+        LotStatus::Retest => "vị trí bảo quản hoặc tạm trữ",
     }
 }
 

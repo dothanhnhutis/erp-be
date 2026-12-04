@@ -102,6 +102,18 @@ pub enum NotificationFacts {
     },
     /// Hoá đơn NCC vẫn đang chờ duyệt.
     VendorInvoiceVariance(Box<InvoiceVarianceFacts>),
+    /// Các lô worker vừa tự chuyển sang chờ kiểm nghiệm lại mà vẫn đang chờ (theo ngày kiểm lại,
+    /// mã lô). QC đã kết luận hết → `None`.
+    LotRetestDue { lots: Vec<RetestLot> },
+}
+
+/// Lô chờ kiểm nghiệm lại trong thông báo gộp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetestLot {
+    pub lot_code: String,
+    pub item_code: String,
+    pub item_name: String,
+    pub retest_date: NaiveDate,
 }
 
 /// Hoá đơn chờ duyệt trong nội dung thông báo.

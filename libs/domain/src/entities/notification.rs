@@ -34,6 +34,9 @@ pub enum NotificationType {
     ProductionShortage,
     /// Hoá đơn NCC lệch giá / lượng so với phiếu nhập / PO → chờ duyệt.
     VendorInvoiceVariance,
+    /// Lô đã duyệt chuyển sang chờ kiểm nghiệm lại: QC bấm "kiểm lại" (một lô), hoặc worker tự
+    /// chuyển các lô tới ngày kiểm lại (một thông báo gộp mỗi ngày) → QC lấy mẫu, kho ngừng xuất.
+    LotRetestDue,
 }
 
 impl NotificationType {
@@ -49,6 +52,7 @@ impl NotificationType {
         NotificationType::ProductionOrderReleased,
         NotificationType::ProductionShortage,
         NotificationType::VendorInvoiceVariance,
+        NotificationType::LotRetestDue,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -64,6 +68,7 @@ impl NotificationType {
             NotificationType::ProductionOrderReleased => "PRODUCTION_ORDER_RELEASED",
             NotificationType::ProductionShortage => "PRODUCTION_SHORTAGE",
             NotificationType::VendorInvoiceVariance => "VENDOR_INVOICE_VARIANCE",
+            NotificationType::LotRetestDue => "LOT_RETEST_DUE",
         }
     }
 
@@ -87,6 +92,7 @@ impl NotificationType {
             NotificationType::VendorInvoiceVariance => {
                 "Hoá đơn NCC lệch so với phiếu nhập (chờ duyệt)"
             }
+            NotificationType::LotRetestDue => "Lô chờ kiểm nghiệm lại (tới ngày kiểm lại)",
         }
     }
 
@@ -106,13 +112,15 @@ impl NotificationType {
             NotificationType::ProductionOrderReleased => &[codes::STOCK_ISSUE_CREATE],
             NotificationType::ProductionShortage => &[codes::PURCHASE_ORDER_CREATE],
             NotificationType::VendorInvoiceVariance => &[codes::VENDOR_INVOICE_APPROVE],
+            // QC lấy mẫu kiểm; người lập phiếu xuất biết lô đang bị khoá.
+            NotificationType::LotRetestDue => &[codes::LOT_QC, codes::STOCK_ISSUE_CREATE],
         }
     }
 
     /// Mức độ mặc định; nội dung có thể nâng lên (vd cảnh báo kho có lô đã hết hạn → CRITICAL).
     pub fn severity(self) -> Severity {
         match self {
-            NotificationType::LotQcPending => Severity::Warning,
+            NotificationType::LotQcPending | NotificationType::LotRetestDue => Severity::Warning,
             NotificationType::PoConfirmed
             | NotificationType::LotReleased
             | NotificationType::StockCountCounted
@@ -130,6 +138,7 @@ impl NotificationType {
     pub fn email_by_default(self) -> bool {
         match self {
             NotificationType::LotQcPending
+            | NotificationType::LotRetestDue
             | NotificationType::LotRejected
             | NotificationType::InventoryPeriodReopened
             | NotificationType::StockAlertDigest

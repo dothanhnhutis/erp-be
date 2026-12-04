@@ -122,6 +122,7 @@ fn reservation_message(p: &ReservationProblem) -> String {
             lot_status_label(*s)
         ),
         LotExpired => "lô hết hạn trước khi kết thúc kế hoạch".into(),
+        LotRetestDue => "lô đã tới ngày kiểm lại, chờ QC kiểm nghiệm lại".into(),
         BinNotFound => "vị trí không tồn tại".into(),
         BinTypeNotAllowed => "chỉ giữ được hàng ở vị trí bảo quản đang dùng".into(),
         BinCounting => "vị trí đang kiểm kê".into(),

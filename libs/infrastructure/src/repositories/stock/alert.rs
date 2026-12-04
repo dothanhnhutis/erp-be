@@ -87,7 +87,8 @@ static SELECT_EXPIRING: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `$2` ngưỡng theo tham số, `$3` mặc định, `$4` loại hàng, `$5` hàng.
+/// `$2` ngưỡng theo tham số, `$3` mặc định, `$4` loại hàng, `$5` hàng. Lô đã duyệt sắp / tới ngày
+/// kiểm lại + lô đang chờ kiểm nghiệm lại (nhắc tới khi QC kết luận).
 static RETEST_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH {STOCK_BY_LOT} \
@@ -96,7 +97,7 @@ static RETEST_FROM: LazyLock<String> = LazyLock::new(|| {
          LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
          JOIN items i ON i.id = l.item_id \
          JOIN uoms bu ON bu.id = i.base_uom_id \
-         WHERE l.status = 'RELEASED' AND l.retest_date IS NOT NULL \
+         WHERE l.status IN ('RELEASED', 'RETEST') AND l.retest_date IS NOT NULL \
            AND l.retest_date - {TODAY_VN} <= COALESCE($2::INTEGER, $3::INTEGER) \
            AND ($4::VARCHAR IS NULL OR i.item_type = $4) \
            AND ($5::UUID IS NULL OR l.item_id = $5)"
@@ -120,7 +121,8 @@ static SELECT_RETEST: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `$1` kho (chỉ lọc tồn), `$2` loại hàng. Tồn dùng được: lô đã duyệt / chờ QC còn hạn. PO đang
+/// `$1` kho (chỉ lọc tồn), `$2` loại hàng. Tồn dùng được: lô đã duyệt / chờ QC (cả chờ kiểm
+/// nghiệm lại) còn hạn. PO đang
 /// về: dòng của PO đã xác nhận / nhận một phần, phần chưa nhận.
 static LOW_STOCK_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -128,7 +130,8 @@ static LOW_STOCK_FROM: LazyLock<String> = LazyLock::new(|| {
              SELECT l.item_id, \
                     sum(sbal.qty_base - sbal.reserved_qty_base) \
                         FILTER (WHERE l.status = 'RELEASED') AS released_qty, \
-                    sum(sbal.qty_base) FILTER (WHERE l.status = 'QUARANTINE') AS quarantine_qty \
+                    sum(sbal.qty_base) FILTER (WHERE l.status IN ('QUARANTINE', 'RETEST')) \
+                        AS quarantine_qty \
              FROM stock_balances sbal \
              JOIN lots l ON l.id = sbal.lot_id \
              LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \

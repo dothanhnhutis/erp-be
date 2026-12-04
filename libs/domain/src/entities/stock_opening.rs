@@ -23,12 +23,14 @@ use crate::entities::{
 /// Vị trí nhận được lô ở trạng thái QC này khi khai tồn đầu kỳ:
 /// - chờ QC → chỉ vị trí tạm trữ (không lẫn với hàng đã duyệt);
 /// - đã duyệt → bảo quản, hoặc tạm trữ (đã duyệt nhưng chưa cất hàng);
-/// - không đạt → khu hàng trả về / loại bỏ.
+/// - không đạt → khu hàng trả về / loại bỏ;
+/// - chờ kiểm nghiệm lại → không khai được (chỉ phát sinh từ lô đã duyệt trong hệ thống).
 pub fn opening_bin_allowed(status: LotStatus, bin_type: BinType) -> bool {
     match status {
         LotStatus::Quarantine => bin_type == BinType::Temporary,
         LotStatus::Released => matches!(bin_type, BinType::Preservation | BinType::Temporary),
         LotStatus::Rejected => matches!(bin_type, BinType::Returns | BinType::Disposal),
+        LotStatus::Retest => false,
     }
 }
 
@@ -117,5 +119,6 @@ mod tests {
         assert_eq!(allowed(Quarantine), [Temporary]);
         assert_eq!(allowed(Released), [Temporary, Preservation]);
         assert_eq!(allowed(Rejected), [Disposal, Returns]);
+        assert!(allowed(Retest).is_empty());
     }
 }

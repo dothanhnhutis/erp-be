@@ -1,4 +1,5 @@
-//! Lịch chạy hằng ngày (giờ VN): thông báo cảnh báo kho + dọn thông báo cũ.
+//! Lịch chạy hằng ngày (giờ VN): lô tới ngày kiểm lại → chờ kiểm nghiệm lại, thông báo cảnh báo
+//! kho, dọn thông báo cũ.
 //!
 //! Chạy riêng, ngoài phiên RabbitMQ: chỉ ghi Postgres (job nằm trong outbox), nên RabbitMQ mất
 //! kết nối vẫn lên lịch được. Kiểm mỗi phút; mỗi việc chỉ chạy một lần mỗi ngày nhờ bảng
@@ -18,6 +19,12 @@ pub async fn run(jobs: DailyJobs<PgScheduledJobRepo>, mut shutdown: watch::Recei
     loop {
         match jobs.run_due(Utc::now()).await {
             Ok(run) => {
+                if let Some(lots) = run.retest_started {
+                    tracing::info!(
+                        lots,
+                        "đã chuyển lô tới ngày kiểm lại sang chờ kiểm nghiệm lại"
+                    );
+                }
                 if run.stock_alert_digest {
                     tracing::info!("đã xếp thông báo cảnh báo kho hôm nay");
                 }
