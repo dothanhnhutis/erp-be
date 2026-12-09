@@ -315,6 +315,7 @@ impl Fx {
             prefill: Some(PoPrefill {
                 po_ids,
                 location_id,
+                receiving_bin_ids: Vec::new(),
             }),
             ..self.header(GrSourceType::PurchaseOrder, Some(vendor))
         }
@@ -1017,6 +1018,29 @@ async fn po_lines_must_belong_to_open_orders_of_the_same_vendor_and_currency(poo
         fx.create(fx.prefill(fx.v1, vec![po_a], fx.k2)).await,
         GrWrite::PrefillRejected(vec![(a_number.clone(), 1, GrLineRejection::NoReceivingBin)])
     );
+    // Vị trí nhận mặc định: vị trí tạm trữ đã chọn thay cho vị trí đầu tiên của khu.
+    let tt2: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
+         SELECT zone_id, 'TT2', 'TT2', 'TEMPORARY' FROM storage_bins WHERE id = $1 RETURNING id",
+    )
+    .bind(fx.tt)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    let with_bins = |bins: Vec<Uuid>| {
+        let mut r = fx.prefill(fx.v1, vec![po_a], fx.k1);
+        r.prefill.as_mut().unwrap().receiving_bin_ids = bins;
+        r
+    };
+    let chosen = fx.draft(with_bins(vec![tt2])).await;
+    assert!(chosen.lines.iter().all(|l| l.bin.id == tt2));
+    // Vị trí bảo quản, vị trí ngừng dùng, hai vị trí cùng loại khu → từ chối.
+    for bins in [vec![fx.a01], vec![fx.x01], vec![fx.tt, tt2]] {
+        assert_eq!(
+            fx.create(with_bins(bins)).await,
+            GrWrite::ReceivingBinInvalid
+        );
+    }
     // PO USD: loại tiền + tỉ giá lấy theo PO.
     let usd = fx.draft(fx.prefill(fx.v1, vec![po_c], fx.k1)).await;
     assert_eq!(

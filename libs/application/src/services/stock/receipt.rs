@@ -74,6 +74,12 @@ pub const PREFILL_ONLY_FOR_PO: &str = "Chỉ phiếu nhập theo phiếu mua hà
 pub const PREFILL_WITH_LINES: &str =
     "Điền sẵn từ PO thì không gửi kèm dòng; thêm / sửa dòng sau khi tạo phiếu";
 pub const PREFILL_LOCATION_REQUIRED: &str = "Vui lòng chọn kho nhận để điền sẵn dòng từ PO";
+pub const RECEIVING_BINS_WITHOUT_PREFILL: &str =
+    "Vị trí nhận mặc định chỉ dùng khi điền sẵn dòng từ phiếu mua hàng";
+pub const TOO_MANY_RECEIVING_BINS: &str = "Tối đa 5 vị trí nhận mặc định (một vị trí mỗi loại khu)";
+pub const RECEIVING_BIN_INVALID: &str = "Vị trí nhận mặc định phải là vị trí tạm trữ đang dùng \
+                                         của kho nhận, mỗi loại khu một vị trí";
+const MAX_RECEIVING_BINS: usize = 5;
 pub const TOO_MANY_ORDERS: &str = "Tối đa 50 phiếu mua hàng mỗi lần điền sẵn";
 pub const LINE_TARGET_INVALID: &str = "Dòng theo phiếu mua hàng chỉ gửi po_line_id; dòng mua trực \
      tiếp gửi item_id và uom_id";
@@ -248,6 +254,7 @@ fn map_write<T>(written: GrWrite<T>, op: Op) -> Result<T, AppError> {
             rejected.iter().map(|(po, r)| po_reason(po, *r)).collect(),
         ))),
         GrWrite::NothingToReceive => Err(AppError::Conflict(NOTHING_TO_RECEIVE.into())),
+        GrWrite::ReceivingBinInvalid => Err(AppError::Validation(RECEIVING_BIN_INVALID.into())),
         GrWrite::ExchangeRateRequired => Err(AppError::Validation(USD_RATE_REQUIRED.into())),
         GrWrite::CurrencyLocked => Err(AppError::Conflict(CURRENCY_LOCKED.into())),
         GrWrite::NoLines => Err(AppError::Validation(NO_LINES.into())),
@@ -438,6 +445,9 @@ where
             _ => {}
         }
         let prefill = if req.po_ids.is_empty() {
+            if !req.receiving_bin_ids.is_empty() {
+                return Err(AppError::Validation(RECEIVING_BINS_WITHOUT_PREFILL.into()));
+            }
             None
         } else {
             if req.source_type != GrSourceType::PurchaseOrder {
@@ -452,9 +462,16 @@ where
             let location_id = req
                 .location_id
                 .ok_or_else(|| AppError::Validation(PREFILL_LOCATION_REQUIRED.into()))?;
+            let mut receiving_bin_ids = req.receiving_bin_ids;
+            receiving_bin_ids.sort_unstable();
+            receiving_bin_ids.dedup();
+            if receiving_bin_ids.len() > MAX_RECEIVING_BINS {
+                return Err(AppError::Validation(TOO_MANY_RECEIVING_BINS.into()));
+            }
             Some(PoPrefill {
                 po_ids: req.po_ids,
                 location_id,
+                receiving_bin_ids,
             })
         };
         // Loại tiền vắng + điền sẵn → repo lấy theo PO; không điền sẵn → VND.
@@ -855,6 +872,7 @@ mod tests {
                 GrWrite::PoNotFound => GrWrite::PoNotFound,
                 GrWrite::OrdersRejected(r) => GrWrite::OrdersRejected(r),
                 GrWrite::NothingToReceive => GrWrite::NothingToReceive,
+                GrWrite::ReceivingBinInvalid => GrWrite::ReceivingBinInvalid,
                 GrWrite::ExchangeRateRequired => GrWrite::ExchangeRateRequired,
                 GrWrite::CurrencyLocked => GrWrite::CurrencyLocked,
                 GrWrite::NoLines => GrWrite::NoLines,
@@ -1121,6 +1139,17 @@ mod tests {
             ),
             (
                 json!({"source_type": "PURCHASE_ORDER", "vendor_id": vendor,
+                       "receiving_bin_ids": [Uuid::now_v7()]}),
+                RECEIVING_BINS_WITHOUT_PREFILL,
+            ),
+            (
+                json!({"source_type": "PURCHASE_ORDER", "vendor_id": vendor,
+                       "po_ids": [Uuid::now_v7()], "location_id": Uuid::now_v7(),
+                       "receiving_bin_ids": (0..6).map(|_| Uuid::now_v7()).collect::<Vec<_>>()}),
+                TOO_MANY_RECEIVING_BINS,
+            ),
+            (
+                json!({"source_type": "PURCHASE_ORDER", "vendor_id": vendor,
                        "lines": [po_line(json!({"item_id": Uuid::now_v7()}))]}),
                 LINE_TARGET_INVALID,
             ),
@@ -1371,6 +1400,7 @@ mod tests {
             (GrWrite::NoLines, NO_LINES),
             (GrWrite::PoNotFound, PREFILL_PO_NOT_FOUND),
             (GrWrite::ExchangeRateRequired, USD_RATE_REQUIRED),
+            (GrWrite::ReceivingBinInvalid, RECEIVING_BIN_INVALID),
         ] {
             let err = service(Some(result))
                 .post(grant(), &actor, id)

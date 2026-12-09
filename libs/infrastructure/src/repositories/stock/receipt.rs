@@ -1350,9 +1350,10 @@ async fn prefill(
         return Ok(Err(GrWrite::NothingToReceive));
     }
 
-    // Vị trí nhận: tạm trữ đang bật đầu tiên của mỗi loại khu trong kho nhận.
-    let bins: HashMap<String, Uuid> = sqlx::query_as(
-        "SELECT DISTINCT ON (z.zone_type) z.zone_type, sb.id \
+    // Vị trí nhận: vị trí đã chọn của loại khu, không chọn → tạm trữ đang bật đầu tiên của loại
+    // khu đó trong kho nhận.
+    let temporary: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT z.zone_type, sb.id \
          FROM storage_bins sb \
          JOIN warehouse_zones z ON z.id = sb.zone_id \
          JOIN locations lo ON lo.id = z.location_id \
@@ -1363,9 +1364,20 @@ async fn prefill(
     .bind(p.location_id)
     .fetch_all(&mut *conn)
     .await
-    .map_err(map_sqlx_error)?
-    .into_iter()
-    .collect();
+    .map_err(map_sqlx_error)?;
+    let mut chosen: HashMap<String, Uuid> = HashMap::new();
+    for id in &p.receiving_bin_ids {
+        let Some((zone, _)) = temporary.iter().find(|(_, b)| b == id) else {
+            return Ok(Err(GrWrite::ReceivingBinInvalid));
+        };
+        if chosen.insert(zone.clone(), *id).is_some() {
+            return Ok(Err(GrWrite::ReceivingBinInvalid));
+        }
+    }
+    let mut bins = chosen;
+    for (zone, id) in temporary {
+        bins.entry(zone).or_insert(id);
+    }
 
     let mut out = Prefilled {
         currency,

@@ -130,6 +130,8 @@ pub struct GrLineRequest {
 ///
 /// - `PURCHASE_ORDER`: bắt buộc `vendor_id`. `po_ids` + `location_id` → điền sẵn phần còn lại
 ///   của các dòng PO vào vị trí tạm trữ của kho nhận (khi đó không gửi `lines`).
+///   `receiving_bin_ids`: vị trí tạm trữ nhận mặc định, tối đa một mỗi loại khu; loại khu không
+///   chọn → vị trí tạm trữ đầu tiên của khu đó.
 /// - `DIRECT`: không có `vendor_id` thì bắt buộc `seller_name`.
 /// - `currency` vắng → loại tiền của các PO điền sẵn, không thì VND. USD cần `exchange_rate`
 ///   (điền sẵn mà vắng → tỉ giá chung của các PO).
@@ -144,6 +146,8 @@ pub struct CreateGoodsReceiptRequest {
     #[serde(default)]
     pub po_ids: Vec<Uuid>,
     pub location_id: Option<Uuid>,
+    #[serde(default)]
+    pub receiving_bin_ids: Vec<Uuid>,
     pub currency: Option<Currency>,
     pub exchange_rate: Option<Decimal>,
     #[validate(length(max = 50, message = "Số hoá đơn tối đa 50 ký tự"))]

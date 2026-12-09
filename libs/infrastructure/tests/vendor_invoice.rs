@@ -275,6 +275,7 @@ impl Fx {
                 prefill: Some(PoPrefill {
                     po_ids: vec![po],
                     location_id: self.k1,
+                    receiving_bin_ids: Vec::new(),
                 }),
                 ..self.gr_header(vendor)
             })
@@ -890,6 +891,7 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
             prefill: Some(PoPrefill {
                 po_ids: vec![po_chai],
                 location_id: fx.k1,
+                receiving_bin_ids: Vec::new(),
             }),
             ..fx.gr_header(fx.v1)
         })

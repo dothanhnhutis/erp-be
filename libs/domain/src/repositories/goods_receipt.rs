@@ -116,12 +116,16 @@ pub struct NewGrLine {
     pub notes: Option<String>,
 }
 
-/// Điền sẵn phần còn lại của các dòng PO. Vị trí: vị trí tạm trữ đang bật đầu tiên (theo mã khu,
-/// mã vị trí) của kho `location_id` có khu đúng loại hàng.
+/// Điền sẵn phần còn lại của các dòng PO. Vị trí của mỗi dòng: vị trí trong `receiving_bin_ids`
+/// cùng loại khu với hàng; không chọn → vị trí tạm trữ đang bật đầu tiên (theo mã khu, mã vị trí)
+/// của kho `location_id` có khu đúng loại hàng.
 #[derive(Debug, Clone)]
 pub struct PoPrefill {
     pub po_ids: Vec<Uuid>,
     pub location_id: Uuid,
+    /// Vị trí nhận mặc định, tối đa một vị trí mỗi loại khu; phải là vị trí tạm trữ đang bật
+    /// của kho nhận.
+    pub receiving_bin_ids: Vec<Uuid>,
 }
 
 /// `received_by` = user lập phiếu. Văn bản đã trim, rỗng → `None`.
@@ -299,6 +303,9 @@ pub enum GrWrite<T> {
     OrdersRejected(Vec<(String, PoRejection)>),
     /// Điền sẵn: các PO đã nhận đủ.
     NothingToReceive,
+    /// Điền sẵn: vị trí nhận mặc định không phải vị trí tạm trữ đang bật của kho nhận, hoặc hai
+    /// vị trí cùng một loại khu.
+    ReceivingBinInvalid,
     /// Tiền USD mà không có tỉ giá (không gửi, các PO điền sẵn không cùng một tỉ giá).
     ExchangeRateRequired,
     /// Đổi loại tiền khi phiếu đã có dòng.
