@@ -25,6 +25,20 @@ struct SampleRole {
     permissions: &'static [&'static str],
 }
 
+/// Danh sách "vai trò được gán" mẫu (theo tên): Nhân sự gán được mọi vai trò nghiệp vụ dù không
+/// có quyền nghiệp vụ nào, nhưng không gán được Nhân sự (hai Nhân sự không quản lý được nhau).
+const SAMPLE_GRANTS: &[(&str, &[&str])] = &[(
+    "Nhân sự",
+    &[
+        "Kế toán",
+        "Thủ kho",
+        "Mua hàng",
+        "QC",
+        "Sản xuất",
+        "Kế toán trưởng",
+    ],
+)];
+
 const SAMPLE_ROLES: &[SampleRole] = &[
     SampleRole {
         name: "Nhân sự",
@@ -33,7 +47,9 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::USER_VIEW,
             codes::USER_CREATE,
             codes::USER_UPDATE,
+            codes::USER_ROLE_ASSIGN,
             codes::USER_DEACTIVATE,
+            codes::USER_SESSION_REVOKE,
         ],
     },
     // Kế toán ghi sổ tồn đầu kỳ (giá vốn); thủ kho lập phiếu. Phiếu nhập: thủ kho lập + ghi sổ
@@ -135,7 +151,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
     // chuyển kho: thủ kho cất hàng sau khi nhận thông báo lô đã duyệt / không đạt.
     SampleRole {
         name: "QC",
-        description: "Kiểm soát chất lượng: kiểm nghiệm, duyệt / loại lô",
+        description: "Kiểm soát chất lượng: kiểm nghiệm, duyệt / loại lô, xác nhận cân",
         permissions: &[
             codes::ITEM_VIEW,
             codes::STOCK_VIEW,
@@ -147,13 +163,15 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::BOM_VIEW,
             codes::BOM_APPROVE,
             codes::PRODUCTION_ORDER_VIEW,
+            codes::STOCK_ISSUE_VIEW,
+            codes::STOCK_ISSUE_WEIGH,
         ],
     },
-    // Lập công thức (QC duyệt), lập / phát / hoàn thành lệnh; kiểm cân dòng phiếu xuất do thủ kho
-    // lập (người kiểm khác người cân). Không tự xuất / ghi sổ kho.
+    // Lập công thức (QC duyệt), lập / phát / hoàn thành lệnh; nhập số cân thực tế + xác nhận cân
+    // dòng phiếu xuất do thủ kho lập (người xác nhận khác người cân). Không tự xuất / ghi sổ kho.
     SampleRole {
         name: "Sản xuất",
-        description: "Phòng sản xuất: công thức, lệnh sản xuất, kiểm cân nguyên vật liệu",
+        description: "Phòng sản xuất: công thức, lệnh sản xuất, cân nguyên vật liệu",
         permissions: &[
             codes::ITEM_VIEW,
             codes::STOCK_VIEW,
@@ -168,7 +186,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::PRODUCTION_ORDER_RELEASE,
             codes::PRODUCTION_ORDER_COMPLETE,
             codes::STOCK_ISSUE_VIEW,
-            codes::STOCK_ISSUE_UPDATE,
+            codes::STOCK_ISSUE_WEIGH,
             codes::LABEL_PRINT,
         ],
     },
@@ -516,7 +534,7 @@ pub async fn reset(pool: &PgPool) -> Result<()> {
                  stock_opening_lines, stock_openings,
                  label_prints, packages,
                  goods_receipt_lines, goods_receipts, lot_status_events, lots, vendor_lots,
-                 user_avatars, password_tokens, user_sessions, user_roles,
+                 user_avatars, password_tokens, user_sessions, user_roles, role_grantable_roles,
                  role_permissions, files, users, roles, permissions, audit_logs,
                  storage_bins, warehouse_zones, locations,
                  purchase_order_lines, purchase_orders, document_number_counters,
@@ -576,6 +594,21 @@ pub async fn seed_fixtures(pool: &PgPool) -> Result<()> {
         .await?;
 
         role_ids.push(id);
+    }
+
+    for (role, grantable) in SAMPLE_GRANTS {
+        let names: Vec<String> = grantable.iter().map(|n| (*n).to_owned()).collect();
+        sqlx::query(
+            r#"
+            INSERT INTO role_grantable_roles (role_id, grantable_role_id)
+            SELECT r.id, g.id FROM roles r, roles g WHERE r.name = $1 AND g.name = ANY($2::text[])
+            ON CONFLICT DO NOTHING
+            "#,
+        )
+        .bind(role)
+        .bind(&names)
+        .execute(&mut *tx)
+        .await?;
     }
 
     let mut created = 0usize;

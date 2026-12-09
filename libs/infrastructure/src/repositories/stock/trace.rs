@@ -25,7 +25,7 @@ use domain::{
 };
 use rust_decimal::Decimal;
 use sqlx::{
-    PgConnection, PgPool,
+    PgConnection, PgPool, Postgres,
     types::{
         chrono::{DateTime, NaiveDate, Utc},
         uuid::Uuid,
@@ -287,6 +287,18 @@ async fn balances(
     Ok(out)
 }
 
+/// Transaction `REPEATABLE READ READ ONLY`: mọi truy vấn thấy cùng một trạng thái dữ liệu.
+pub(crate) async fn begin_read_only(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'static, Postgres>, RepoError> {
+    let mut tx = pool.begin().await.map_err(map_sqlx_error)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(tx)
+}
+
 /// Chạy trong transaction riêng (`REPEATABLE READ READ ONLY`).
 pub(crate) async fn trace(
     pool: &PgPool,
@@ -294,11 +306,7 @@ pub(crate) async fn trace(
     direction: TraceDirection,
     limits: TraceLimits,
 ) -> Result<Option<LotTrace>, RepoError> {
-    let mut tx = pool.begin().await.map_err(map_sqlx_error)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(map_sqlx_error)?;
+    let mut tx = begin_read_only(pool).await?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM lots WHERE id = $1)")
         .bind(lot_id)
         .fetch_one(&mut *tx)
@@ -307,23 +315,37 @@ pub(crate) async fn trace(
     if !exists {
         return Ok(None);
     }
+    let trace = walk(&mut tx, vec![lot_id], direction, limits, false).await?;
+    tx.commit().await.map_err(map_sqlx_error)?;
+    Ok(Some(trace))
+}
 
-    let mut walk = TraceWalk::new(lot_id, direction, limits);
+/// Duyệt từ các lô gốc `roots` (đã tồn tại). `root_outflows`: lấy thêm lượng xuất ra ngoài và
+/// tồn cho các lô gốc (chiều xuôi luôn lấy cho mọi lô).
+pub(crate) async fn walk(
+    conn: &mut PgConnection,
+    roots: Vec<Uuid>,
+    direction: TraceDirection,
+    limits: TraceLimits,
+    root_outflows: bool,
+) -> Result<LotTrace, RepoError> {
+    let root_ids = roots.clone();
+    let mut walk = TraceWalk::with_roots(roots, direction, limits);
     while !walk.frontier().is_empty() {
-        let rows = links(&mut tx, direction, walk.frontier()).await?;
+        let rows = links(conn, direction, walk.frontier()).await?;
         walk.absorb(rows);
     }
     let graph = walk.finish();
 
     let ids: Vec<Uuid> = graph.lots.iter().map(|(id, _)| *id).collect();
-    let mut records: HashMap<Uuid, _> = fetch_lots(&mut tx, &ids)
+    let mut records: HashMap<Uuid, _> = fetch_lots(conn, &ids)
         .await?
         .into_iter()
         .map(|l| (l.id, l))
         .collect();
     let produced: HashMap<Uuid, Uuid> = sqlx::query_as::<_, (Uuid, Uuid)>(LOT_ORDERS)
         .bind(&ids)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?
         .into_iter()
@@ -339,17 +361,22 @@ pub(crate) async fn trace(
             order_ids.push(*order_id);
         }
     }
-    let orders = fetch_records(&mut tx, &order_ids).await?;
+    let orders = fetch_records(conn, &order_ids).await?;
 
     let (mut origins, mut dists, mut bals) = (HashMap::new(), HashMap::new(), HashMap::new());
     match direction {
-        TraceDirection::Backward => origins = receipt_origins(&mut tx, &ids).await?,
+        TraceDirection::Backward => {
+            origins = receipt_origins(conn, &ids).await?;
+            if root_outflows {
+                dists = distributions(conn, &root_ids).await?;
+                bals = balances(conn, &root_ids).await?;
+            }
+        }
         TraceDirection::Forward => {
-            dists = distributions(&mut tx, &ids).await?;
-            bals = balances(&mut tx, &ids).await?;
+            dists = distributions(conn, &ids).await?;
+            bals = balances(conn, &ids).await?;
         }
     }
-    tx.commit().await.map_err(map_sqlx_error)?;
 
     let mut lots = Vec::with_capacity(graph.lots.len());
     for (id, depth) in graph.lots {
@@ -368,11 +395,11 @@ pub(crate) async fn trace(
     // Lô gốc đầu tiên, rồi theo cấp, cùng cấp theo mã lô.
     lots.sort_by(|a, b| (a.depth, &a.lot.lot_code).cmp(&(b.depth, &b.lot.lot_code)));
 
-    Ok(Some(LotTrace {
+    Ok(LotTrace {
         direction,
         lots,
         orders,
         links: graph.links,
         truncated: graph.truncated,
-    }))
+    })
 }

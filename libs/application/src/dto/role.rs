@@ -11,6 +11,7 @@ use validator::Validate;
 use crate::dto::{
     auth::serialize_dt_to_3millis,
     pagination::{SortParam, normalize_search, page_request, sort_keys},
+    user::RoleRefResponse,
 };
 
 /// Khớp cột `roles.name VARCHAR(255)` (tính theo ký tự).
@@ -80,20 +81,27 @@ impl From<RoleRecord> for RoleSummaryResponse {
     }
 }
 
-/// Chi tiết vai trò: như dòng danh sách, kèm mã quyền.
+/// Chi tiết vai trò: như dòng danh sách, kèm mã quyền và các vai trò người giữ vai trò này
+/// được gán cho người khác (cạnh trực tiếp; bắc cầu khi xét quyền gán).
 #[derive(Debug, Serialize)]
 pub struct RoleDetailResponse {
     #[serde(flatten)]
     pub summary: RoleSummaryResponse,
     pub permission_codes: Vec<String>,
+    pub grantable_roles: Vec<RoleRefResponse>,
 }
 
 impl From<RoleRecord> for RoleDetailResponse {
-    fn from(r: RoleRecord) -> Self {
+    fn from(mut r: RoleRecord) -> Self {
         let permission_codes = r.permission_codes.clone();
+        let grantable_roles = std::mem::take(&mut r.grantable_roles)
+            .into_iter()
+            .map(Into::into)
+            .collect();
         Self {
             summary: r.into(),
             permission_codes,
+            grantable_roles,
         }
     }
 }
@@ -107,9 +115,13 @@ pub struct CreateRoleRequest {
     #[validate(length(max = 1000, message = "Mô tả tối đa 1000 ký tự"))]
     pub description: Option<String>,
     pub permission_codes: Vec<String>,
+    /// Vai trò người giữ vai trò này được gán cho người khác.
+    #[serde(default)]
+    pub grantable_role_ids: Vec<Uuid>,
 }
 
-/// `PATCH /roles/{id}`. Trường bỏ trống = giữ nguyên; `permission_codes` thay toàn bộ tập quyền.
+/// `PATCH /roles/{id}`. Trường bỏ trống = giữ nguyên; `permission_codes` / `grantable_role_ids`
+/// thay toàn bộ.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateRoleRequest {
@@ -119,6 +131,8 @@ pub struct UpdateRoleRequest {
     pub description: Option<String>,
     pub status: Option<RoleStatus>,
     pub permission_codes: Option<Vec<String>>,
+    /// Thay toàn bộ danh sách vai trò được gán.
+    pub grantable_role_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Serialize)]

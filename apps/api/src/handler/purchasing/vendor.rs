@@ -2,7 +2,8 @@
 //! quyền nhận 403 trước 400/422.
 
 use application::dto::purchasing::{
-    CreateVendorRequest, UpdateVendorRequest, VendorItemListQuery, VendorListQuery,
+    CreateVendorRequest, PutVendorItemRequest, UpdateVendorRequest, VendorItemListQuery,
+    VendorListQuery,
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{VendorCreate, VendorDelete, VendorUpdate, VendorView};
@@ -88,16 +89,18 @@ pub async fn list_vendor_items_handler(
     ))
 }
 
-/// `PUT /vendors/{id}/items/{item_id}` — thêm → 201, đã có → 200. Hàng đang tắt → 409.
+/// `PUT /vendors/{id}/items/{item_id}` — `{vendor_item_code?, vendor_item_name?}`.
+/// Thêm → 201, đã có → 200 (thay mã / tên của NCC). Thêm hàng đang tắt / mã NCC trùng → 409.
 pub async fn put_vendor_item_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
     Require(granted): Require<VendorUpdate>,
     ValidPath((vendor_id, item_id)): ValidPath<(Uuid, Uuid)>,
+    ValidatedBodyJson(body): ValidatedBodyJson<PutVendorItemRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (record, created) = state
         .vendor_service
-        .put_item(granted, &actor, vendor_id, item_id)
+        .put_item(granted, &actor, vendor_id, item_id, body)
         .await?;
     let status = if created {
         StatusCode::CREATED

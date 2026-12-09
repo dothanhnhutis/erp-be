@@ -324,6 +324,7 @@ impl Fx {
         NewGrLine {
             target: GrLineTarget::PoLine(po_line),
             received_qty: dec(qty),
+            invoice_qty: None,
             storage_bin_id: bin,
             vendor_lot: None,
             unit_cost: None,
@@ -339,6 +340,7 @@ impl Fx {
                 uom_id: uom,
             },
             received_qty: dec(qty),
+            invoice_qty: None,
             storage_bin_id: bin,
             vendor_lot: None,
             unit_cost: Some(dec(cost)),
@@ -440,8 +442,8 @@ impl Fx {
         .unwrap();
         let line: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_issue_lines (issue_id, line_no, item_id, lot_id, storage_bin_id, \
-             uom_id, uom_code, uom_name, conversion_factor, qty) \
-             VALUES ($1, 1, $2, $3, $4, $5, 'X', 'X', 1, $6::NUMERIC) RETURNING id",
+             uom_id, uom_code, uom_name, conversion_factor, qty, planned_qty) \
+             VALUES ($1, 1, $2, $3, $4, $5, 'X', 'X', 1, $6::NUMERIC, $6::NUMERIC) RETURNING id",
         )
         .bind(issue)
         .bind(item)
@@ -546,6 +548,7 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
             gly_line,
             GrLinePatch {
                 received_qty: Some(dec("60")),
+                invoice_qty: Some(dec("60")),
                 vendor_lot: Some(Some(VendorLotInput::New(NewReceiptVendorLot {
                     vendor_lot_code: "NCC-01".into(),
                     manufacturer: None,
@@ -648,12 +651,31 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
     let d2 = fx.draft(fx.prefill(fx.v1, vec![po], fx.k1)).await;
     assert_eq!(d2.lines.len(), 1);
     assert_eq!(d2.lines[0].received_qty.normalize(), dec("40"));
-    let r = rejected(
+    // Kiểm lại thấy dư 1 kg (hoá đơn vẫn 40): không tính là nhận vượt PO; thành tiền theo hoá đơn.
+    let l = &done(
         fx.update_line(
             d2.receipt.id,
             d2.lines[0].id,
             GrLinePatch {
                 received_qty: Some(dec("41")),
+                ..Default::default()
+            },
+        )
+        .await,
+    )
+    .lines[0];
+    assert_eq!(
+        (l.received_qty.normalize(), l.invoice_qty.normalize()),
+        (dec("41"), dec("40"))
+    );
+    assert_eq!(l.line_amount.normalize(), dec("2000000"));
+    // Hoá đơn 41 → vượt PO.
+    let r = rejected(
+        fx.update_line(
+            d2.receipt.id,
+            d2.lines[0].id,
+            GrLinePatch {
+                invoice_qty: Some(dec("41")),
                 ..Default::default()
             },
         )
@@ -673,6 +695,10 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
     assert_eq!(r, [(2, over(&po_number, 1, "0", "KG"))]);
     let p2 = done(fx.post(d2.receipt.id).await);
     assert_eq!(fx.po_state(po).await.0, "RECEIVED");
+    // Lô theo SL thực nhận; giá vốn = tiền hoá đơn ÷ SL thực nhận.
+    let lot2 = p2.lines[0].lot.clone().unwrap();
+    assert_eq!(fx.balance(lot2.id, fx.tt).await, dec("41"));
+    assert_eq!(lot2.unit_cost_vnd.normalize(), dec("48780.487805"));
     // PO đã nhận đủ → RECEIVED, không còn nhận được.
     assert_eq!(
         fx.create(fx.prefill(fx.v1, vec![po], fx.k1)).await,

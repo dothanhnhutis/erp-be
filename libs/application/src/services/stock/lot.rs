@@ -5,23 +5,29 @@ use chrono::NaiveDate;
 use domain::{
     entities::stock::{LotStatus, PartialDate, QcAction},
     permissions::{LotQc, LotUpdate, StockView},
-    repositories::stock::{LotQcWrite, LotRepo, LotWrite},
+    repositories::stock::{LotEditWrite, LotQcWrite, LotRepo, LotWrite},
 };
 use uuid::Uuid;
 
-use super::{LOT_NOT_FOUND, today_vn};
+use super::{DATE_RANGE_INVALID, LOT_NOT_FOUND, today_vn};
 use crate::{
     authz::{Actor, Granted},
     dto::{
-        lot_trace::{LotTraceQuery, LotTraceResponse},
+        lot_trace::{
+            LotTraceQuery, LotTraceResponse, MarketLotDetailResponse, MarketLotListQuery,
+            MarketLotQuery, MarketLotSummaryResponse,
+        },
         pagination::Page,
         stock::{
-            LotDetailResponse, LotListQuery, LotQcRequest, LotResponse, RetestDateRequest,
-            UpdateLotRequest,
+            LotDatesRequest, LotDetailResponse, LotListQuery, LotQcRequest, LotResponse,
+            MarketLotCodeRequest, RetestDateRequest, UpdateLotRequest,
         },
     },
     errors::AppError,
-    services::{master_data::normalize_optional_text, user_service::NOTHING_TO_UPDATE},
+    services::{
+        master_data::normalize_optional_text, stock::opening::normalize_market_lot_code,
+        user_service::NOTHING_TO_UPDATE,
+    },
 };
 
 pub const VENDOR_LOT_MISSING: &str = "Lô NCC không tồn tại";
@@ -40,6 +46,32 @@ pub const RETEST_DATE_NOT_FUTURE: &str = "Ngày kiểm lại phải sau hôm nay
 pub const RETEST_DATE_REQUIRED: &str =
     "Vui lòng gửi retest_date (ngày YYYY-MM-DD, hoặc null để bỏ ngày kiểm lại)";
 pub const RETEST_LOT_NOT_RELEASED: &str = "Chỉ lô đã duyệt mới có ngày kiểm lại";
+pub const PRODUCED_LOT_NO_VENDOR_LOT: &str =
+    "Lô tự sản xuất không gắn lô NCC (NSX / HSD sửa trực tiếp trên lô)";
+pub const LOT_NOT_PRODUCED: &str =
+    "Chỉ lô tự sản xuất mới sửa được ở đây (lô mua về: sửa NSX / HSD ở lô NCC)";
+pub const LOT_EXPIRY_NOT_AFTER_MFG: &str = "Hạn dùng phải sau ngày sản xuất";
+pub const MARKET_LOT_NOT_FOUND: &str = "Không có lô nào mang số lô thị trường này";
+pub const LOT_ALREADY_SOLD: &str =
+    "Lô đã có phiếu xuất bán ghi sổ; không đổi số lô thị trường được nữa";
+
+fn edit_done<T>(w: LotEditWrite<T>) -> Result<T, AppError> {
+    Err(match w {
+        LotEditWrite::Done(d) => return Ok(d),
+        LotEditWrite::NotFound => AppError::NotFound(LOT_NOT_FOUND.into()),
+        LotEditWrite::NotProduced => AppError::Conflict(LOT_NOT_PRODUCED.into()),
+        LotEditWrite::ExpiryNotAfterMfg => AppError::Validation(LOT_EXPIRY_NOT_AFTER_MFG.into()),
+        LotEditWrite::MfgAfterReceived(d) => AppError::Validation(format!(
+            "Ngày sản xuất không được sau ngày nhập kho của lô ({})",
+            d.format("%d/%m/%Y")
+        )),
+        LotEditWrite::ExpiryAfterBulk(d) => AppError::Validation(format!(
+            "Hạn dùng không được sau hạn dùng sớm nhất của lô bán thành phẩm đã dùng ({})",
+            d.format("%d/%m/%Y")
+        )),
+        LotEditWrite::AlreadySold => AppError::Conflict(LOT_ALREADY_SOLD.into()),
+    })
+}
 
 fn check_retest_date(date: NaiveDate) -> Result<NaiveDate, AppError> {
     if date > today_vn() {
@@ -140,6 +172,44 @@ impl<R: LotRepo> LotService<R> {
             .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))
     }
 
+    /// `GET /market-lots`
+    pub async fn market_lots(
+        &self,
+        _granted: Granted<StockView>,
+        query: MarketLotListQuery,
+    ) -> Result<Page<MarketLotSummaryResponse>, AppError> {
+        if let (Some(from), Some(to)) = (query.from, query.to)
+            && from > to
+        {
+            return Err(AppError::Validation(DATE_RANGE_INVALID.into()));
+        }
+        let (filter, page) = query.into_filter();
+        let result = self.repo.market_lots(&filter, page).await?;
+        Ok(Page::new(
+            result.items.into_iter().map(Into::into).collect(),
+            page,
+            result.total,
+        ))
+    }
+
+    /// `GET /market-lots/{code}`
+    pub async fn market_lot(
+        &self,
+        _granted: Granted<StockView>,
+        code: &str,
+        query: MarketLotQuery,
+    ) -> Result<MarketLotDetailResponse, AppError> {
+        let code = normalize_market_lot_code(code)
+            .ok()
+            .flatten()
+            .ok_or_else(|| AppError::NotFound(MARKET_LOT_NOT_FOUND.into()))?;
+        self.repo
+            .market_lot(&code, query.item_id)
+            .await?
+            .map(|d| MarketLotDetailResponse::new(code, d))
+            .ok_or_else(|| AppError::NotFound(MARKET_LOT_NOT_FOUND.into()))
+    }
+
     /// `PATCH /lots/{id}`: gắn / gỡ lô NCC.
     pub async fn update(
         &self,
@@ -168,6 +238,9 @@ impl<R: LotRepo> LotService<R> {
                 return Err(AppError::Validation(VENDOR_LOT_OTHER_VENDOR.into()));
             }
             LotWrite::QcDone => return Err(AppError::Conflict(LOT_QC_DONE.into())),
+            LotWrite::ProducedLot => {
+                return Err(AppError::Conflict(PRODUCED_LOT_NO_VENDOR_LOT.into()));
+            }
         };
         tracing::info!(actor = %actor.audit_id(), lot_id = %id, ?vendor_lot_id, "đã đổi lô NCC của lô");
         Ok(detail.into())
@@ -211,6 +284,52 @@ impl<R: LotRepo> LotService<R> {
             actor = %actor.audit_id(), lot_id = %id, lot_code = %detail.lot.lot_code,
             status = detail.lot.status.as_str(), "QC đã đổi trạng thái lô"
         );
+        Ok(detail.into())
+    }
+
+    /// `PUT /lots/{id}/dates`: sửa NSX / HSD của lô tự sản xuất (QC).
+    pub async fn set_dates(
+        &self,
+        _granted: Granted<LotQc>,
+        actor: &Actor,
+        id: Uuid,
+        req: LotDatesRequest,
+    ) -> Result<LotDetailResponse, AppError> {
+        if req.expiry_date.is_some_and(|e| e <= req.mfg_date) {
+            return Err(AppError::Validation(LOT_EXPIRY_NOT_AFTER_MFG.into()));
+        }
+        let detail = edit_done(
+            self.repo
+                .set_dates(id, req.mfg_date, req.expiry_date, &actor.audit_id())
+                .await?,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), lot_id = %id, mfg = %req.mfg_date,
+            expiry = ?req.expiry_date, "đã sửa NSX / HSD của lô"
+        );
+        Ok(detail.into())
+    }
+
+    /// `PUT /lots/{id}/market-lot-code`: đặt / bỏ số lô thị trường của lô tự sản xuất.
+    pub async fn set_market_lot_code(
+        &self,
+        _granted: Granted<LotUpdate>,
+        actor: &Actor,
+        id: Uuid,
+        req: MarketLotCodeRequest,
+    ) -> Result<LotDetailResponse, AppError> {
+        let code = req
+            .market_lot_code
+            .as_deref()
+            .map(normalize_market_lot_code)
+            .transpose()?
+            .flatten();
+        let detail = edit_done(
+            self.repo
+                .set_market_lot_code(id, code.clone(), &actor.audit_id())
+                .await?,
+        )?;
+        tracing::info!(actor = %actor.audit_id(), lot_id = %id, ?code, "đã đổi số lô thị trường của lô");
         Ok(detail.into())
     }
 
@@ -331,7 +450,45 @@ mod tests {
             })
         }
 
+        async fn set_dates(
+            &self,
+            _: Uuid,
+            _: NaiveDate,
+            _: Option<NaiveDate>,
+            _: &str,
+        ) -> Result<LotEditWrite<LotDetail>, RepoError> {
+            Ok(LotEditWrite::NotFound)
+        }
+
+        async fn set_market_lot_code(
+            &self,
+            _: Uuid,
+            _: Option<String>,
+            _: &str,
+        ) -> Result<LotEditWrite<LotDetail>, RepoError> {
+            Ok(LotEditWrite::NotFound)
+        }
+
         async fn trace(&self, _: Uuid, _: TraceDirection) -> Result<Option<LotTrace>, RepoError> {
+            Ok(None)
+        }
+
+        async fn market_lots(
+            &self,
+            _: &domain::repositories::stock::MarketLotFilter,
+            _: PageRequest,
+        ) -> Result<Paged<domain::entities::lot_trace::MarketLotSummary>, RepoError> {
+            Ok(Paged {
+                items: vec![],
+                total: 0,
+            })
+        }
+
+        async fn market_lot(
+            &self,
+            _: &str,
+            _: Option<Uuid>,
+        ) -> Result<Option<domain::entities::lot_trace::MarketLotDetail>, RepoError> {
             Ok(None)
         }
     }

@@ -407,6 +407,8 @@ pub struct CreateProductionOrderRequest {
     pub bom_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
     pub batch_no: Option<String>,
+    /// Số lô thị trường (nhiều mẻ dùng chung); trống → chưa đặt.
+    pub market_lot_code: Option<String>,
     pub planned_qty: Decimal,
     pub uom_id: Option<Uuid>,
     pub planned_start: NaiveDate,
@@ -415,12 +417,14 @@ pub struct CreateProductionOrderRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /production-orders/{id}` (chỉ nháp).
+/// `PATCH /production-orders/{id}`: lệnh nháp sửa mọi trường; lệnh đã phát / đang sản xuất chỉ
+/// sửa `market_lot_code` (chuỗi rỗng = xoá).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateProductionOrderRequest {
     pub bom_id: Option<Uuid>,
     pub batch_no: Option<String>,
+    pub market_lot_code: Option<String>,
     pub planned_qty: Option<Decimal>,
     pub uom_id: Option<Uuid>,
     pub planned_start: Option<NaiveDate>,
@@ -496,12 +500,49 @@ pub struct CompleteProductionOrderRequest {
     pub completed_at: Option<DateTime<Utc>>,
     /// NSX; vắng → ngày nhập kho.
     pub mfg_date: Option<NaiveDate>,
+    /// HSD; vắng → tính theo hạn dùng của hàng (chiết rót: không quá HSD bán thành phẩm).
+    pub expiry_date: Option<NaiveDate>,
+    /// Số lô thị trường; vắng → lấy của lệnh.
+    pub market_lot_code: Option<String>,
     pub package_count: Option<i32>,
     #[serde(default)]
     #[validate(nested)]
     pub materials: Vec<MaterialUsageRequest>,
     #[validate(length(max = 2000, message = "Ghi chú tối đa 2000 ký tự"))]
     pub notes: Option<String>,
+}
+
+/// `GET /production-orders/{id}/completion-defaults?mfg_date=`
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct CompletionDefaultsQuery {
+    pub mfg_date: Option<NaiveDate>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompletionDefaultsResponse {
+    pub production_type: ProductionType,
+    /// Hạn dùng (tháng) của hàng; vắng → hàng chưa khai.
+    pub shelf_life_months: Option<i32>,
+    /// HSD sớm nhất của các lô bán thành phẩm đã xuất cho lệnh (chiết rót không được vượt).
+    pub bulk_expiry_min: Option<NaiveDate>,
+    pub mfg_date: NaiveDate,
+    /// HSD tính sẵn theo `mfg_date`.
+    pub expiry_date: Option<NaiveDate>,
+    pub market_lot_code: Option<String>,
+}
+
+impl From<domain::repositories::production::CompletionDefaults> for CompletionDefaultsResponse {
+    fn from(d: domain::repositories::production::CompletionDefaults) -> Self {
+        Self {
+            production_type: d.production_type,
+            shelf_life_months: d.shelf_life_months,
+            bulk_expiry_min: d.bulk_expiry_min,
+            mfg_date: d.mfg_date,
+            expiry_date: d.expiry_date,
+            market_lot_code: d.market_lot_code,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -514,6 +555,7 @@ pub struct ProductionOrderResponse {
     pub bom_version: i32,
     pub bom_status: BomStatus,
     pub batch_no: String,
+    pub market_lot_code: Option<String>,
     pub planned_qty: Decimal,
     pub uom_id: Uuid,
     pub uom_code: String,
@@ -553,6 +595,7 @@ impl From<ProductionOrderRecord> for ProductionOrderResponse {
             bom_version: r.bom.version,
             bom_status: r.bom.status,
             batch_no: r.batch_no,
+            market_lot_code: r.market_lot_code,
             planned_qty: r.planned_qty.normalize(),
             uom_id: r.uom_id,
             uom_code: r.uom_code,

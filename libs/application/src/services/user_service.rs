@@ -1,12 +1,14 @@
 use domain::{
     cache::PermissionCache,
     entities::user::{NewPendingUser, UserStatus},
-    permissions::{UserCreate, UserDeactivate, UserDelete, UserUpdate, UserView},
+    permissions::{UserCreate, UserDeactivate, UserDelete, UserRoleAssign, UserUpdate, UserView},
     repositories::{
         EmailThrottle, RoleRepo, UserAdminRepo, UserChange, UserEmailEnqueue, UserPatch, UserRepo,
         UserWithRoles,
     },
 };
+use std::collections::HashSet;
+
 use uuid::Uuid;
 
 use crate::{
@@ -14,8 +16,8 @@ use crate::{
     dto::{
         pagination::Page,
         user::{
-            CreateUserRequest, UpdateUserRequest, UpdateUserStatusRequest, UserDetailResponse,
-            UserListQuery, UserResponse, normalize_display_name,
+            CreateUserRequest, RoleOptionResponse, UpdateUserRequest, UpdateUserStatusRequest,
+            UserDetailResponse, UserListQuery, UserResponse, normalize_display_name,
         },
     },
     errors::{AppError, ROLE_NOT_ASSIGNABLE},
@@ -23,11 +25,11 @@ use crate::{
     media::PublicUrls,
     services::{
         activation_service::DISPLAY_NAME_REQUIRED,
-        guards::{self, ensure_not_self},
+        guards::{self, GrantScope, ensure_not_self},
     },
 };
 
-pub const ROLE_ESCALATION: &str = "Không thể gán vai trò có quyền vượt quá quyền của bạn";
+pub const ROLE_ESCALATION: &str = "Bạn không được gán vai trò này";
 pub const USER_NOT_FOUND: &str = "Không tìm thấy người dùng";
 pub use crate::services::guards::TARGET_TOO_POWERFUL;
 pub const SELF_CHANGE_ROLES: &str = "Không thể tự đổi vai trò của chính mình";
@@ -57,8 +59,10 @@ pub struct UserStatusChanged {
 ///
 /// Luật chung cho sửa / đổi trạng thái / xoá (ngoài quyền thô `Granted<P>` ở tầng gọi):
 /// - không tự đổi vai trò, tự đổi trạng thái, tự xoá chính mình → 403;
-/// - chỉ thao tác trên user có toàn bộ quyền ⊆ quyền của actor → 403;
-/// - vai trò gán mới phải còn gán được (422) và có quyền ⊆ quyền của actor (403);
+/// - chỉ thao tác trên user mà mọi vai trò họ giữ đều là vai trò actor gán được ([`GrantScope`]:
+///   Super Admin, hoặc danh sách "vai trò được gán" bắc cầu) → 403;
+/// - đổi vai trò cần `USER_ROLE_ASSIGN`; vai trò thêm mới phải còn gán được (422) và actor gán được
+///   (403) — không còn so quyền của vai trò với quyền của actor;
 /// - repo bảo đảm luôn còn ít nhất 1 Super Admin đang hoạt động → 409.
 pub struct UserService<UR, RR, PC>
 where
@@ -94,9 +98,8 @@ where
 
     /// Tạo user PENDING_PASSWORD + gán role, và xếp job gửi email kích hoạt (outbox, cùng transaction).
     ///
-    /// `Granted<UserCreate>`: tầng gọi đã kiểm tra quyền thô. Ở đây kiểm luật theo dữ liệu:
-    /// - role phải tồn tại và còn gán được → 422
-    /// - chống leo thang quyền: mọi permission của role được gán phải nằm trong quyền của actor → 403
+    /// `Granted<UserCreate>`: tầng gọi đã kiểm tra quyền thô. Kèm vai trò thì cần thêm
+    /// `USER_ROLE_ASSIGN` (403); vai trò phải còn gán được (422) và actor gán được (403).
     pub async fn create_user(
         &self,
         _granted: Granted<UserCreate>,
@@ -106,7 +109,11 @@ where
         let email = input.email.trim().to_lowercase();
         let username = normalize_display_name(input.username);
         let role_ids = dedup(input.role_ids);
-        self.ensure_assignable(actor, &role_ids).await?;
+        if !role_ids.is_empty() {
+            actor.require::<UserRoleAssign>()?;
+            let scope = GrantScope::of(&self.role_repo, actor).await?;
+            self.ensure_assignable(actor, &scope, &role_ids).await?;
+        }
 
         let id = Uuid::now_v7();
         let outbox = ActivationEmailJob { user_id: id }.to_outbox()?;
@@ -195,10 +202,10 @@ where
             .ok_or_else(|| AppError::NotFound(USER_NOT_FOUND.into()))
     }
 
-    /// Sửa tên hiển thị và/hoặc thay toàn bộ vai trò.
+    /// Sửa tên hiển thị (`USER_UPDATE`) và/hoặc thay toàn bộ vai trò (`USER_ROLE_ASSIGN`).
+    /// Tầng gọi chỉ cần chặn sớm actor không có quyền nào trong hai.
     pub async fn update(
         &self,
-        _granted: Granted<UserUpdate>,
         actor: &Actor,
         id: Uuid,
         req: UpdateUserRequest,
@@ -215,12 +222,25 @@ where
             return Err(AppError::Validation(NOTHING_TO_UPDATE.into()));
         }
 
+        if username.is_some() {
+            actor.require::<UserUpdate>()?;
+        }
         if role_ids.is_some() {
+            actor.require::<UserRoleAssign>()?;
             ensure_not_self(actor, id, SELF_CHANGE_ROLES)?;
         }
-        self.ensure_can_manage(actor, id).await?;
+        let scope = GrantScope::of(&self.role_repo, actor).await?;
+        scope.ensure_can_manage(&self.role_repo, actor, id).await?;
         if let Some(ids) = &role_ids {
-            self.ensure_assignable(actor, ids).await?;
+            // Chỉ kiểm vai trò thêm mới: bỏ vai trò luôn được, vai trò giữ nguyên không kiểm lại.
+            let held: HashSet<Uuid> = self
+                .role_repo
+                .find_role_ids_for_user(id)
+                .await?
+                .into_iter()
+                .collect();
+            let added: Vec<Uuid> = ids.iter().filter(|r| !held.contains(r)).copied().collect();
+            self.ensure_assignable(actor, &scope, &added).await?;
         }
 
         let roles_changed = role_ids.is_some();
@@ -291,8 +311,30 @@ where
         }
     }
 
-    /// Vai trò phải còn gán được (422) và có toàn bộ quyền ⊆ quyền của actor (403).
-    async fn ensure_assignable(&self, actor: &Actor, role_ids: &[Uuid]) -> Result<(), AppError> {
+    /// Vai trò ACTIVE mà actor gán được — cho ô chọn vai trò khi tạo / sửa user (không cần
+    /// `ROLE_VIEW`, không lộ quyền chi tiết của vai trò).
+    pub async fn assignable_roles(
+        &self,
+        _granted: Granted<UserRoleAssign>,
+        actor: &Actor,
+    ) -> Result<Vec<RoleOptionResponse>, AppError> {
+        let roles = match GrantScope::of(&self.role_repo, actor).await? {
+            GrantScope::All => self.role_repo.list_active_roles(None).await?,
+            GrantScope::Roles(ids) => {
+                let ids: Vec<Uuid> = ids.into_iter().collect();
+                self.role_repo.list_active_roles(Some(&ids)).await?
+            }
+        };
+        Ok(roles.into_iter().map(Into::into).collect())
+    }
+
+    /// Vai trò phải còn gán được (422) và nằm trong phạm vi actor gán được (403).
+    async fn ensure_assignable(
+        &self,
+        actor: &Actor,
+        scope: &GrantScope,
+        role_ids: &[Uuid],
+    ) -> Result<(), AppError> {
         if role_ids.is_empty() {
             return Ok(());
         }
@@ -300,12 +342,8 @@ where
         if roles.len() != role_ids.len() {
             return Err(AppError::Validation(ROLE_NOT_ASSIGNABLE.into()));
         }
-        if let Some(code) = roles
-            .iter()
-            .flat_map(|r| r.permission_codes.iter())
-            .find(|code| !actor.has(code))
-        {
-            tracing::info!(actor = %actor.audit_id(), permission = %code, "từ chối: gán role vượt quyền");
+        if let Some(role) = scope.first_unbindable(role_ids) {
+            tracing::info!(actor = %actor.audit_id(), role = %role, "từ chối: gán vai trò không được phép");
             return Err(AppError::Forbidden(ROLE_ESCALATION.into()));
         }
         Ok(())
@@ -351,22 +389,28 @@ mod tests {
         pagination::{PageRequest, Paged},
         permissions::{Permission, codes},
         repositories::{
-            AssignableRole, RepoError, RoleRef, UserFilter, UserMutation, UserWithRoles,
+            AssignableRole, AssignedRole, RepoError, RoleOption, UserFilter, UserMutation,
+            UserWithRoles,
         },
     };
 
     use super::*;
     use crate::{dto::user::TargetUserStatus, jobs::topics, test_support::FakePermCache};
 
-    /// `roles`: vai trò gán được; `target_codes`: quyền hiện có của user bị thao tác.
+    /// `roles`: vai trò còn gán được (ACTIVE); `scope`: vai trò actor gán được (danh sách bắc
+    /// cầu); `super_admin`: actor là Super Admin; `target_roles`: vai trò user bị thao tác giữ.
     #[derive(Default)]
     struct FakeRoles {
         roles: Vec<AssignableRole>,
-        target_codes: Vec<String>,
+        scope: Vec<Uuid>,
+        super_admin: bool,
+        target_roles: Vec<Uuid>,
     }
 
+    /// Các vai trò này còn gán được và nằm trong phạm vi của actor.
     fn roles(roles: Vec<AssignableRole>) -> FakeRoles {
         FakeRoles {
+            scope: roles.iter().map(|r| r.id).collect(),
             roles,
             ..Default::default()
         }
@@ -374,7 +418,36 @@ mod tests {
 
     impl RoleRepo for FakeRoles {
         async fn find_permission_codes_for_user(&self, _: Uuid) -> Result<Vec<String>, RepoError> {
-            Ok(self.target_codes.clone())
+            Ok(vec![])
+        }
+
+        async fn is_super_admin(&self, _: Uuid) -> Result<bool, RepoError> {
+            Ok(self.super_admin)
+        }
+
+        async fn find_grantable_role_ids(&self, _: Uuid) -> Result<Vec<Uuid>, RepoError> {
+            Ok(self.scope.clone())
+        }
+
+        async fn find_role_ids_for_user(&self, _: Uuid) -> Result<Vec<Uuid>, RepoError> {
+            Ok(self.target_roles.clone())
+        }
+
+        async fn list_active_roles(
+            &self,
+            only: Option<&[Uuid]>,
+        ) -> Result<Vec<RoleOption>, RepoError> {
+            Ok(self
+                .roles
+                .iter()
+                .filter(|r| only.is_none_or(|ids| ids.contains(&r.id)))
+                .map(|r| RoleOption {
+                    id: r.id,
+                    name: r.id.to_string(),
+                    description: String::new(),
+                    code: None,
+                })
+                .collect())
         }
 
         async fn find_assignable(&self, ids: &[Uuid]) -> Result<Vec<AssignableRole>, RepoError> {
@@ -432,10 +505,12 @@ mod tests {
                 created_at: now,
                 updated_at: now,
             },
-            roles: vec![RoleRef {
+            roles: vec![AssignedRole {
                 id: Uuid::now_v7(),
                 name: "Kế toán".into(),
                 code: None,
+                granted_at: now,
+                granted_by: None,
             }],
             avatar: None,
         }
@@ -584,7 +659,7 @@ mod tests {
     async fn creates_pending_user_and_queues_activation_email() {
         let viewer = role(&[codes::USER_VIEW]);
         let service = service(FakeUsers::default(), roles(vec![viewer.clone()]));
-        let actor = actor(&[codes::USER_CREATE, codes::USER_VIEW]);
+        let actor = actor(&[codes::USER_CREATE, codes::USER_ROLE_ASSIGN]);
 
         // gửi trùng role → được loại trùng
         let res = service
@@ -604,18 +679,86 @@ mod tests {
         assert_eq!(job.user_id, user.id);
     }
 
+    /// Không còn so quyền: Nhân sự không có quyền nào của vai trò vẫn gán được nếu vai trò nằm
+    /// trong phạm vi; ngoài phạm vi → 403 dù actor có đủ quyền của vai trò.
     #[tokio::test]
-    async fn rejects_role_with_more_permissions_than_actor() {
-        let admin_role = role(&[codes::USER_VIEW, codes::ROLE_DELETE]);
-        let service = service(FakeUsers::default(), roles(vec![admin_role.clone()]));
-        let actor = actor(&[codes::USER_CREATE, codes::USER_VIEW]);
+    async fn create_assigns_only_roles_in_scope() {
+        let accountant = role(&[codes::STOCK_VIEW, codes::INVENTORY_PERIOD_CLOSE]);
+        let viewer = role(&[codes::USER_VIEW]);
+        let service = service(
+            FakeUsers::default(),
+            FakeRoles {
+                roles: vec![accountant.clone(), viewer.clone()],
+                scope: vec![accountant.id],
+                ..Default::default()
+            },
+        );
+        let hr = actor(&[
+            codes::USER_CREATE,
+            codes::USER_ROLE_ASSIGN,
+            codes::USER_VIEW,
+        ]);
 
+        service
+            .create_user(grant(&hr), &hr, request(vec![accountant.id]))
+            .await
+            .unwrap();
         let err = service
-            .create_user(grant(&actor), &actor, request(vec![admin_role.id]))
+            .create_user(grant(&hr), &hr, request(vec![viewer.id]))
             .await
             .unwrap_err();
         assert!(forbidden(&err, ROLE_ESCALATION), "{err:?}");
-        assert!(service.user_repo.created.lock().unwrap().is_empty());
+        assert_eq!(service.user_repo.created.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn create_with_roles_needs_role_assign_permission() {
+        let viewer = role(&[codes::USER_VIEW]);
+        let service = service(FakeUsers::default(), roles(vec![viewer.clone()]));
+        let actor = actor(&[codes::USER_CREATE]);
+
+        let err = service
+            .create_user(grant(&actor), &actor, request(vec![viewer.id]))
+            .await
+            .unwrap_err();
+        assert!(forbidden(&err, crate::authz::FORBIDDEN_MESSAGE), "{err:?}");
+        service
+            .create_user(grant(&actor), &actor, request(vec![]))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn assignable_roles_follow_scope_or_super_admin() {
+        let (a, b) = (role(&[]), role(&[]));
+        let scoped = service(
+            FakeUsers::default(),
+            FakeRoles {
+                roles: vec![a.clone(), b.clone()],
+                scope: vec![a.id],
+                ..Default::default()
+            },
+        );
+        let hr = actor(&[codes::USER_ROLE_ASSIGN]);
+        let ids =
+            |list: Vec<RoleOptionResponse>| list.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(scoped.assignable_roles(grant(&hr), &hr).await.unwrap()),
+            [a.id]
+        );
+
+        let boss = service(
+            FakeUsers::default(),
+            FakeRoles {
+                roles: vec![a.clone(), b.clone()],
+                super_admin: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            ids(boss.assignable_roles(grant(&hr), &hr).await.unwrap()),
+            [a.id, b.id]
+        );
     }
 
     #[tokio::test]
@@ -737,13 +880,16 @@ mod tests {
         let target = Uuid::now_v7();
 
         let err = service
-            .update(grant(&actor), &actor, target, update_req(None, None))
+            .update(&actor, target, update_req(None, None))
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == NOTHING_TO_UPDATE), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == NOTHING_TO_UPDATE),
+            "{err:?}"
+        );
 
         let err = service
-            .update(grant(&actor), &actor, target, update_req(Some("   "), None))
+            .update(&actor, target, update_req(Some("   "), None))
             .await
             .unwrap_err();
         assert!(matches!(&err, AppError::Validation(m) if m == DISPLAY_NAME_REQUIRED), "{err:?}");
@@ -753,18 +899,18 @@ mod tests {
     #[tokio::test]
     async fn cannot_change_own_roles_but_can_rename_self() {
         let service = service(FakeUsers::default(), FakeRoles::default());
-        let actor = actor(&[codes::USER_UPDATE]);
+        let actor = actor(&[codes::USER_UPDATE, codes::USER_ROLE_ASSIGN]);
         let me = actor.user_id().unwrap();
 
         let err = service
-            .update(grant(&actor), &actor, me, update_req(None, Some(vec![])))
+            .update(&actor, me, update_req(None, Some(vec![])))
             .await
             .unwrap_err();
         assert!(forbidden(&err, SELF_CHANGE_ROLES), "{err:?}");
         assert!(service.user_repo.calls().is_empty());
 
         service
-            .update(grant(&actor), &actor, me, update_req(Some(" Tên mới "), None))
+            .update(&actor, me, update_req(Some(" Tên mới "), None))
             .await
             .unwrap();
         let patches = service.user_repo.patches.lock().unwrap();
@@ -772,10 +918,13 @@ mod tests {
         assert!(patches[0].role_ids.is_none());
     }
 
+    /// User giữ vai trò ngoài phạm vi actor (vd cùng vai trò Nhân sự, Super Admin) → 403.
     #[tokio::test]
-    async fn lower_privileged_actor_cannot_touch_more_powerful_user() {
+    async fn target_holding_role_outside_scope_cannot_be_managed() {
+        let (production, hr_role) = (Uuid::now_v7(), Uuid::now_v7());
         let roles = FakeRoles {
-            target_codes: vec![codes::USER_VIEW.into(), codes::ROLE_DELETE.into()],
+            scope: vec![production],
+            target_roles: vec![production, hr_role],
             ..Default::default()
         };
         let service = service(FakeUsers::default(), roles);
@@ -788,19 +937,12 @@ mod tests {
         let target = Uuid::now_v7();
 
         let err = service
-            .update(grant(&actor), &actor, target, update_req(Some("X"), None))
+            .update(&actor, target, update_req(Some("X"), None))
             .await
             .unwrap_err();
         assert!(forbidden(&err, TARGET_TOO_POWERFUL), "{err:?}");
         let err = service
-            .set_status(
-                grant(&actor),
-                &actor,
-                target,
-                UpdateUserStatusRequest {
-                    status: TargetUserStatus::Deactivated,
-                },
-            )
+            .set_status(grant(&actor), &actor, target, deactivate())
             .await
             .unwrap_err();
         assert!(forbidden(&err, TARGET_TOO_POWERFUL), "{err:?}");
@@ -812,18 +954,88 @@ mod tests {
         assert!(service.user_repo.calls().is_empty());
     }
 
+    /// Nhân sự (không có quyền nghiệp vụ nào) quản lý được nhân viên có vai trò trong phạm vi.
     #[tokio::test]
-    async fn assigning_role_beyond_actor_is_forbidden() {
-        let powerful = role(&[codes::ROLE_DELETE]);
-        let service = service(FakeUsers::default(), roles(vec![powerful.clone()]));
-        let actor = actor(&[codes::USER_UPDATE]);
+    async fn target_with_roles_in_scope_can_be_managed() {
+        let production = Uuid::now_v7();
+        let roles = FakeRoles {
+            scope: vec![production],
+            target_roles: vec![production],
+            ..Default::default()
+        };
+        let service = service(FakeUsers::default(), roles);
+        let actor = actor(&[
+            codes::USER_VIEW,
+            codes::USER_UPDATE,
+            codes::USER_DEACTIVATE,
+            codes::USER_DELETE,
+        ]);
+        let target = Uuid::now_v7();
+
+        service
+            .update(&actor, target, update_req(Some("X"), None))
+            .await
+            .unwrap();
+        service
+            .set_status(grant(&actor), &actor, target, deactivate())
+            .await
+            .unwrap();
+        service
+            .set_status(
+                grant(&actor),
+                &actor,
+                target,
+                UpdateUserStatusRequest {
+                    status: TargetUserStatus::Active,
+                },
+            )
+            .await
+            .unwrap();
+        service.delete(grant(&actor), &actor, target).await.unwrap();
+        assert_eq!(service.user_repo.calls().len(), 4);
+    }
+
+    /// Super Admin không cần khai báo: quản lý mọi user, gán mọi vai trò (kể cả vai trò mới).
+    #[tokio::test]
+    async fn super_admin_manages_anyone_and_assigns_any_role() {
+        let fresh = role(&[codes::STOCK_VIEW]);
+        let roles = FakeRoles {
+            roles: vec![fresh.clone()],
+            super_admin: true,
+            target_roles: vec![Uuid::now_v7()],
+            ..Default::default()
+        };
+        let service = service(FakeUsers::default(), roles);
+        let boss = actor(&[codes::USER_DEACTIVATE, codes::USER_ROLE_ASSIGN]);
+        let target = Uuid::now_v7();
+
+        service
+            .set_status(grant(&boss), &boss, target, deactivate())
+            .await
+            .unwrap();
+        service
+            .update(&boss, target, update_req(None, Some(vec![fresh.id])))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn assigning_role_outside_scope_is_forbidden_even_with_its_permissions() {
+        let production = role(&[codes::PRODUCTION_ORDER_CREATE]);
+        let service = service(
+            FakeUsers::default(),
+            FakeRoles {
+                roles: vec![production.clone()],
+                ..Default::default()
+            },
+        );
+        let actor = actor(&[codes::USER_ROLE_ASSIGN, codes::PRODUCTION_ORDER_CREATE]);
 
         let err = service
             .update(
-                grant(&actor),
                 &actor,
                 Uuid::now_v7(),
-                update_req(None, Some(vec![powerful.id])),
+                update_req(None, Some(vec![production.id])),
             )
             .await
             .unwrap_err();
@@ -832,21 +1044,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn role_change_needs_role_assign_and_rename_needs_update() {
+        let viewer = role(&[]);
+        let service = service(FakeUsers::default(), roles(vec![viewer.clone()]));
+        let renamer = actor(&[codes::USER_UPDATE]);
+        let err = service
+            .update(
+                &renamer,
+                Uuid::now_v7(),
+                update_req(None, Some(vec![viewer.id])),
+            )
+            .await
+            .unwrap_err();
+        assert!(forbidden(&err, crate::authz::FORBIDDEN_MESSAGE), "{err:?}");
+
+        let assigner = actor(&[codes::USER_ROLE_ASSIGN]);
+        let err = service
+            .update(&assigner, Uuid::now_v7(), update_req(Some("X"), None))
+            .await
+            .unwrap_err();
+        assert!(forbidden(&err, crate::authz::FORBIDDEN_MESSAGE), "{err:?}");
+        service
+            .update(
+                &assigner,
+                Uuid::now_v7(),
+                update_req(None, Some(vec![viewer.id])),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Chỉ vai trò thêm mới phải còn gán được: vai trò đã ngưng mà user vẫn giữ không chặn việc
+    /// thêm vai trò khác.
+    #[tokio::test]
+    async fn kept_inactive_role_does_not_block_adding_another() {
+        let (old, production) = (Uuid::now_v7(), role(&[]));
+        let roles = FakeRoles {
+            roles: vec![production.clone()],
+            scope: vec![old, production.id],
+            target_roles: vec![old],
+            ..Default::default()
+        };
+        let service = service(FakeUsers::default(), roles);
+        let actor = actor(&[codes::USER_ROLE_ASSIGN]);
+
+        service
+            .update(
+                &actor,
+                Uuid::now_v7(),
+                update_req(None, Some(vec![old, production.id])),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn role_change_invalidates_permission_cache_rename_does_not() {
         let viewer = role(&[codes::USER_VIEW]);
         let service = service(FakeUsers::default(), roles(vec![viewer.clone()]));
-        let actor = actor(&[codes::USER_UPDATE, codes::USER_VIEW]);
+        let actor = actor(&[codes::USER_UPDATE, codes::USER_ROLE_ASSIGN]);
         let target = Uuid::now_v7();
 
         service
-            .update(grant(&actor), &actor, target, update_req(Some("A"), None))
+            .update(&actor, target, update_req(Some("A"), None))
             .await
             .unwrap();
         assert!(service.perm_cache.invalidated().is_empty());
 
         service
             .update(
-                grant(&actor),
                 &actor,
                 target,
                 update_req(None, Some(vec![viewer.id, viewer.id])),
@@ -869,15 +1135,13 @@ mod tests {
         );
         let actor = Actor::System;
         let err = service
-            .update(
-                grant(&actor),
-                &actor,
-                Uuid::now_v7(),
-                update_req(None, Some(vec![])),
-            )
+            .update(&actor, Uuid::now_v7(), update_req(None, Some(vec![])))
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Conflict(m) if m == LAST_SUPER_ADMIN), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m == LAST_SUPER_ADMIN),
+            "{err:?}"
+        );
     }
 
     // ---------------------------------------------------------------- trạng thái / xoá

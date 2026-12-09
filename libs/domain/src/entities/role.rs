@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::errors::DomainError;
+use crate::{errors::DomainError, repositories::RoleRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoleStatus {
@@ -43,6 +43,8 @@ pub struct RoleRecord {
     pub status: RoleStatus,
     /// Sắp theo mã.
     pub permission_codes: Vec<String>,
+    /// Vai trò mà người giữ vai trò này được gán cho người khác (cạnh trực tiếp), theo tên.
+    pub grantable_roles: Vec<RoleRef>,
     pub user_count: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

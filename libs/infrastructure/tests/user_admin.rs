@@ -9,11 +9,12 @@ use domain::{
     pagination::{PageRequest, SortKey, SortOrder},
     permissions::SUPER_ADMIN,
     repositories::{
-        FK_USER_ROLES_ROLE, RepoError, UserAdminRepo, UserChange, UserFilter, UserPatch, UserSort,
+        FK_USER_ROLES_ROLE, RepoError, RoleRepo, UserAdminRepo, UserChange, UserFilter, UserPatch,
+        UserSort,
     },
 };
 use infrastructure::{
-    repositories::user_repo::PgUserRepo,
+    repositories::{role_repo::PgRoleRepo, user_repo::PgUserRepo},
     seed::system::{sync_system, system_role_id},
 };
 use sqlx::PgPool;
@@ -304,6 +305,81 @@ async fn update_replaces_roles_and_rejects_unassignable(pool: PgPool) {
     ));
 }
 
+/// Đổi vai trò chỉ xoá vai trò bị bỏ và thêm vai trò mới: vai trò giữ nguyên không đổi người gán
+/// / thời điểm gán và không cần còn "gán được"; vai trò mới ghi người gán (NULL khi hệ thống).
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn role_change_records_grantor_and_keeps_existing_grants(pool: PgPool) {
+    let repo = PgUserRepo::new(pool.clone());
+    let hr = insert_user(&pool, "hr@erp.vn", Some("Nhân sự"), "ACTIVE").await;
+    let lead = insert_user(&pool, "lead@erp.vn", None, "ACTIVE").await;
+    let user = insert_user(&pool, "a@erp.vn", Some("A"), "ACTIVE").await;
+    let (r1, r2, r3) = (
+        insert_role(&pool, "R1").await,
+        insert_role(&pool, "R2").await,
+        insert_role(&pool, "R3").await,
+    );
+    let set_roles = |ids: Vec<Uuid>, actor: Uuid| {
+        let repo = PgUserRepo::new(pool.clone());
+        async move {
+            let patch = UserPatch {
+                username: None,
+                role_ids: Some(ids),
+            };
+            match repo.update(user, patch, &actor.to_string()).await.unwrap() {
+                UserChange::Done(u) => u,
+                _ => panic!("cần Done"),
+            }
+        }
+    };
+
+    let first = set_roles(vec![r1], hr).await;
+    let r1_at = first.roles[0].granted_at;
+    assert_eq!(first.roles[0].granted_by.as_ref().map(|u| u.id), Some(hr));
+    assert_eq!(
+        first.roles[0]
+            .granted_by
+            .as_ref()
+            .and_then(|u| u.username.as_deref()),
+        Some("Nhân sự")
+    );
+
+    // R1 ngưng sử dụng nhưng vẫn giữ được khi thêm R2.
+    sqlx::query("UPDATE roles SET status = 'DEACTIVATED' WHERE id = $1")
+        .bind(r1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let second = set_roles(vec![r1, r2], lead).await;
+    let by = |u: &domain::repositories::UserWithRoles, id: Uuid| {
+        let r = u.roles.iter().find(|r| r.id == id).unwrap();
+        (r.granted_by.as_ref().map(|g| g.id), r.granted_at)
+    };
+    assert_eq!(by(&second, r1), (Some(hr), r1_at));
+    assert_eq!(by(&second, r2).0, Some(lead));
+
+    // Bỏ R1, thêm R3 bởi hệ thống → granted_by NULL.
+    let UserChange::Done(third) = repo
+        .update(
+            user,
+            UserPatch {
+                username: None,
+                role_ids: Some(vec![r2, r3]),
+            },
+            "SYSTEM",
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("cần Done");
+    };
+    assert_eq!(
+        third.roles.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [r2, r3]
+    );
+    assert_eq!(by(&third, r2).0, Some(lead));
+    assert_eq!(by(&third, r3).0, None);
+}
+
 // ---------------------------------------------------------------- trạng thái + xoá
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
@@ -467,5 +543,31 @@ async fn assigning_waits_for_role_deletion_then_fails(pool: PgPool) {
 
     deleting.commit().await.unwrap();
     let err = pending.await.unwrap().unwrap_err();
-    assert!(matches!(&err, RepoError::ForeignKeyViolation(c) if c == FK_USER_ROLES_ROLE), "{err:?}");
+    assert!(
+        matches!(&err, RepoError::ForeignKeyViolation(c) if c == FK_USER_ROLES_ROLE),
+        "{err:?}"
+    );
+}
+
+// ---------------------------------------------------------------- Super Admin (guard quản trị)
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn is_super_admin_only_for_users_holding_the_system_role(pool: PgPool) {
+    let (boss, _) = super_admin(&pool, "boss@erp.vn").await;
+    let staff = insert_user(&pool, "staff@erp.vn", None, "ACTIVE").await;
+    let hr = insert_role(&pool, "Nhân sự").await;
+    assign(&pool, staff, hr).await;
+    let roles = PgRoleRepo::new(pool.clone());
+
+    assert!(roles.is_super_admin(boss).await.unwrap());
+    assert!(!roles.is_super_admin(staff).await.unwrap());
+    assert!(!roles.is_super_admin(Uuid::now_v7()).await.unwrap());
+    // Super Admin có mọi quyền (kể cả quyền nghiệp vụ) → guard so toàn bộ.
+    assert!(
+        roles
+            .find_permission_codes_for_user(boss)
+            .await
+            .unwrap()
+            .contains(&domain::permissions::codes::STOCK_VIEW.to_owned())
+    );
 }

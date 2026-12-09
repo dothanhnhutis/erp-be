@@ -1,7 +1,7 @@
 use domain::{
     permissions::{VendorCreate, VendorDelete, VendorUpdate, VendorView},
     repositories::purchasing::{
-        NewVendor, VendorDeletion, VendorItemWrite, VendorPatch, VendorRepo,
+        NewVendor, VendorDeletion, VendorItemNames, VendorItemWrite, VendorPatch, VendorRepo,
     },
 };
 use uuid::Uuid;
@@ -13,8 +13,8 @@ use crate::{
     dto::{
         pagination::Page,
         purchasing::{
-            CreateVendorRequest, UpdateVendorRequest, VendorItemListQuery, VendorItemResponse,
-            VendorListQuery, VendorResponse,
+            CreateVendorRequest, PutVendorItemRequest, UpdateVendorRequest, VendorItemListQuery,
+            VendorItemResponse, VendorListQuery, VendorResponse,
         },
     },
     errors::AppError,
@@ -204,10 +204,16 @@ impl<R: VendorRepo> VendorService<R> {
         actor: &Actor,
         vendor_id: Uuid,
         item_id: Uuid,
+        req: PutVendorItemRequest,
     ) -> Result<(VendorItemResponse, bool), AppError> {
+        let text = |t: &Option<String>| t.as_deref().and_then(normalize_optional_text);
+        let names = VendorItemNames {
+            vendor_item_code: text(&req.vendor_item_code),
+            vendor_item_name: text(&req.vendor_item_name),
+        };
         let (record, created) = match self
             .repo
-            .put_item(vendor_id, item_id, &actor.audit_id())
+            .put_item(vendor_id, item_id, &names, &actor.audit_id())
             .await?
         {
             VendorItemWrite::Done { record, created } => (record, created),
@@ -222,7 +228,7 @@ impl<R: VendorRepo> VendorService<R> {
         };
         tracing::info!(
             actor = %actor.audit_id(), vendor_id = %vendor_id, item_id = %item_id, created,
-            "đã thêm hàng vào danh sách nhà cung cấp"
+            "đã thêm / sửa hàng trong danh sách nhà cung cấp"
         );
         Ok((record.into(), created))
     }
@@ -332,7 +338,13 @@ mod tests {
         ) -> Result<Option<Paged<VendorItemRecord>>, RepoError> {
             Ok(None)
         }
-        async fn put_item(&self, _: Uuid, _: Uuid, _: &str) -> Result<VendorItemWrite, RepoError> {
+        async fn put_item(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &VendorItemNames,
+            _: &str,
+        ) -> Result<VendorItemWrite, RepoError> {
             Ok(VendorItemWrite::ItemInactive)
         }
         async fn delete_item(&self, _: Uuid, _: Uuid, _: &str) -> Result<bool, RepoError> {
@@ -462,6 +474,7 @@ mod tests {
                 &Actor::System,
                 Uuid::now_v7(),
                 Uuid::now_v7(),
+                PutVendorItemRequest::default(),
             )
             .await
             .unwrap_err();

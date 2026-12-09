@@ -4,14 +4,17 @@ use domain::{
     entities::role::{RoleRecord, RoleStatus},
     errors::DomainError,
     pagination::{PageRequest, Paged},
+    permissions::SUPER_ADMIN,
     repositories::{
         AssignableRole, FK_ROLE_PERMISSIONS_PERMISSION, NewRole, PermissionInfo, RepoError,
-        RoleAdminRepo, RoleDeletion, RoleFilter, RolePatch, RoleRepo, RoleSort,
+        RoleAdminRepo, RoleDeletion, RoleFilter, RoleOption, RolePatch, RoleRef, RoleRepo,
+        RoleSort,
     },
 };
 use sqlx::{
     AssertSqlSafe, Executor, PgPool, Postgres, QueryBuilder, Transaction,
     types::{
+        Json,
         chrono::{DateTime, Utc},
         uuid,
     },
@@ -46,6 +49,48 @@ const PERMISSION_CODES_FOR_USER: &str = r#"
       AND r.status = 'ACTIVE'
 "#;
 
+const IS_SUPER_ADMIN: &str = r#"
+    SELECT EXISTS (
+        SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+        WHERE ur.user_id = $1 AND r.code = $2 AND r.status = 'ACTIVE'
+    )
+"#;
+
+/// Vai trò user gán được: từ các vai trò ACTIVE user giữ, đi theo cạnh `role_grantable_roles`
+/// bắc cầu. `UNION` loại trùng nên luôn dừng (DB cũng chặn vòng).
+const GRANTABLE_ROLE_IDS: &str = r#"
+    WITH RECURSIVE g (id) AS (
+        SELECT e.grantable_role_id
+        FROM user_roles ur
+        JOIN roles r ON r.id = ur.role_id AND r.status = 'ACTIVE'
+        JOIN role_grantable_roles e ON e.role_id = ur.role_id
+        WHERE ur.user_id = $1
+        UNION
+        SELECT e.grantable_role_id
+        FROM g
+        JOIN role_grantable_roles e ON e.role_id = g.id
+    )
+    SELECT id FROM g
+"#;
+
+const ACTIVE_ROLE_OPTIONS: &str = r#"
+    SELECT id, name, description, code
+    FROM roles
+    WHERE status = 'ACTIVE' AND ($1::UUID[] IS NULL OR id = ANY($1))
+    ORDER BY name, id
+"#;
+
+/// Thay danh sách vai trò được gán: xoá cạnh bị bỏ, thêm cạnh mới (cạnh giữ nguyên không đổi
+/// `created_at`). Trigger chặn vòng / vai trò hệ thống; FK chặn vai trò không tồn tại.
+const DELETE_REMOVED_GRANTABLES: &str = r#"
+    DELETE FROM role_grantable_roles WHERE role_id = $1 AND grantable_role_id <> ALL($2)
+"#;
+const INSERT_GRANTABLES: &str = r#"
+    INSERT INTO role_grantable_roles (role_id, grantable_role_id)
+    SELECT $1, UNNEST($2::UUID[])
+    ON CONFLICT DO NOTHING
+"#;
+
 const ASSIGNABLE_ROLES: &str = r#"
     SELECT r.id,
            COALESCE(
@@ -64,6 +109,7 @@ const ASSIGNABLE_ROLES: &str = r#"
 const SELECT_ROLE_RECORD: &str = r#"
     SELECT r.id, r.code, r.name, r.description, r.status, r.created_at, r.updated_at,
            COALESCE(p.codes, '{}'::TEXT[]) AS permission_codes,
+           COALESCE(gx.roles, '[]'::JSON) AS grantable_roles,
            c.users AS user_count
     FROM roles r
     LEFT JOIN LATERAL (
@@ -72,6 +118,15 @@ const SELECT_ROLE_RECORD: &str = r#"
         JOIN permissions pe ON pe.id = rp.permission_id
         WHERE rp.role_id = r.id
     ) p ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT json_agg(
+                   json_build_object('id', gr.id, 'name', gr.name, 'code', gr.code)
+                   ORDER BY gr.name, gr.id
+               ) AS roles
+        FROM role_grantable_roles e
+        JOIN roles gr ON gr.id = e.grantable_role_id
+        WHERE e.role_id = r.id
+    ) gx ON TRUE
     CROSS JOIN LATERAL (
         SELECT count(*) AS users
         FROM user_roles ur
@@ -109,7 +164,15 @@ struct RoleRow {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     permission_codes: Vec<String>,
+    grantable_roles: Json<Vec<RoleRefRow>>,
     user_count: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct RoleRefRow {
+    id: uuid::Uuid,
+    name: String,
+    code: Option<String>,
 }
 
 impl TryFrom<RoleRow> for RoleRecord {
@@ -122,6 +185,16 @@ impl TryFrom<RoleRow> for RoleRecord {
             description: r.description,
             status: RoleStatus::from_str(&r.status)?,
             permission_codes: r.permission_codes,
+            grantable_roles: r
+                .grantable_roles
+                .0
+                .into_iter()
+                .map(|g| RoleRef {
+                    id: g.id,
+                    name: g.name,
+                    code: g.code,
+                })
+                .collect(),
             user_count: r.user_count.max(0) as u64,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -196,8 +269,28 @@ async fn grant_permissions(
     Ok(())
 }
 
+async fn replace_grantables(
+    tx: &mut Transaction<'_, Postgres>,
+    role_id: uuid::Uuid,
+    ids: &[uuid::Uuid],
+) -> Result<(), RepoError> {
+    for sql in [DELETE_REMOVED_GRANTABLES, INSERT_GRANTABLES] {
+        sqlx::query(sql)
+            .bind(role_id)
+            .bind(ids)
+            .execute(&mut **tx)
+            .await
+            .map_err(map_sqlx_error)?;
+    }
+    Ok(())
+}
+
 impl RoleAdminRepo for PgRoleRepo {
-    async fn list(&self, filter: &RoleFilter, page: PageRequest) -> Result<Paged<RoleRecord>, RepoError> {
+    async fn list(
+        &self,
+        filter: &RoleFilter,
+        page: PageRequest,
+    ) -> Result<Paged<RoleRecord>, RepoError> {
         let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) FROM roles r");
         push_role_filters(&mut count, filter);
         let total: i64 = count
@@ -242,6 +335,7 @@ impl RoleAdminRepo for PgRoleRepo {
                 .await
                 .map_err(map_sqlx_error)?;
         grant_permissions(&mut tx, id, &role.permission_codes).await?;
+        replace_grantables(&mut tx, id, &role.grantable_role_ids).await?;
 
         let record = fetch_role(&mut *tx, id).await?.ok_or(RepoError::NotFound)?;
         tx.commit().await.map_err(map_sqlx_error)?;
@@ -283,6 +377,9 @@ impl RoleAdminRepo for PgRoleRepo {
                 .map_err(map_sqlx_error)?;
             grant_permissions(&mut tx, id, codes).await?;
         }
+        if let Some(ids) = &patch.grantable_role_ids {
+            replace_grantables(&mut tx, id, ids).await?;
+        }
 
         let record = fetch_role(&mut *tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
@@ -318,10 +415,11 @@ impl RoleAdminRepo for PgRoleRepo {
             });
         }
 
-        // Còn lại chỉ là lượt gán của user đã xoá mềm (không khôi phục được) → xoá cùng role.
-        // Audit ghi lại từng dòng bị xoá.
+        // Còn lại chỉ là lượt gán của user đã xoá mềm (không khôi phục được) → xoá cùng role,
+        // kèm các cạnh "vai trò được gán" cả hai chiều. Audit ghi lại từng dòng bị xoá.
         for sql in [
             "DELETE FROM user_roles WHERE role_id = $1",
+            "DELETE FROM role_grantable_roles WHERE role_id = $1 OR grantable_role_id = $1",
             "DELETE FROM role_permissions WHERE role_id = $1",
             "DELETE FROM roles WHERE id = $1",
         ] {
@@ -375,5 +473,57 @@ impl RoleRepo for PgRoleRepo {
             .await
             .map_err(map_sqlx_error)?;
         Ok(codes)
+    }
+
+    async fn find_grantable_role_ids(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> Result<Vec<uuid::Uuid>, RepoError> {
+        sqlx::query_scalar(GRANTABLE_ROLE_IDS)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_error)
+    }
+
+    async fn find_role_ids_for_user(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> Result<Vec<uuid::Uuid>, RepoError> {
+        sqlx::query_scalar("SELECT role_id FROM user_roles WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_error)
+    }
+
+    async fn list_active_roles(
+        &self,
+        only: Option<&[uuid::Uuid]>,
+    ) -> Result<Vec<RoleOption>, RepoError> {
+        let rows: Vec<(uuid::Uuid, String, String, Option<String>)> =
+            sqlx::query_as(ACTIVE_ROLE_OPTIONS)
+                .bind(only)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_sqlx_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, description, code)| RoleOption {
+                id,
+                name,
+                description,
+                code,
+            })
+            .collect())
+    }
+
+    async fn is_super_admin(&self, user_id: uuid::Uuid) -> Result<bool, RepoError> {
+        sqlx::query_scalar(IS_SUPER_ADMIN)
+            .bind(user_id)
+            .bind(SUPER_ADMIN.code)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_error)
     }
 }

@@ -17,8 +17,9 @@ use domain::{
         purchasing::{
             CHK_PURCHASE_ORDERS_VND_RATE, LineRejection, NewPoLine, NewPurchaseOrder, NewVendor,
             PoLinePatch, PoWrite, PurchaseOrderFilter, PurchaseOrderPatch, PurchaseOrderRepo,
-            PurchaseOrderSort, UQ_VENDORS_CODE, VendorDeletion, VendorFilter, VendorItemFilter,
-            VendorItemWrite, VendorPatch, VendorRepo, VendorSort,
+            PurchaseOrderSort, UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE, UQ_VENDORS_CODE, VendorDeletion,
+            VendorFilter, VendorItemFilter, VendorItemNames, VendorItemWrite, VendorPatch,
+            VendorRepo, VendorSort,
         },
     },
 };
@@ -169,7 +170,10 @@ impl Fx {
         let v1 = vendor("V1").await;
         let v2 = vendor("V2").await;
         for it in [&gly, &eth, &chai, &heavy, &off] {
-            vendors.put_item(v1.id, it.id, "TEST").await.unwrap();
+            vendors
+                .put_item(v1.id, it.id, &VendorItemNames::default(), "TEST")
+                .await
+                .unwrap();
         }
         items
             .update(
@@ -352,21 +356,21 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
     // Danh sách hàng: thêm lần 2 = đã có; hàng đang tắt không thêm mới được.
     assert!(matches!(
         fx.vendors
-            .put_item(fx.v2.id, fx.gly.id, "TEST")
+            .put_item(fx.v2.id, fx.gly.id, &VendorItemNames::default(), "TEST")
             .await
             .unwrap(),
         VendorItemWrite::Done { created: true, .. }
     ));
     assert!(matches!(
         fx.vendors
-            .put_item(fx.v2.id, fx.gly.id, "TEST")
+            .put_item(fx.v2.id, fx.gly.id, &VendorItemNames::default(), "TEST")
             .await
             .unwrap(),
         VendorItemWrite::Done { created: false, .. }
     ));
     assert_eq!(
         fx.vendors
-            .put_item(fx.v2.id, fx.off.id, "TEST")
+            .put_item(fx.v2.id, fx.off.id, &VendorItemNames::default(), "TEST")
             .await
             .unwrap(),
         VendorItemWrite::ItemInactive
@@ -374,21 +378,31 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
     // Hàng đã có trong danh sách rồi mới tắt → vẫn trả Done.
     assert!(matches!(
         fx.vendors
-            .put_item(fx.v1.id, fx.off.id, "TEST")
+            .put_item(fx.v1.id, fx.off.id, &VendorItemNames::default(), "TEST")
             .await
             .unwrap(),
         VendorItemWrite::Done { created: false, .. }
     ));
     assert_eq!(
         fx.vendors
-            .put_item(Uuid::now_v7(), fx.gly.id, "TEST")
+            .put_item(
+                Uuid::now_v7(),
+                fx.gly.id,
+                &VendorItemNames::default(),
+                "TEST"
+            )
             .await
             .unwrap(),
         VendorItemWrite::VendorNotFound
     );
     assert_eq!(
         fx.vendors
-            .put_item(fx.v2.id, Uuid::now_v7(), "TEST")
+            .put_item(
+                fx.v2.id,
+                Uuid::now_v7(),
+                &VendorItemNames::default(),
+                "TEST"
+            )
             .await
             .unwrap(),
         VendorItemWrite::ItemNotFound
@@ -416,7 +430,10 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
         panic!("tạo được hàng không quản lý tồn kho");
     };
     assert_eq!(
-        fx.vendors.put_item(fx.v1.id, ro.id, "TEST").await.unwrap(),
+        fx.vendors
+            .put_item(fx.v1.id, ro.id, &VendorItemNames::default(), "TEST")
+            .await
+            .unwrap(),
         VendorItemWrite::ItemNotStockTracked
     );
     let ro_listed: i64 = sqlx::query_scalar("SELECT count(*) FROM vendor_items WHERE item_id = $1")
@@ -476,7 +493,7 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
 
     // Xoá: NCC chưa có phiếu → xoá kèm danh sách hàng; đã có phiếu → InUse.
     fx.vendors
-        .put_item(fx.v2.id, fx.chai.id, "TEST")
+        .put_item(fx.v2.id, fx.chai.id, &VendorItemNames::default(), "TEST")
         .await
         .unwrap();
     assert_eq!(
@@ -515,6 +532,105 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(gly_listed, 1, "rollback cả việc xoá danh sách NCC");
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn vendor_item_code_and_name(pool: PgPool) {
+    let fx = Fx::new(pool.clone()).await;
+    let names = |code: &str, name: &str| VendorItemNames {
+        vendor_item_code: Some(code.into()),
+        vendor_item_name: Some(name.into()),
+    };
+    let record = |w: VendorItemWrite| match w {
+        VendorItemWrite::Done { record, created } => (record, created),
+        other => panic!("{other:?}"),
+    };
+
+    // Hàng đã có trong danh sách: PUT thay mã / tên của NCC, vẫn là "đã có".
+    let (gly, created) = record(
+        fx.vendors
+            .put_item(
+                fx.v1.id,
+                fx.gly.id,
+                &names("SUP-001", "Glycerin USP"),
+                "TEST",
+            )
+            .await
+            .unwrap(),
+    );
+    assert!(!created);
+    assert_eq!(gly.vendor_item_code.as_deref(), Some("SUP-001"));
+    assert_eq!(gly.vendor_item_name.as_deref(), Some("Glycerin USP"));
+
+    // Mã trùng trong cùng NCC → lỗi unique; khác NCC thì được, kể cả khi thêm mới.
+    let err = fx
+        .vendors
+        .put_item(fx.v1.id, fx.eth.id, &names("SUP-001", "Ethanol"), "TEST")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, RepoError::UniqueViolation(c) if c == UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE),
+        "{err:?}"
+    );
+    let (other, created) = record(
+        fx.vendors
+            .put_item(fx.v2.id, fx.gly.id, &names("SUP-001", "Glycerin"), "TEST")
+            .await
+            .unwrap(),
+    );
+    assert!(created);
+    assert_eq!(other.vendor_item_code.as_deref(), Some("SUP-001"));
+
+    // `q` tìm cả theo mã / tên của NCC.
+    let by_code = fx
+        .vendors
+        .list_items(
+            fx.v1.id,
+            &VendorItemFilter {
+                q: Some("sup-001".into()),
+                is_active: None,
+            },
+            ALL,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_code.total, 1);
+    assert_eq!(by_code.items[0].item.id, fx.gly.id);
+    assert_eq!(
+        by_code.items[0].vendor_item_name.as_deref(),
+        Some("Glycerin USP")
+    );
+
+    // PUT không kèm mã / tên → xoá giá trị cũ; mã được dùng lại cho hàng khác.
+    let (cleared, _) = record(
+        fx.vendors
+            .put_item(fx.v1.id, fx.gly.id, &VendorItemNames::default(), "TEST")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        (cleared.vendor_item_code, cleared.vendor_item_name),
+        (None, None)
+    );
+    record(
+        fx.vendors
+            .put_item(fx.v1.id, fx.eth.id, &names("SUP-001", "Ethanol"), "TEST")
+            .await
+            .unwrap(),
+    );
+
+    // DB chặn chuỗi rỗng (tầng app đã đổi "" thành NULL).
+    let err = sqlx::query("UPDATE vendor_items SET vendor_item_name = '  ' WHERE vendor_id = $1")
+        .bind(fx.v1.id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("chk_vendor_items_vendor_item_name"),
+        "{err}"
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
@@ -895,7 +1011,7 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
         PoWrite::LinesRejected(vec![(1, LineRejection::ItemNotSupplied)])
     );
     fx.vendors
-        .put_item(fx.v1.id, fx.gly.id, "TEST")
+        .put_item(fx.v1.id, fx.gly.id, &VendorItemNames::default(), "TEST")
         .await
         .unwrap();
 

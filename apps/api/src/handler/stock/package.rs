@@ -51,6 +51,16 @@ pub async fn scan_package_handler(
     Ok(Json(state.package_service.scan(granted, &code).await?))
 }
 
+/// `GET /scan/{code}` — quét mã bất kỳ trên nhãn (thùng, lô, vị trí `kho/khu/vị trí`, mã hàng);
+/// `/` trong mã gửi dạng `%2F`. Không khớp → 404 "Không nhận ra mã …".
+pub async fn resolve_scan_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidPath(code): ValidPath<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(state.package_service.resolve(granted, &code).await?))
+}
+
 /// `POST /labels/print` — `{kind: PACKAGE | LOT_STATUS | BIN, ids, copies?, reason?}`: ghi nhật
 /// ký in, trả dữ liệu nhãn theo thứ tự `ids`. Nhãn đã in mà thiếu lý do → 422.
 pub async fn print_labels_handler(

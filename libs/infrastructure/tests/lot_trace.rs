@@ -20,7 +20,9 @@ use domain::{
             CompletionInput, MaterialUsage, NewProductionOrder, NewProductionReturn, NewReturnLine,
             OrderWrite, ProductionOrderRepo, ReservationRequest,
         },
-        stock::{LotRepo, StockCardQuery, StockQueryRepo, StockScope},
+        stock::{
+            LotEditWrite, LotRepo, MarketLotFilter, StockCardQuery, StockQueryRepo, StockScope,
+        },
         stock_issue::{IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo},
         stock_opening::{NewOpeningLine, NewStockOpening, OpeningWrite, StockOpeningRepo},
     },
@@ -248,6 +250,7 @@ impl Fx {
                             uom_id: uom,
                         },
                         received_qty: dec(qty),
+                        invoice_qty: None,
                         storage_bin_id: self.bin(bin).await,
                         vendor_lot: None,
                         unit_cost: Some(dec("30000")),
@@ -344,6 +347,7 @@ impl Fx {
                     bom_id: None,
                     item_id: Some(item),
                     batch_no: Some(batch_no.into()),
+                    market_lot_code: None,
                     planned_qty: dec(qty),
                     uom_id: None,
                     planned_start: self.today,
@@ -390,7 +394,7 @@ impl Fx {
         }
     }
 
-    /// Phiếu xuất đã ghi sổ (lệnh pha chế: kiểm cân từng dòng trước) → id phiếu.
+    /// Phiếu xuất đã ghi sổ (lệnh pha chế: cân đúng số rồi xác nhận từng dòng trước) → id phiếu.
     async fn posted_issue(
         &self,
         issue_type: IssueType,
@@ -425,6 +429,20 @@ impl Fx {
             for line in &d.lines {
                 let IssueWrite::Done(_) = self
                     .issues
+                    .weigh_line(
+                        d.issue.id,
+                        line.id,
+                        self.checker,
+                        line.qty,
+                        &Self::actor(self.checker),
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("cân");
+                };
+                let IssueWrite::Done(_) = self
+                    .issues
                     .verify_line(d.issue.id, line.id, self.maker, &Self::actor(self.maker))
                     .await
                     .unwrap()
@@ -455,6 +473,8 @@ impl Fx {
                     storage_bin_id: self.bin(bin).await,
                     completed_at: None,
                     mfg_date: None,
+                    expiry_date: None,
+                    market_lot_code: None,
                     package_count: None,
                     materials,
                     notes: None,
@@ -626,6 +646,17 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     let (mo2, mo3, mo4) = (packaging[0], packaging[1], packaging[2]);
     let tp1 = fx.lot("TP-1").await;
     let tp2 = fx.lot("TP-2").await;
+    // Hai mẻ dùng chung một số lô thị trường.
+    for lot in [tp1, tp2] {
+        let LotEditWrite::Done(_) = fx
+            .lots
+            .set_market_lot_code(lot, Some("MKT-2612".into()), &Fx::actor(fx.maker))
+            .await
+            .unwrap()
+        else {
+            panic!("đặt số lô thị trường");
+        };
+    }
 
     // ---- bán TP-1: 30 chai cho Đại lý A; phiếu bán 10 chai đã huỷ không tính.
     let sale = fx
@@ -725,7 +756,7 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
             ("TP-1".to_owned(), 0),
             ("B1".into(), 1),
             ("BTP-1".into(), 1),
-            (g1_code, 2),
+            (g1_code.clone(), 2),
             ("N1".into(), 2),
         ]
     );
@@ -772,6 +803,105 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         back.lots
             .iter()
             .all(|l| l.distributions.is_empty() && l.balances.is_empty())
+    );
+
+    // ================================================================ số lô thị trường
+    let page = PageRequest {
+        page: 1,
+        page_size: 20,
+    };
+    let list = fx
+        .lots
+        .market_lots(&MarketLotFilter::default(), page)
+        .await
+        .unwrap();
+    assert_eq!(list.total, 1);
+    let s = &list.items[0];
+    assert_eq!(
+        (
+            s.market_lot_code.as_str(),
+            s.item.id,
+            s.batch_count,
+            s.produced_qty_base,
+            s.on_hand_qty_base,
+            s.sold_qty_base,
+            s.first_mfg_date,
+            s.last_mfg_date,
+        ),
+        (
+            "MKT-2612",
+            fx.fg,
+            2,
+            dec("150"),
+            dec("120"),
+            dec("30"),
+            Some(fx.today),
+            Some(fx.today)
+        )
+    );
+    for filter in [
+        MarketLotFilter {
+            q: Some("khong-co".into()),
+            ..Default::default()
+        },
+        MarketLotFilter {
+            item_id: Some(fx.semi),
+            ..Default::default()
+        },
+        MarketLotFilter {
+            from: Some(fx.today + Duration::days(1)),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(fx.lots.market_lots(&filter, page).await.unwrap().total, 0);
+    }
+    let market = fx.lots.market_lot("MKT-2612", None).await.unwrap().unwrap();
+    assert_eq!(market.summaries, list.items);
+    let t = &market.trace;
+    assert_eq!(t.direction, TraceDirection::Backward);
+    assert_eq!(
+        codes(t),
+        [
+            ("TP-1".to_owned(), 0),
+            ("TP-2".into(), 0),
+            ("B1".into(), 1),
+            ("BTP-1".into(), 1),
+            (g1_code.clone(), 2),
+            ("N1".into(), 2),
+        ]
+    );
+    let ids: Vec<Uuid> = t.orders.iter().map(|o| o.id).collect();
+    assert_eq!(ids, [mo1, mo2, mo3]);
+    // Các mẻ (lô gốc) có nơi đã bán + tồn; lô nguồn thì không.
+    let tp1_m = lot(t, tp1);
+    assert_eq!(tp1_m.distributions.len(), 1);
+    assert_eq!(
+        tp1_m.distributions[0].counterparty.as_deref(),
+        Some("Đại lý A")
+    );
+    assert_eq!(tp1_m.balances[0].qty_base, dec("70"));
+    let tp2_m = lot(t, tp2);
+    assert!(tp2_m.distributions.is_empty());
+    assert_eq!(tp2_m.balances[0].qty_base, dec("50"));
+    assert!(
+        t.lots
+            .iter()
+            .filter(|l| l.depth > 0)
+            .all(|l| l.distributions.is_empty() && l.balances.is_empty())
+    );
+    assert!(
+        fx.lots
+            .market_lot("KHONG-CO", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fx.lots
+            .market_lot("MKT-2612", Some(fx.semi))
+            .await
+            .unwrap()
+            .is_none()
     );
 
     // ---- lô không qua sản xuất: chỉ có chính nó; lô không tồn tại → None.

@@ -500,6 +500,8 @@ pub struct ProductionOrderRecord {
     pub bom: BomRef,
     /// Số lô ra (thành mã lô khi nhập kho).
     pub batch_no: String,
+    /// Số lô thị trường (in trên sản phẩm; nhiều mẻ dùng chung). Chép sang lô ra khi hoàn thành.
+    pub market_lot_code: Option<String>,
     pub planned_qty: Decimal,
     pub uom_id: Uuid,
     pub uom_code: String,

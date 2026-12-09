@@ -158,6 +158,22 @@ pub struct UpdateIssueLineRequest {
     pub notes: Option<String>,
 }
 
+/// `POST /stock-issues/{id}/lines/bulk`: thêm nhiều dòng một lần (tối đa 200; một dòng sai →
+/// không thêm dòng nào).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct AddIssueLinesRequest {
+    #[validate(nested)]
+    pub lines: Vec<IssueLineRequest>,
+}
+
+/// `POST /stock-issues/{id}/lines/{line_id}/weigh`: số cân thực tế theo đơn vị của dòng.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct WeighIssueLineRequest {
+    pub qty: Decimal,
+}
+
 /// `POST /stock/pick-suggestions`: gợi ý lô cho các dòng như lúc thêm dòng, không ghi gì.
 /// `issued_at` vắng → hiện tại. Tối đa 100 dòng.
 #[derive(Debug, Deserialize, Validate)]
@@ -240,11 +256,18 @@ pub struct StockIssueLineResponse {
     pub uom_code: String,
     pub uom_name: String,
     pub conversion_factor: Decimal,
+    /// Số ghi sổ: SL kho lập, hoặc số cân thực tế khi đã cân.
     pub qty: Decimal,
     pub qty_base: Decimal,
+    /// SL kho lập (theo công thức), cùng đơn vị với `qty`.
+    pub planned_qty: Decimal,
     /// Dòng định mức của lệnh sản xuất.
     pub material_id: Option<Uuid>,
-    /// Người kiểm cân (xuất cho lệnh pha chế).
+    /// Người nhập số cân thực tế.
+    pub weighed_by: Option<UserRefResponse>,
+    #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
+    pub weighed_at: Option<DateTime<Utc>>,
+    /// Người xác nhận cân (khác người cân).
     pub verified_by: Option<UserRefResponse>,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub verified_at: Option<DateTime<Utc>>,
@@ -269,7 +292,10 @@ impl From<StockIssueLineRecord> for StockIssueLineResponse {
             conversion_factor: r.conversion_factor.normalize(),
             qty: r.qty.normalize(),
             qty_base: r.qty_base.normalize(),
+            planned_qty: r.planned_qty.normalize(),
             material_id: r.material_id,
+            weighed_by: r.weighed_by.map(Into::into),
+            weighed_at: r.weighed_at,
             verified_by: r.verified_by.map(Into::into),
             verified_at: r.verified_at,
             notes: r.notes,

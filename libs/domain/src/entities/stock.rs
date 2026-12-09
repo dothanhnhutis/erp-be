@@ -494,6 +494,10 @@ pub struct LotRecord {
     /// Hạn dùng: của lô tự sản xuất, không thì theo lô NCC.
     pub expiry: Option<PartialDate>,
     pub is_expired: bool,
+    /// Lệnh sản xuất ra lô (lô tự sản xuất).
+    pub production_order_id: Option<Uuid>,
+    /// Số lô thị trường (lô tự sản xuất; nhiều lô dùng chung).
+    pub market_lot_code: Option<String>,
     /// Tổng tồn mọi vị trí.
     pub qty_base: Decimal,
     /// Chứng từ tạo ra lô (phiếu nhập / tồn đầu kỳ / nhập thành phẩm).

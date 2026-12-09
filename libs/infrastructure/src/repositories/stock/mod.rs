@@ -12,6 +12,7 @@ pub mod issue;
 pub(crate) mod ledger;
 pub mod lot;
 pub mod lot_cost;
+pub(crate) mod market_lot;
 pub mod opening;
 pub mod package;
 pub mod period;

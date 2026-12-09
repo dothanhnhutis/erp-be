@@ -12,14 +12,18 @@ use crate::{
     },
 };
 use domain::{
-    entities::user::{NewPendingUser, User, UserStatus},
+    entities::{
+        purchase_order::UserRef,
+        user::{NewPendingUser, User, UserStatus},
+    },
     errors::DomainError,
     outbox::OutboxMessage,
     pagination::{PageRequest, Paged},
     permissions::SUPER_ADMIN,
     repositories::{
-        AccountRepo, AvatarRef, EmailThrottle, FK_USER_ROLES_ROLE, RepoError, RoleRef, UserAdminRepo, UserChange,
-        UserEmailEnqueue, UserFilter, UserMutation, UserPatch, UserRepo, UserSort, UserWithRoles,
+        AccountRepo, AssignedRole, AvatarRef, EmailThrottle, FK_USER_ROLES_ROLE, RepoError,
+        RoleRef, UserAdminRepo, UserChange, UserEmailEnqueue, UserFilter, UserMutation, UserPatch,
+        UserRepo, UserSort, UserWithRoles,
     },
 };
 use sqlx::{
@@ -57,10 +61,10 @@ const INSERT_PENDING_USER: &str = r#"
 
 /// Chỉ gán role còn gán được; số dòng chèn < số role yêu cầu → có role vừa bị vô hiệu hoá/xoá.
 /// `FOR SHARE OF r`: nếu role đang bị xoá/vô hiệu hoá trong transaction khác thì chờ nó commit,
-/// rồi đánh giá lại điều kiện → không bao giờ gán được role vừa bị xoá.
+/// rồi đánh giá lại điều kiện → không bao giờ gán được role vừa bị xoá. `$3` = người gán.
 const ASSIGN_ROLES: &str = r#"
-    INSERT INTO user_roles (user_id, role_id)
-    SELECT $1, r.id
+    INSERT INTO user_roles (user_id, role_id, granted_by)
+    SELECT $1, r.id, $3
     FROM roles r
     WHERE r.id = ANY($2)
       AND r.status = 'ACTIVE'
@@ -76,11 +80,18 @@ const SELECT_USER_WITH_ROLES: &str = r#"
     FROM users u
     LEFT JOIN LATERAL (
         SELECT json_agg(
-                   json_build_object('id', ro.id, 'name', ro.name, 'code', ro.code)
+                   json_build_object(
+                       'id', ro.id, 'name', ro.name, 'code', ro.code,
+                       'granted_at', ur.created_at,
+                       'granted_by', CASE WHEN gb.id IS NULL THEN NULL ELSE json_build_object(
+                           'id', gb.id, 'username', gb.username, 'email', gb.email
+                       ) END
+                   )
                    ORDER BY ro.name, ro.id
                ) AS roles
         FROM user_roles ur
         JOIN roles ro ON ro.id = ur.role_id
+        LEFT JOIN users gb ON gb.id = ur.granted_by
         WHERE ur.user_id = u.id
     ) r ON TRUE
     LEFT JOIN LATERAL (
@@ -143,16 +154,25 @@ pub(crate) struct UserRow {
 struct UserWithRolesRow {
     #[sqlx(flatten)]
     user: UserRow,
-    roles: Json<Vec<RoleRefRow>>,
+    roles: Json<Vec<AssignedRoleRow>>,
     avatar_file_id: Option<uuid::Uuid>,
     avatar_destination: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
-struct RoleRefRow {
+struct AssignedRoleRow {
     id: uuid::Uuid,
     name: String,
     code: Option<String>,
+    granted_at: DateTime<Utc>,
+    granted_by: Option<GrantedByRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct GrantedByRow {
+    id: uuid::Uuid,
+    username: Option<String>,
+    email: String,
 }
 
 impl TryFrom<UserWithRolesRow> for UserWithRoles {
@@ -164,10 +184,16 @@ impl TryFrom<UserWithRolesRow> for UserWithRoles {
                 .roles
                 .0
                 .into_iter()
-                .map(|r| RoleRef {
+                .map(|r| AssignedRole {
                     id: r.id,
                     name: r.name,
                     code: r.code,
+                    granted_at: r.granted_at,
+                    granted_by: r.granted_by.map(|u| UserRef {
+                        id: u.id,
+                        username: u.username,
+                        email: u.email,
+                    }),
                 })
                 .collect(),
             avatar: row
@@ -235,17 +261,21 @@ where
 }
 
 /// Gán `role_ids` cho user trong `tx`; có role không còn gán được → `FK_USER_ROLES_ROLE`.
+/// `actor` = `Actor::audit_id()`: uuid của người gán, hoặc "SYSTEM" → `granted_by` NULL.
 async fn assign_roles(
     tx: &mut Transaction<'_, Postgres>,
     user_id: uuid::Uuid,
     role_ids: &[uuid::Uuid],
+    actor: &str,
 ) -> Result<(), RepoError> {
     if role_ids.is_empty() {
         return Ok(());
     }
+    let granted_by = uuid::Uuid::parse_str(actor).ok();
     let assigned = sqlx::query(ASSIGN_ROLES)
         .bind(user_id)
         .bind(role_ids)
+        .bind(granted_by)
         .execute(&mut **tx)
         .await
         .map_err(map_sqlx_error)?
@@ -373,7 +403,7 @@ impl UserRepo for PgUserRepo {
             .await
             .map_err(map_sqlx_error)?;
 
-        assign_roles(&mut tx, user.id, &user.role_ids).await?;
+        assign_roles(&mut tx, user.id, &user.role_ids, actor).await?;
 
         outbox::insert(&mut tx, &outbox)
             .await
@@ -495,12 +525,26 @@ impl UserAdminRepo for PgUserRepo {
                 .map_err(map_sqlx_error)?;
         }
         if let Some(role_ids) = &patch.role_ids {
-            sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+            // Chỉ xoá vai trò bị bỏ và thêm vai trò mới: vai trò giữ nguyên không đổi người gán /
+            // thời điểm gán, và không cần còn "gán được" (vd đã ngưng sử dụng).
+            sqlx::query("DELETE FROM user_roles WHERE user_id = $1 AND role_id <> ALL($2)")
                 .bind(id)
+                .bind(role_ids)
                 .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-            assign_roles(&mut tx, id, role_ids).await?;
+            let held: Vec<uuid::Uuid> =
+                sqlx::query_scalar("SELECT role_id FROM user_roles WHERE user_id = $1")
+                    .bind(id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+            let added: Vec<uuid::Uuid> = role_ids
+                .iter()
+                .filter(|r| !held.contains(r))
+                .copied()
+                .collect();
+            assign_roles(&mut tx, id, &added, actor).await?;
         }
 
         if !super_admin_remains(&mut tx, was_super_admin).await? {

@@ -204,8 +204,10 @@ impl Fx {
         .unwrap();
         let line = sqlx::query_scalar(
             "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, \
-             uom_name, conversion_factor, received_qty, storage_bin_id, lot_id, unit_cost) \
-             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $5, $6, 0) RETURNING id",
+             uom_name, conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, \
+             unit_cost) \
+             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $4::NUMERIC, $5, $6, 0) \
+             RETURNING id",
         )
         .bind(gr)
         .bind(self.gly)
@@ -256,8 +258,8 @@ impl Fx {
         .unwrap();
         sqlx::query_scalar(
             "INSERT INTO stock_issue_lines (issue_id, line_no, item_id, lot_id, storage_bin_id, \
-             uom_id, uom_code, uom_name, conversion_factor, qty) \
-             VALUES ($1, 1, $2, $3, $4, $5, 'KG', 'Kilôgam', 1, 20) RETURNING id",
+             uom_id, uom_code, uom_name, conversion_factor, qty, planned_qty) \
+             VALUES ($1, 1, $2, $3, $4, $5, 'KG', 'Kilôgam', 1, 20, 20) RETURNING id",
         )
         .bind(issue)
         .bind(self.gly)

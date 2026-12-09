@@ -37,10 +37,10 @@ use domain::{
     repositories::{
         RepoError,
         production::{
-            CompletionInput, NewProductionOrder, NewProductionReturn, OrderProblem, OrderWrite,
-            ProductionOrderFilter, ProductionOrderPatch, ProductionOrderRepo, ProductionOrderSort,
-            ReservationProblem, ReservationRequest, ReserveOutcome, ReturnLineProblem,
-            UQ_PRODUCTION_ORDERS_BATCH_NO,
+            CompletionDefaults, CompletionInput, NewProductionOrder, NewProductionReturn,
+            OrderProblem, OrderWrite, ProductionOrderFilter, ProductionOrderPatch,
+            ProductionOrderRepo, ProductionOrderSort, ReservationProblem, ReservationRequest,
+            ReserveOutcome, ReturnLineProblem, UQ_PRODUCTION_ORDERS_BATCH_NO,
         },
     },
 };
@@ -98,7 +98,7 @@ impl PgProductionOrderRepo {
 
 static SELECT_ORDER: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT o.id, o.order_number, o.production_type, o.batch_no, o.planned_qty, o.uom_id, \
+        "SELECT o.id, o.order_number, o.production_type, o.batch_no, o.market_lot_code, o.planned_qty, o.uom_id, \
          o.uom_code, o.uom_name, o.conversion_factor, o.planned_qty_base, o.planned_start, \
          o.planned_end, o.status, o.notes, o.produced_qty_base, o.released_at, o.completed_at, \
          o.cancelled_at, o.cancel_reason, o.created_at, o.updated_at, \
@@ -311,6 +311,7 @@ struct OrderRow {
     order_number: String,
     production_type: String,
     batch_no: String,
+    market_lot_code: Option<String>,
     planned_qty: Decimal,
     uom_id: Uuid,
     uom_code: String,
@@ -361,6 +362,7 @@ impl TryFrom<OrderRow> for ProductionOrderRecord {
                 status: BomStatus::from_str(&r.bom_status)?,
             },
             batch_no: r.batch_no,
+            market_lot_code: r.market_lot_code,
             planned_qty: r.planned_qty,
             uom_id: r.uom_id,
             uom_code: r.uom_code,
@@ -859,6 +861,30 @@ pub(crate) async fn material_status(
         .collect::<Result<_, _>>()?)
 }
 
+/// HSD (của lô / lô NCC) các lô bán thành phẩm đã xuất ròng cho lệnh.
+pub(crate) async fn semi_finished_expiries(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Vec<NaiveDate>, RepoError> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(l.expiry_date, vl.expiry_date) FROM lots l \
+         LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
+         JOIN items i ON i.id = l.item_id \
+         WHERE i.item_type = 'SEMI_FINISHED' \
+           AND COALESCE(l.expiry_date, vl.expiry_date) IS NOT NULL \
+           AND l.id IN ( \
+               SELECT m.lot_id FROM inventory_movements m \
+               JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
+               JOIN stock_issues gi ON gi.id = gil.issue_id \
+               WHERE gi.production_order_id = $1 \
+               GROUP BY m.lot_id HAVING sum(m.qty_base) < 0)",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 // ---------------------------------------------------------------- khoá / kiểm
 
 /// Đầu lệnh đã khoá `FOR UPDATE`.
@@ -869,6 +895,7 @@ struct LockedOrder {
     item_id: Uuid,
     bom_id: Uuid,
     batch_no: String,
+    market_lot_code: Option<String>,
     planned_qty_base: Decimal,
     planned_start: NaiveDate,
     planned_end: NaiveDate,
@@ -881,6 +908,7 @@ type LockedOrderRow = (
     Uuid,
     Uuid,
     String,
+    Option<String>,
     Decimal,
     NaiveDate,
     NaiveDate,
@@ -889,7 +917,7 @@ type LockedOrderRow = (
 async fn lock_order(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedOrder>, RepoError> {
     let row: Option<LockedOrderRow> = sqlx::query_as(
         "SELECT order_number, production_type, status, item_id, bom_id, batch_no, \
-         planned_qty_base, planned_start, planned_end FROM production_orders \
+         market_lot_code, planned_qty_base, planned_start, planned_end FROM production_orders \
          WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -897,7 +925,7 @@ async fn lock_order(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedOr
     .await
     .map_err(map_sqlx_error)?;
     row.map(
-        |(number, t, status, item_id, bom_id, batch_no, planned, start, end)| {
+        |(number, t, status, item_id, bom_id, batch_no, market_lot_code, planned, start, end)| {
             Ok(LockedOrder {
                 number,
                 production_type: ProductionType::from_str(&t)?,
@@ -905,6 +933,7 @@ async fn lock_order(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedOr
                 item_id,
                 bom_id,
                 batch_no,
+                market_lot_code,
                 planned_qty_base: planned,
                 planned_start: start,
                 planned_end: end,
@@ -1499,8 +1528,8 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         let id: Uuid = match sqlx::query_scalar(
             "INSERT INTO production_orders (order_number, production_type, item_id, bom_id, \
              batch_no, planned_qty, uom_id, uom_code, uom_name, conversion_factor, planned_start, \
-             planned_end, notes, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+             planned_end, notes, created_by, market_lot_code) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
         )
         .bind(&number)
         .bind(production_type.as_str())
@@ -1516,6 +1545,7 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         .bind(order.planned_end)
         .bind(order.notes.as_deref())
         .bind(order.created_by)
+        .bind(order.market_lot_code.as_deref())
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)
@@ -1535,10 +1565,36 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         actor: &str,
     ) -> Result<OrderWrite<ProductionOrderDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let locked = match lock_with(&mut tx, id, |s| s == ProductionOrderStatus::Draft).await? {
+        let locked = match lock_with(&mut tx, id, |s| {
+            matches!(
+                s,
+                ProductionOrderStatus::Draft
+                    | ProductionOrderStatus::Released
+                    | ProductionOrderStatus::InProgress
+            )
+        })
+        .await?
+        {
             Ok(o) => o,
             Err(w) => return Ok(retype(w)),
         };
+        // Đã phát lệnh: chỉ còn sửa được số lô thị trường.
+        if locked.status != ProductionOrderStatus::Draft {
+            if !patch.only_market_lot_code() {
+                return Ok(OrderWrite::WrongStatus(locked.status));
+            }
+            if let Some(code) = &patch.market_lot_code {
+                sqlx::query("UPDATE production_orders SET market_lot_code = $2 WHERE id = $1")
+                    .bind(id)
+                    .bind(code.as_deref())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+            }
+            let detail = refetch(&mut tx, id).await?;
+            tx.commit().await.map_err(map_sqlx_error)?;
+            return Ok(OrderWrite::Done(detail));
+        }
         let start = patch.planned_start.unwrap_or(locked.planned_start);
         let (bom_id, production_type) = if patch.bom_id.is_some() || patch.planned_start.is_some() {
             match pick_bom(
@@ -1575,7 +1631,8 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
              uom_name = COALESCE($8, uom_name), \
              conversion_factor = COALESCE($9, conversion_factor), planned_start = $10, \
              planned_end = COALESCE($11, planned_end), \
-             notes = CASE WHEN $12 THEN $13 ELSE notes END WHERE id = $1",
+             notes = CASE WHEN $12 THEN $13 ELSE notes END, \
+             market_lot_code = CASE WHEN $14 THEN $15 ELSE market_lot_code END WHERE id = $1",
         )
         .bind(id)
         .bind(bom_id)
@@ -1590,6 +1647,8 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         .bind(patch.planned_end)
         .bind(patch.notes.is_some())
         .bind(patch.notes.as_ref().and_then(|n| n.as_deref()))
+        .bind(patch.market_lot_code.is_some())
+        .bind(patch.market_lot_code.as_ref().and_then(|n| n.as_deref()))
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)
@@ -1992,6 +2051,42 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         Ok(OrderWrite::Done(detail))
     }
 
+    async fn completion_defaults(
+        &self,
+        id: Uuid,
+        mfg_date: Option<NaiveDate>,
+    ) -> Result<Option<CompletionDefaults>, RepoError> {
+        let mut conn = self.pool.acquire().await.map_err(map_sqlx_error)?;
+        let row: Option<(String, Option<i32>, Option<String>, NaiveDate)> = sqlx::query_as(
+            "SELECT o.production_type, i.shelf_life_months, o.market_lot_code, \
+                    (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE \
+             FROM production_orders o JOIN items i ON i.id = o.item_id WHERE o.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+        let Some((t, shelf_life_months, market_lot_code, today)) = row else {
+            return Ok(None);
+        };
+        let production_type = ProductionType::from_str(&t)?;
+        let mfg_date = mfg_date.unwrap_or(today);
+        let semi = semi_finished_expiries(&mut conn, id).await?;
+        Ok(Some(CompletionDefaults {
+            production_type,
+            shelf_life_months,
+            bulk_expiry_min: semi.iter().min().copied(),
+            mfg_date,
+            expiry_date: output_expiry(
+                production_type,
+                mfg_date,
+                shelf_life_months.map(|m| m as u32),
+                &semi,
+            ),
+            market_lot_code,
+        }))
+    }
+
     async fn complete(
         &self,
         id: Uuid,
@@ -2091,34 +2186,34 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             .await
             .map_err(map_sqlx_error)?;
         let item_type = ItemType::from_str(&item_type)?;
-        let semi_expiries: Vec<NaiveDate> = sqlx::query_scalar(
-            "SELECT COALESCE(l.expiry_date, vl.expiry_date) FROM lots l \
-             LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
-             JOIN items i ON i.id = l.item_id \
-             WHERE i.item_type = 'SEMI_FINISHED' \
-               AND COALESCE(l.expiry_date, vl.expiry_date) IS NOT NULL \
-               AND l.id IN ( \
-                   SELECT m.lot_id FROM inventory_movements m \
-                   JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
-                   JOIN stock_issues gi ON gi.id = gil.issue_id \
-                   WHERE gi.production_order_id = $1 \
-                   GROUP BY m.lot_id HAVING sum(m.qty_base) < 0)",
-        )
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(map_sqlx_error)?;
-        let expiry = output_expiry(
-            locked.production_type,
-            mfg_date,
-            shelf_life.map(|m| m as u32),
-            &semi_expiries,
-        );
+        let semi_expiries = semi_finished_expiries(&mut tx, id).await?;
+        let expiry = match input.expiry_date {
+            None => output_expiry(
+                locked.production_type,
+                mfg_date,
+                shelf_life.map(|m| m as u32),
+                &semi_expiries,
+            ),
+            Some(e) => {
+                let bulk = semi_expiries.iter().min().copied();
+                if locked.production_type == ProductionType::Packaging
+                    && let Some(b) = bulk
+                    && e > b
+                {
+                    problems.push(OrderProblem::ExpiryAfterBulk(b));
+                }
+                Some(e)
+            }
+        };
         if let Some(e) = expiry
             && e <= mfg_date
         {
             problems.push(OrderProblem::ExpiryNotAfterMfg(e));
         }
+        let market_lot_code = input
+            .market_lot_code
+            .clone()
+            .or_else(|| locked.market_lot_code.clone());
 
         // ---- vị trí + đơn vị + thùng
         let bins = lock_bins(&mut tx, &[input.storage_bin_id]).await?;
@@ -2223,6 +2318,20 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             }
             Err(e) => return Err(e),
         };
+        if market_lot_code.is_some() {
+            sqlx::query("UPDATE lots SET market_lot_code = $2 WHERE id = $1")
+                .bind(lot_id)
+                .bind(market_lot_code.as_deref())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+            sqlx::query("UPDATE production_orders SET market_lot_code = $2 WHERE id = $1")
+                .bind(id)
+                .bind(market_lot_code.as_deref())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+        }
         let receipt_id: Uuid = sqlx::query_scalar(
             "INSERT INTO production_receipts (receipt_number, production_order_id, item_id, \
              lot_id, storage_bin_id, uom_id, uom_code, uom_name, conversion_factor, qty, \

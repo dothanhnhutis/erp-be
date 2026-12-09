@@ -103,8 +103,10 @@ pub struct NewVendorLotRequest {
     pub expiry_date: Option<PartialDate>,
 }
 
-/// Một dòng nhận. `received_qty` theo đơn vị nhận (dòng theo PO: đơn vị của dòng PO);
-/// `unit_cost` theo đơn vị nhận, theo tiền của phiếu (dòng theo PO vắng → đơn giá PO).
+/// Một dòng nhận. `received_qty` = SL thực nhận khi kiểm lại (vào tồn / lô), `invoice_qty` = SL
+/// theo hoá đơn (thành tiền, PO, hoá đơn NCC; vắng → bằng `received_qty`), cùng theo đơn vị nhận
+/// (dòng theo PO: đơn vị của dòng PO); `unit_cost` theo đơn vị nhận, theo tiền của phiếu (dòng
+/// theo PO vắng → đơn giá PO).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct GrLineRequest {
@@ -112,6 +114,7 @@ pub struct GrLineRequest {
     pub item_id: Option<Uuid>,
     pub uom_id: Option<Uuid>,
     pub received_qty: Decimal,
+    pub invoice_qty: Option<Decimal>,
     pub storage_bin_id: Uuid,
     pub vendor_lot_id: Option<Uuid>,
     #[validate(nested)]
@@ -192,6 +195,7 @@ pub struct UpdateGrLineRequest {
     pub storage_bin_id: Option<Uuid>,
     pub uom_id: Option<Uuid>,
     pub received_qty: Option<Decimal>,
+    pub invoice_qty: Option<Decimal>,
     #[serde(default, deserialize_with = "nullable")]
     pub vendor_lot_id: Option<Option<Uuid>>,
     #[validate(nested)]
@@ -340,11 +344,18 @@ pub struct GoodsReceiptLineResponse {
     pub uom_code: String,
     pub uom_name: String,
     pub conversion_factor: Decimal,
+    /// SL thực nhận khi kiểm lại (vào tồn / lô).
     pub received_qty: Decimal,
     pub received_qty_base: Decimal,
+    /// SL theo hoá đơn (thành tiền, PO, hoá đơn NCC).
+    pub invoice_qty: Decimal,
+    pub invoice_qty_base: Decimal,
+    /// Thực nhận − hoá đơn (dương = nhận dư, âm = hụt), theo đơn vị nhận.
+    pub diff_qty: Decimal,
     pub bin: StockBinResponse,
     pub vendor_lot: Option<VendorLotRefResponse>,
     pub unit_cost: Decimal,
+    /// `round(invoice_qty × unit_cost, 2)`.
     pub line_amount: Decimal,
     /// Phần chi phí mua phân bổ lúc ghi sổ.
     pub allocated_cost: Decimal,
@@ -372,6 +383,9 @@ impl From<GoodsReceiptLineRecord> for GoodsReceiptLineResponse {
             conversion_factor: r.conversion_factor.normalize(),
             received_qty: r.received_qty.normalize(),
             received_qty_base: r.received_qty_base.normalize(),
+            invoice_qty: r.invoice_qty.normalize(),
+            invoice_qty_base: r.invoice_qty_base.normalize(),
+            diff_qty: (r.received_qty - r.invoice_qty).normalize(),
             bin: r.bin.into(),
             vendor_lot: r.vendor_lot.map(Into::into),
             unit_cost: r.unit_cost.normalize(),

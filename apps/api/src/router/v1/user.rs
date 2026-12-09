@@ -11,8 +11,8 @@ use crate::{
         avatar::{delete_avatar_handler, upload_avatar_handler},
         create::create_user_handler,
         manage::{
-            delete_user_handler, get_user_handler, list_users_handler, update_user_handler,
-            update_user_status_handler,
+            assignable_roles_handler, delete_user_handler, get_user_handler, list_users_handler,
+            update_user_handler, update_user_status_handler,
         },
         me::{change_password_handler, me_handler, update_me_handler},
         resend_activation::resend_activation_handler,
@@ -55,6 +55,8 @@ where
         )
         .route("/me/sessions/{session_id}", delete(revoke_my_session_handler))
         .route("/", get(list_users_handler).post(create_user_handler))
+        // Segment tĩnh → được ưu tiên trước `/{id}`.
+        .route("/assignable-roles", get(assignable_roles_handler))
         .route(
             "/{id}",
             get(get_user_handler)

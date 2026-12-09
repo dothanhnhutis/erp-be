@@ -2,8 +2,9 @@
 //! trước 400/422.
 
 use application::dto::production::{
-    CompleteProductionOrderRequest, CreateProductionOrderRequest, ProductionOrderListQuery,
-    ProductionReturnRequest, ReasonRequest, ReserveRequest, UpdateProductionOrderRequest,
+    CompleteProductionOrderRequest, CompletionDefaultsQuery, CreateProductionOrderRequest,
+    ProductionOrderListQuery, ProductionReturnRequest, ReasonRequest, ReserveRequest,
+    UpdateProductionOrderRequest,
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{
@@ -53,6 +54,22 @@ pub async fn production_order_materials_handler(
         state
             .production_order_service
             .materials(granted, id)
+            .await?,
+    ))
+}
+
+/// `GET /production-orders/{id}/completion-defaults?mfg_date=` — HSD tính sẵn, HSD bán thành
+/// phẩm, số lô thị trường (điền hộp thoại hoàn thành).
+pub async fn production_order_completion_defaults_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<ProductionOrderComplete>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidQuery(query): ValidQuery<CompletionDefaultsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .production_order_service
+            .completion_defaults(granted, id, query)
             .await?,
     ))
 }

@@ -283,8 +283,8 @@ impl Fx {
         .unwrap();
         let line: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_issue_lines (issue_id, line_no, item_id, lot_id, storage_bin_id, \
-             uom_id, uom_code, uom_name, conversion_factor, qty) \
-             VALUES ($1, 1, $2, $3, $4, $5, 'KG', 'Kilôgam', 1, $6::NUMERIC) RETURNING id",
+             uom_id, uom_code, uom_name, conversion_factor, qty, planned_qty) \
+             VALUES ($1, 1, $2, $3, $4, $5, 'KG', 'Kilôgam', 1, $6::NUMERIC, $6::NUMERIC) RETURNING id",
         )
         .bind(issue)
         .bind(self.gly)

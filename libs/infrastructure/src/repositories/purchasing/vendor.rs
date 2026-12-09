@@ -5,8 +5,8 @@ use domain::{
     repositories::{
         RepoError,
         purchasing::{
-            NewVendor, VendorDeletion, VendorFilter, VendorItemFilter, VendorItemWrite,
-            VendorPatch, VendorRepo, VendorSort,
+            NewVendor, VendorDeletion, VendorFilter, VendorItemFilter, VendorItemNames,
+            VendorItemWrite, VendorPatch, VendorRepo, VendorSort,
         },
     },
 };
@@ -75,6 +75,7 @@ const UPDATE_VENDOR: &str = concat!(
 
 /// Hàng trong danh sách của NCC + đơn vị chính. Ghép thêm WHERE / ORDER BY.
 const SELECT_VENDOR_ITEM: &str = "SELECT vi.vendor_id, vi.created_at, \
+     vi.vendor_item_code, vi.vendor_item_name, \
      i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type, \
      i.is_active AS item_is_active, b.code AS base_uom_code \
      FROM vendor_items vi JOIN items i ON i.id = vi.item_id JOIN uoms b ON b.id = i.base_uom_id";
@@ -118,6 +119,8 @@ impl From<VendorRow> for VendorRecord {
 struct VendorItemRow {
     vendor_id: Uuid,
     created_at: DateTime<Utc>,
+    vendor_item_code: Option<String>,
+    vendor_item_name: Option<String>,
     item_id: Uuid,
     item_code: String,
     item_name: String,
@@ -139,6 +142,8 @@ impl TryFrom<VendorItemRow> for VendorItemRecord {
                 r.base_uom_code,
                 r.item_is_active,
             )?,
+            vendor_item_code: r.vendor_item_code,
+            vendor_item_name: r.vendor_item_name,
             created_at: r.created_at,
         })
     }
@@ -191,7 +196,18 @@ fn push_item_filters(qb: &mut QueryBuilder<Postgres>, vendor_id: Uuid, f: &Vendo
     let mut cond = Where::default();
     cond.next(qb).push("vi.vendor_id = ").push_bind(vendor_id);
     if let Some(q) = &f.q {
-        push_contains_any(&mut cond, qb, &["i.code", "i.name", "i.alias"], q);
+        push_contains_any(
+            &mut cond,
+            qb,
+            &[
+                "i.code",
+                "i.name",
+                "i.alias",
+                "vi.vendor_item_code",
+                "vi.vendor_item_name",
+            ],
+            q,
+        );
     }
     if let Some(active) = f.is_active {
         cond.next(qb).push("i.is_active = ").push_bind(active);
@@ -425,6 +441,7 @@ impl VendorRepo for PgVendorRepo {
         &self,
         vendor_id: Uuid,
         item_id: Uuid,
+        names: &VendorItemNames,
         actor: &str,
     ) -> Result<VendorItemWrite, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
@@ -461,25 +478,27 @@ impl VendorRepo for PgVendorRepo {
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-        let created = if exists.is_some() {
-            false
-        } else {
-            if !item_active {
-                return Ok(VendorItemWrite::ItemInactive);
-            }
-            // Hai request thêm cùng lúc: request sau không lỗi, chỉ thành "đã có".
-            sqlx::query(
-                "INSERT INTO vendor_items (vendor_id, item_id) VALUES ($1, $2) \
-                 ON CONFLICT (vendor_id, item_id) DO NOTHING",
-            )
-            .bind(vendor_id)
-            .bind(item_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected()
-                > 0
-        };
+        // Thêm mới hàng đang tắt bị chặn; hàng đã có thì vẫn sửa được mã / tên của NCC.
+        if exists.is_none() && !item_active {
+            return Ok(VendorItemWrite::ItemInactive);
+        }
+        // Hai request thêm cùng lúc: request sau không lỗi, chỉ thành "đã có" và ghi đè mã / tên.
+        // `xmax = 0` ⇔ dòng vừa được INSERT (không phải nhánh DO UPDATE).
+        let created: bool = sqlx::query_scalar(
+            "INSERT INTO vendor_items (vendor_id, item_id, vendor_item_code, vendor_item_name) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (vendor_id, item_id) DO UPDATE \
+             SET vendor_item_code = EXCLUDED.vendor_item_code, \
+                 vendor_item_name = EXCLUDED.vendor_item_name \
+             RETURNING (xmax = 0)",
+        )
+        .bind(vendor_id)
+        .bind(item_id)
+        .bind(names.vendor_item_code.as_deref())
+        .bind(names.vendor_item_name.as_deref())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
 
         let record = fetch_vendor_item(&mut *tx, vendor_id, item_id)
             .await?

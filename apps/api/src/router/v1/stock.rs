@@ -28,17 +28,19 @@ use crate::{
                 update_stock_count_handler, update_stock_count_line_handler,
             },
             issue::{
-                add_stock_issue_line_handler, cancel_stock_issue_handler,
-                create_stock_issue_handler, delete_stock_issue_handler,
+                add_stock_issue_line_handler, add_stock_issue_lines_handler,
+                cancel_stock_issue_handler, create_stock_issue_handler, delete_stock_issue_handler,
                 delete_stock_issue_line_handler, get_stock_issue_handler,
                 list_stock_issues_handler, pick_suggestions_handler, post_stock_issue_handler,
                 update_stock_issue_handler, update_stock_issue_line_handler,
-                verify_stock_issue_line_handler,
+                verify_stock_issue_line_handler, weigh_stock_issue_line_handler,
             },
             lot::{
-                get_lot_handler, hold_lot_handler, list_lots_handler, lot_movements_handler,
-                reject_lot_handler, release_lot_handler, retest_lot_handler,
-                set_lot_retest_date_handler, trace_lot_handler, update_lot_handler,
+                get_lot_handler, get_market_lot_handler, hold_lot_handler, list_lots_handler,
+                list_market_lots_handler, lot_movements_handler, reject_lot_handler,
+                release_lot_handler, retest_lot_handler, set_lot_dates_handler,
+                set_lot_market_lot_code_handler, set_lot_retest_date_handler, trace_lot_handler,
+                update_lot_handler,
             },
             opening::{
                 add_stock_opening_line_handler, cancel_stock_opening_handler,
@@ -49,7 +51,7 @@ use crate::{
             },
             package::{
                 list_lot_packages_handler, print_labels_handler, replace_lot_packages_handler,
-                scan_package_handler,
+                resolve_scan_handler, scan_package_handler,
             },
             period::{
                 close_inventory_period_handler, get_inventory_period_handler,
@@ -119,6 +121,11 @@ where
         .route("/{id}/hold", post(hold_lot_handler))
         .route("/{id}/retest", post(retest_lot_handler))
         .route("/{id}/retest-date", put(set_lot_retest_date_handler))
+        .route("/{id}/dates", put(set_lot_dates_handler))
+        .route(
+            "/{id}/market-lot-code",
+            put(set_lot_market_lot_code_handler),
+        )
         .route("/{id}/trace", get(trace_lot_handler))
         .route("/{id}/movements", get(lot_movements_handler))
         .route(
@@ -134,6 +141,26 @@ where
     AppState: FromRef<S>,
 {
     Router::new().route("/{code}", get(scan_package_handler))
+}
+
+/// `/scan`: quét mã bất kỳ trên nhãn.
+pub fn create_scan_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new().route("/{code}", get(resolve_scan_handler))
+}
+
+/// `/market-lots`: tra cứu số lô thị trường.
+pub fn create_market_lot_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route("/", get(list_market_lots_handler))
+        .route("/{code}", get(get_market_lot_handler))
 }
 
 /// `/labels`: in nhãn (ghi nhật ký in, trả dữ liệu nhãn cho erp-web vẽ mã vạch).
@@ -244,9 +271,14 @@ where
                 .delete(delete_stock_issue_handler),
         )
         .route("/{id}/lines", post(add_stock_issue_line_handler))
+        .route("/{id}/lines/bulk", post(add_stock_issue_lines_handler))
         .route(
             "/{id}/lines/{line_id}",
             patch(update_stock_issue_line_handler).delete(delete_stock_issue_line_handler),
+        )
+        .route(
+            "/{id}/lines/{line_id}/weigh",
+            post(weigh_stock_issue_line_handler),
         )
         .route(
             "/{id}/lines/{line_id}/verify",

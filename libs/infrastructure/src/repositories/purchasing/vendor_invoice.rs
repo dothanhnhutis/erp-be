@@ -141,7 +141,7 @@ const SELECT_INVOICE: &str = "SELECT inv.id, inv.invoice_number, inv.series, inv
 
 /// Cột dòng phiếu nhập của dòng hàng (đọc kèm các LEFT JOIN `gl`, `g`, `l`, `pol`, `po`).
 const GR_LINE_COLUMNS: &str = "gl.id AS gr_line_id, gl.gr_id, g.gr_number, g.status AS gr_status, \
-     gl.line_no AS gr_line_no, gl.received_qty AS gr_received_qty, \
+     gl.line_no AS gr_line_no, gl.invoice_qty AS gr_received_qty, \
      gl.unit_cost AS gr_unit_cost, gl.lot_id AS gr_lot_id, l.lot_code AS gr_lot_code, \
      po.po_number AS gr_po_number";
 
@@ -201,7 +201,7 @@ static SELECT_MATCH: LazyLock<String> = LazyLock::new(|| {
 /// Dòng phiếu nhập (kiểm tra lúc ghi dòng hàng) + lượng đã lập ở hoá đơn khác `$2`.
 static SELECT_GR_FACTS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT gl.id, gl.line_no, gl.received_qty, gl.unit_cost, gl.item_id, gl.uom_id, \
+        "SELECT gl.id, gl.line_no, gl.invoice_qty AS received_qty, gl.unit_cost, gl.item_id, gl.uom_id, \
          gl.uom_code, gl.uom_name, gl.conversion_factor, gl.po_line_id, pol.vat_rate_pct, \
          g.gr_number, g.status, g.vendor_id, g.currency, \
          COALESCE((SELECT sum(x.qty) FROM vendor_invoice_lines x \
@@ -215,7 +215,8 @@ static SELECT_GR_FACTS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Dòng phiếu nhập theo PO còn lượng chưa lập hoá đơn (đã ghi sổ / chờ duyệt).
+/// Dòng phiếu nhập theo PO còn lượng chưa lập hoá đơn (đã ghi sổ / chờ duyệt). Lượng của dòng
+/// phiếu nhập = SL theo hoá đơn (`invoice_qty`), không phải SL thực nhận.
 static UNINVOICED_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
         " FROM goods_receipt_lines gl \
@@ -229,7 +230,7 @@ static UNINVOICED_FROM: LazyLock<String> = LazyLock::new(|| {
          LEFT JOIN LATERAL (SELECT sum(x.qty) AS qty FROM vendor_invoice_lines x \
              JOIN vendor_invoices xi ON xi.id = x.invoice_id \
              WHERE x.gr_line_id = gl.id AND xi.status IN {HOLDING}) x ON TRUE \
-         WHERE gl.received_qty > COALESCE(x.qty, 0)"
+         WHERE gl.invoice_qty > COALESCE(x.qty, 0)"
     )
 });
 
@@ -238,7 +239,8 @@ static SELECT_UNINVOICED: LazyLock<String> = LazyLock::new(|| {
         "SELECT gl.id AS gr_line_id, g.id AS gr_id, g.gr_number, g.received_at, \
          v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name, \
          v.is_active AS vendor_is_active, po.po_number, gl.line_no, gl.uom_code, \
-         gl.received_qty, COALESCE(x.qty, 0) AS invoiced_qty, gl.unit_cost, g.currency, \
+         gl.invoice_qty AS received_qty, COALESCE(x.qty, 0) AS invoiced_qty, gl.unit_cost, \
+         g.currency, \
          l.lot_code, {ITEM_COLUMNS}{}",
         *UNINVOICED_FROM
     )
@@ -247,7 +249,7 @@ static SELECT_UNINVOICED: LazyLock<String> = LazyLock::new(|| {
 /// Phần chưa lập hoá đơn của các dòng thuộc phiếu nhập `$1`.
 static PREFILL_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT gl.id, gl.received_qty - COALESCE(x.qty, 0){} AND gl.gr_id = ANY($1) \
+        "SELECT gl.id, gl.invoice_qty - COALESCE(x.qty, 0){} AND gl.gr_id = ANY($1) \
          ORDER BY g.gr_number, gl.line_no",
         *UNINVOICED_FROM
     )

@@ -14,7 +14,7 @@ use crate::{
     authz::{Actor, Granted},
     dto::package::{
         PackageResponse, PackageScanResponse, PrintLabelsRequest, PrintLabelsResponse,
-        ReplacePackagesRequest,
+        ReplacePackagesRequest, ScanResponse,
     },
     errors::AppError,
     services::master_data::{DecimalLimit, check_decimal, normalize_optional_text},
@@ -26,8 +26,9 @@ pub const PACKAGE_PLAN_REQUIRED: &str =
 pub const INVALID_PACKAGE_QTY: &str =
     "Lượng mỗi thùng phải lớn hơn 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân";
 pub const PACKAGES_ALREADY_PRINTED: &str = "Đã in nhãn thùng của lô; không chia lại thùng được nữa";
-pub const LOT_NOT_RECEIVED: &str =
-    "Lô không còn lượng nhận (phiếu nhập / tồn đầu kỳ tạo ra lô đã huỷ)";
+pub const LOT_NOT_RECEIVED: &str = "Lô không còn lượng nhập (phiếu tạo ra lô đã huỷ)";
+pub const SCAN_CODE_INVALID: &str = "Mã quét trống hoặc quá dài";
+const SCAN_CODE_MAX_CHARS: usize = 160;
 pub const CANNOT_SPLIT: &str = "Lượng của lô quá nhỏ để chia thành ngần ấy thùng";
 pub const PRINT_USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới in nhãn";
 pub const INVALID_LABEL_IDS: &str = "Chọn từ 1 đến 200 nhãn mỗi lần in";
@@ -113,6 +114,21 @@ impl<R: PackageRepo> PackageService<R> {
             .await?
             .map(Into::into)
             .ok_or_else(|| AppError::NotFound(PACKAGE_NOT_FOUND.into()))
+    }
+
+    /// `GET /scan/{code}` — nhận diện mã quét được trên nhãn: thùng → lô → vị trí → hàng.
+    pub async fn resolve(
+        &self,
+        _granted: Granted<StockView>,
+        code: &str,
+    ) -> Result<ScanResponse, AppError> {
+        let code = normalize_package_code(code);
+        let not_found = || AppError::NotFound(format!("Không nhận ra mã {code}"));
+        if code.is_empty() || code.chars().count() > SCAN_CODE_MAX_CHARS {
+            return Err(AppError::NotFound(SCAN_CODE_INVALID.into()));
+        }
+        let target = self.repo.resolve(&code).await?.ok_or_else(not_found)?;
+        Ok(ScanResponse::new(code, target))
     }
 
     /// `PUT /lots/{id}/packages` — chia lại thùng, chỉ trước lần in nhãn thùng đầu tiên.
@@ -241,6 +257,13 @@ mod tests {
             Ok(None)
         }
         async fn scan(&self, code: &str) -> Result<Option<PackageScan>, RepoError> {
+            self.codes.lock().unwrap().push(code.to_owned());
+            Ok(None)
+        }
+        async fn resolve(
+            &self,
+            code: &str,
+        ) -> Result<Option<domain::entities::package::ScanTarget>, RepoError> {
             self.codes.lock().unwrap().push(code.to_owned());
             Ok(None)
         }
@@ -463,6 +486,17 @@ mod tests {
         assert!(matches!(err, AppError::NotFound(m) if m == PACKAGE_NOT_FOUND));
         assert_eq!(*svc.repo.codes.lock().unwrap(), ["LOT2611-0001-002"]);
         assert!(svc.scan(grant(), "   ").await.is_err());
+        assert_eq!(svc.repo.codes.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resolve_normalizes_and_reports_unknown_code() {
+        let svc = PackageService::new(FakePackages::default());
+        let err = svc.resolve(grant(), " kho1/a/01 ").await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound(m) if m == "Không nhận ra mã KHO1/A/01"));
+        assert_eq!(*svc.repo.codes.lock().unwrap(), ["KHO1/A/01"]);
+        let err = svc.resolve(grant(), "  ").await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound(m) if m == SCAN_CODE_INVALID));
         assert_eq!(svc.repo.codes.lock().unwrap().len(), 1);
     }
 }

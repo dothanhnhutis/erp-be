@@ -180,7 +180,7 @@ mod tests {
         },
         outbox::OutboxMessage,
         permissions::codes,
-        repositories::{AssignableRole, EmailThrottle, RepoError, UserEmailEnqueue},
+        repositories::{AssignableRole, EmailThrottle, RepoError, RoleOption, UserEmailEnqueue},
     };
 
     use super::*;
@@ -279,10 +279,13 @@ mod tests {
         }
     }
 
-    /// `users`: id → quyền của user đó (user tồn tại khi có trong map).
+    /// `users`: id → vai trò user đó giữ (user tồn tại khi có trong map); `grants`: id → vai trò
+    /// user đó gán được; `super_admins`: user có vai trò Super Admin.
     #[derive(Default)]
     struct FakeDirectory {
-        users: HashMap<Uuid, Vec<String>>,
+        users: HashMap<Uuid, Vec<Uuid>>,
+        grants: HashMap<Uuid, Vec<Uuid>>,
+        super_admins: Vec<Uuid>,
     }
 
     impl UserRepo for FakeDirectory {
@@ -323,8 +326,23 @@ mod tests {
     }
 
     impl RoleRepo for FakeDirectory {
-        async fn find_permission_codes_for_user(&self, id: Uuid) -> Result<Vec<String>, RepoError> {
+        async fn find_permission_codes_for_user(&self, _: Uuid) -> Result<Vec<String>, RepoError> {
+            Ok(vec![])
+        }
+        async fn is_super_admin(&self, id: Uuid) -> Result<bool, RepoError> {
+            Ok(self.super_admins.contains(&id))
+        }
+        async fn find_grantable_role_ids(&self, id: Uuid) -> Result<Vec<Uuid>, RepoError> {
+            Ok(self.grants.get(&id).cloned().unwrap_or_default())
+        }
+        async fn find_role_ids_for_user(&self, id: Uuid) -> Result<Vec<Uuid>, RepoError> {
             Ok(self.users.get(&id).cloned().unwrap_or_default())
+        }
+        async fn list_active_roles(
+            &self,
+            _: Option<&[Uuid]>,
+        ) -> Result<Vec<RoleOption>, RepoError> {
+            unimplemented!()
         }
         async fn find_assignable(&self, _: &[Uuid]) -> Result<Vec<AssignableRole>, RepoError> {
             unimplemented!()
@@ -336,14 +354,22 @@ mod tests {
         me: Uuid,
         current: Uuid,
         other_device: Uuid,
-        /// User thường (chỉ USER_VIEW), có 2 phiên.
+        /// Giữ vai trò admin gán được, có 2 phiên.
         staff: Uuid,
-        /// Super Admin: có quyền admin không có.
+        /// Giữ cùng vai trò với admin (không nằm trong phạm vi gán của admin).
         boss: Uuid,
+        /// Super Admin → chỉ Super Admin đụng được.
+        owner: Uuid,
     }
 
     fn fixture() -> Fixture {
-        let (me, staff, boss) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let (me, staff, boss, owner) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let role_ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
         let mine = [session(me), session(me)];
         let staff_sessions = [session(staff), session(staff)];
         let (current, other_device) = (mine[0].id, mine[1].id);
@@ -354,11 +380,18 @@ mod tests {
             .unwrap()
             .extend(mine.into_iter().chain(staff_sessions).chain([session(boss)]));
         let directory = || {
-            let mut users = HashMap::new();
-            users.insert(me, vec![codes::USER_SESSION_REVOKE.to_owned(), codes::USER_VIEW.to_owned()]);
-            users.insert(staff, vec![codes::USER_VIEW.to_owned()]);
-            users.insert(boss, vec![codes::USER_VIEW.to_owned(), codes::ROLE_DELETE.to_owned()]);
-            FakeDirectory { users }
+            let (hr_role, worker_role, super_role) = (role_ids[0], role_ids[1], role_ids[2]);
+            let users = HashMap::from([
+                (me, vec![hr_role]),
+                (staff, vec![worker_role]),
+                (boss, vec![hr_role]),
+                (owner, vec![super_role]),
+            ]);
+            FakeDirectory {
+                users,
+                grants: HashMap::from([(me, vec![worker_role])]),
+                super_admins: vec![owner],
+            }
         };
         Fixture {
             svc: SessionService::new(sessions, directory(), directory()),
@@ -367,6 +400,7 @@ mod tests {
             other_device,
             staff,
             boss,
+            owner,
         }
     }
 
@@ -423,12 +457,36 @@ mod tests {
         assert_eq!(ids.len(), 2);
         assert!(revoked(&f).iter().all(|(_, reason)| reason == "FORCED"));
 
-        let err = f.svc.list_for_user(granted(), &actor, f.boss).await.unwrap_err();
+        let err = f
+            .svc
+            .list_for_user(granted(), &actor, f.boss)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::Forbidden(_)), "{err:?}");
-        let err = f.svc.revoke_all_for_user(granted(), &actor, f.me).await.unwrap_err();
-        assert!(matches!(&err, AppError::Forbidden(m) if m == USE_OWN_SESSIONS), "{err:?}");
-        let err = f.svc.list_for_user(granted(), &actor, Uuid::now_v7()).await.unwrap_err();
-        assert!(matches!(&err, AppError::NotFound(m) if m == USER_NOT_FOUND), "{err:?}");
+        let err = f
+            .svc
+            .revoke_all_for_user(granted(), &actor, f.owner)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Forbidden(_)), "{err:?}");
+        let err = f
+            .svc
+            .revoke_all_for_user(granted(), &actor, f.me)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Forbidden(m) if m == USE_OWN_SESSIONS),
+            "{err:?}"
+        );
+        let err = f
+            .svc
+            .list_for_user(granted(), &actor, Uuid::now_v7())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::NotFound(m) if m == USER_NOT_FOUND),
+            "{err:?}"
+        );
         let err = f
             .svc
             .revoke_for_user(granted(), &actor, f.staff, f.other_device)

@@ -4,13 +4,15 @@
 use application::dto::{
     stock::CancelStockDocRequest,
     stock_issue::{
-        CreateStockIssueRequest, IssueLineRequest, PickSuggestionRequest, StockIssueListQuery,
-        UpdateIssueLineRequest, UpdateStockIssueRequest,
+        AddIssueLinesRequest, CreateStockIssueRequest, IssueLineRequest, PickSuggestionRequest,
+        StockIssueListQuery, UpdateIssueLineRequest, UpdateStockIssueRequest,
+        WeighIssueLineRequest,
     },
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{
-    StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate, StockIssueView, StockView,
+    StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate, StockIssueView,
+    StockIssueWeigh, StockView,
 };
 use uuid::Uuid;
 
@@ -103,6 +105,37 @@ pub async fn add_stock_issue_line_handler(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
+/// `POST /stock-issues/{id}/lines/bulk` → 201 + chi tiết phiếu. Một dòng sai → 422, không thêm gì.
+pub async fn add_stock_issue_lines_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<StockIssueUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<AddIssueLinesRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let detail = state
+        .stock_issue_service
+        .add_lines(granted, &actor, id, body)
+        .await?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+/// `POST /stock-issues/{id}/lines/{line_id}/weigh` `{"qty"}` — người cân nhập số cân thực tế.
+pub async fn weigh_stock_issue_line_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<StockIssueWeigh>,
+    ValidPath((id, line_id)): ValidPath<(Uuid, Uuid)>,
+    ValidatedBodyJson(body): ValidatedBodyJson<WeighIssueLineRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .stock_issue_service
+            .weigh_line(granted, &actor, id, line_id, body)
+            .await?,
+    ))
+}
+
 /// `PATCH /stock-issues/{id}/lines/{line_id}` → chi tiết phiếu.
 pub async fn update_stock_issue_line_handler(
     State(state): State<AppState>,
@@ -138,7 +171,7 @@ pub async fn delete_stock_issue_line_handler(
 pub async fn verify_stock_issue_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
-    Require(granted): Require<StockIssueUpdate>,
+    Require(granted): Require<StockIssueWeigh>,
     ValidPath((id, line_id)): ValidPath<(Uuid, Uuid)>,
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(

@@ -6,7 +6,7 @@
 use chrono::NaiveDate;
 use domain::{
     entities::{
-        package::{LabelData, LabelKind, PackageStatus, PrintedLabel},
+        package::{LabelData, LabelKind, PackageStatus, PrintedLabel, ScanTarget},
         stock::{LotStatus, QcAction},
         stock_opening::StockOpeningDetail,
     },
@@ -555,4 +555,33 @@ async fn scanning_a_code_returns_the_package_and_its_lot(pool: PgPool) {
         [("A01", dec("20")), ("TT", dec("30"))]
     );
     assert!(fx.packages.scan("L-5-009").await.unwrap().is_none());
+
+    // Quét mã bất kỳ: thùng → lô → vị trí `kho/khu/vị trí` → mã hàng.
+    let Some(ScanTarget::Package(p)) = fx.packages.resolve("L-5-001").await.unwrap() else {
+        panic!("mã thùng");
+    };
+    assert_eq!(p.package.package_code, "L-5-001");
+    let Some(ScanTarget::Lot(l)) = fx.packages.resolve("L-5").await.unwrap() else {
+        panic!("mã lô");
+    };
+    assert_eq!(l.lot.id, lot_of(&ob, 0));
+    assert_eq!(l.balances.len(), 2);
+    let Some(ScanTarget::Bin(b)) = fx.packages.resolve("K1/NL/A01").await.unwrap() else {
+        panic!("vị trí");
+    };
+    assert_eq!(b.id, fx.a01);
+    assert_eq!(
+        (b.location.code.as_str(), b.zone.code.as_str()),
+        ("K1", "NL")
+    );
+    let Some(ScanTarget::Item(i)) = fx.packages.resolve("GLY").await.unwrap() else {
+        panic!("mã hàng");
+    };
+    assert_eq!(i.id, fx.gly);
+    for unknown in ["K1/NL/B99", "K1/A01", "L-5-009", "XYZ"] {
+        assert!(
+            fx.packages.resolve(unknown).await.unwrap().is_none(),
+            "{unknown}"
+        );
+    }
 }

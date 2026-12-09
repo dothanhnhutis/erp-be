@@ -104,7 +104,10 @@ pub enum GrLineTarget {
 #[derive(Debug, Clone)]
 pub struct NewGrLine {
     pub target: GrLineTarget,
+    /// SL thực nhận khi kiểm lại (vào tồn / lô / thùng).
     pub received_qty: Decimal,
+    /// SL theo hoá đơn (thành tiền, số đã nhận của PO, hoá đơn NCC). `None` → bằng `received_qty`.
+    pub invoice_qty: Option<Decimal>,
     pub storage_bin_id: Uuid,
     pub vendor_lot: Option<VendorLotInput>,
     /// Theo đơn vị nhận, theo tiền của phiếu. `None` → đơn giá dòng PO (dòng mua trực tiếp luôn có).
@@ -191,6 +194,7 @@ pub struct GrLinePatch {
     pub storage_bin_id: Option<Uuid>,
     pub uom_id: Option<Uuid>,
     pub received_qty: Option<Decimal>,
+    pub invoice_qty: Option<Decimal>,
     pub vendor_lot: Option<Option<VendorLotInput>>,
     pub unit_cost: Option<Decimal>,
     pub package_count: Option<Option<i32>>,
@@ -202,6 +206,7 @@ impl GrLinePatch {
         self.storage_bin_id.is_none()
             && self.uom_id.is_none()
             && self.received_qty.is_none()
+            && self.invoice_qty.is_none()
             && self.vendor_lot.is_none()
             && self.unit_cost.is_none()
             && self.package_count.is_none()

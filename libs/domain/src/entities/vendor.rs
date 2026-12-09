@@ -39,6 +39,10 @@ pub struct VendorRef {
 pub struct VendorItemRecord {
     pub vendor_id: Uuid,
     pub item: ItemRef,
+    /// Mã hàng theo cách gọi của NCC (không trùng trong cùng NCC).
+    pub vendor_item_code: Option<String>,
+    /// Tên hàng theo cách gọi của NCC.
+    pub vendor_item_name: Option<String>,
     /// Lúc thêm vào danh sách.
     pub created_at: DateTime<Utc>,
 }

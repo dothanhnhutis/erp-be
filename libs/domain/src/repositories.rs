@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         password_token::PasswordTokenKind,
+        purchase_order::UserRef,
         role::{RoleRecord, RoleStatus},
         session::{NewSession, Session},
         user::{NewPendingUser, User, UserStatus},
@@ -45,6 +46,13 @@ pub const FK_ROLE_PERMISSIONS_PERMISSION: &str = "fk_role_permissions_permission
 
 /// Ràng buộc (trigger) bảo vệ vai trò hệ thống: không xoá / vô hiệu hoá / đổi code.
 pub const CHK_ROLES_SYSTEM_PROTECTED: &str = "chk_roles_system_protected";
+
+/// Danh sách "vai trò được gán" (`role_grantable_roles`): không trỏ chính nó, không trỏ vai trò
+/// hệ thống, không tạo vòng (trigger), vai trò được gán phải tồn tại.
+pub const CHK_ROLE_GRANTABLE_ROLES_NOT_SELF: &str = "chk_role_grantable_roles_not_self";
+pub const CHK_ROLE_GRANTABLE_ROLES_NOT_SYSTEM: &str = "chk_role_grantable_roles_not_system";
+pub const CHK_ROLE_GRANTABLE_ROLES_ACYCLIC: &str = "chk_role_grantable_roles_acyclic";
+pub const FK_ROLE_GRANTABLE_ROLES_GRANTABLE: &str = "fk_role_grantable_roles_grantable_role_id";
 
 #[derive(thiserror::Error, Debug)]
 pub enum RepoError {
@@ -172,11 +180,22 @@ pub struct RoleRef {
     pub code: Option<String>,
 }
 
+/// Vai trò user đang giữ kèm ai gán, gán lúc nào.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignedRole {
+    pub id: Uuid,
+    pub name: String,
+    pub code: Option<String>,
+    pub granted_at: DateTime<Utc>,
+    /// `None` = gán trước khi có cột `granted_by`, hoặc do hệ thống (seeder).
+    pub granted_by: Option<UserRef>,
+}
+
 #[derive(Debug, Clone)]
 pub struct UserWithRoles {
     pub user: User,
     /// Sắp theo tên.
-    pub roles: Vec<RoleRef>,
+    pub roles: Vec<AssignedRole>,
     pub avatar: Option<AvatarRef>,
 }
 
@@ -185,7 +204,8 @@ pub struct UserWithRoles {
 pub struct UserPatch {
     /// Đã trim, không rỗng.
     pub username: Option<String>,
-    /// Thay toàn bộ vai trò (đã loại trùng).
+    /// Thay toàn bộ vai trò (đã loại trùng). Repo chỉ xoá vai trò bị bỏ và thêm vai trò mới
+    /// (vai trò giữ nguyên không đổi người gán / thời điểm gán); chỉ vai trò mới phải còn gán được.
     pub role_ids: Option<Vec<Uuid>>,
 }
 
@@ -386,15 +406,18 @@ pub struct NewRole {
     pub description: String,
     /// Đã loại trùng.
     pub permission_codes: Vec<String>,
+    /// Vai trò mà người giữ vai trò này được gán cho người khác. Đã loại trùng.
+    pub grantable_role_ids: Vec<Uuid>,
 }
 
-/// `None` = giữ nguyên. `permission_codes` thay toàn bộ tập quyền.
+/// `None` = giữ nguyên. `permission_codes` / `grantable_role_ids` thay toàn bộ.
 #[derive(Debug, Clone, Default)]
 pub struct RolePatch {
     pub name: Option<String>,
     pub description: Option<String>,
     pub status: Option<RoleStatus>,
     pub permission_codes: Option<Vec<String>>,
+    pub grantable_role_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -534,12 +557,47 @@ pub trait RoleRepo: Send + Sync {
         user_id: uuid::Uuid,
     ) -> impl Future<Output = Result<Vec<String>, RepoError>> + Send;
 
+    /// User có vai trò hệ thống `SUPER_ADMIN` (đang ACTIVE) hay không.
+    fn is_super_admin(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> impl Future<Output = Result<bool, RepoError>> + Send;
+
+    /// Vai trò user này gán được cho người khác: đi từ các vai trò ACTIVE user đang giữ theo cạnh
+    /// `role_grantable_roles`, bắc cầu (vai trò trung gian không cần ACTIVE). Không gồm Super Admin
+    /// bao trùm — tầng gọi kiểm `is_super_admin` riêng.
+    fn find_grantable_role_ids(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> impl Future<Output = Result<Vec<uuid::Uuid>, RepoError>> + Send;
+
+    /// Mọi vai trò user đang giữ (kể cả vai trò đã ngưng).
+    fn find_role_ids_for_user(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> impl Future<Output = Result<Vec<uuid::Uuid>, RepoError>> + Send;
+
+    /// Vai trò ACTIVE để chọn khi gán, theo tên rồi id. `only = None` → mọi vai trò ACTIVE.
+    fn list_active_roles(
+        &self,
+        only: Option<&[uuid::Uuid]>,
+    ) -> impl Future<Output = Result<Vec<RoleOption>, RepoError>> + Send;
+
     /// Các role trong `ids` còn gán được (tồn tại, ACTIVE) kèm mã permission của từng role.
     /// Id không tồn tại / không gán được sẽ vắng mặt trong kết quả.
     fn find_assignable(
         &self,
         ids: &[uuid::Uuid],
     ) -> impl Future<Output = Result<Vec<AssignableRole>, RepoError>> + Send;
+}
+
+/// Vai trò để chọn khi gán (không kèm quyền chi tiết).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleOption {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub description: String,
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Clone)]

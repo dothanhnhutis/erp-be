@@ -4,9 +4,10 @@
 use application::{
     authz::{Actor, Granted},
     dto::{
-        lot_trace::{LotMovementsQuery, LotTraceQuery},
+        lot_trace::{LotMovementsQuery, LotTraceQuery, MarketLotListQuery, MarketLotQuery},
         stock::{
-            LotDetailResponse, LotListQuery, LotQcRequest, RetestDateRequest, UpdateLotRequest,
+            LotDatesRequest, LotDetailResponse, LotListQuery, LotQcRequest, MarketLotCodeRequest,
+            RetestDateRequest, UpdateLotRequest,
         },
     },
 };
@@ -152,6 +153,39 @@ pub async fn retest_lot_handler(
     qc(state, actor, granted, id, QcAction::Retest, body).await
 }
 
+/// `PUT /lots/{id}/dates` `{"mfg_date", "expiry_date" | null}` — sửa NSX / HSD của lô tự sản xuất.
+pub async fn set_lot_dates_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<LotDatesRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .lot_service
+            .set_dates(granted, &actor, id, body)
+            .await?,
+    ))
+}
+
+/// `PUT /lots/{id}/market-lot-code` `{"market_lot_code": "..." | null}` — lô tự sản xuất, chưa
+/// xuất bán.
+pub async fn set_lot_market_lot_code_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<MarketLotCodeRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .lot_service
+            .set_market_lot_code(granted, &actor, id, body)
+            .await?,
+    ))
+}
+
 /// `PUT /lots/{id}/retest-date` `{"retest_date": "YYYY-MM-DD" | null}` — đặt / bỏ ngày kiểm lại
 /// của lô đã duyệt (lô khác → 409).
 pub async fn set_lot_retest_date_handler(
@@ -166,5 +200,28 @@ pub async fn set_lot_retest_date_handler(
             .lot_service
             .set_retest_date(granted, &actor, id, body)
             .await?,
+    ))
+}
+
+/// `GET /market-lots?page=&page_size=&q=&item_id=&from=&to=` — số lô thị trường gom theo
+/// (số, hàng): số mẻ, lượng sản xuất, tồn, đã bán, ngày sản xuất đầu / cuối.
+pub async fn list_market_lots_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidQuery(query): ValidQuery<MarketLotListQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(state.lot_service.market_lots(granted, query).await?))
+}
+
+/// `GET /market-lots/{code}?item_id=` — các mẻ (lô nội bộ) dùng số lô thị trường, truy ngược
+/// nguồn (mẻ pha chế, nguyên liệu) và nơi đã xuất bán.
+pub async fn get_market_lot_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidPath(code): ValidPath<String>,
+    ValidQuery(query): ValidQuery<MarketLotQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state.lot_service.market_lot(granted, &code, query).await?,
     ))
 }

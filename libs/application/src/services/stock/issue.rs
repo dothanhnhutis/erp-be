@@ -5,7 +5,7 @@ use domain::{
     entities::{stock::StockDocStatus, stock_issue::IssueType},
     permissions::{
         StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate, StockIssueView,
-        StockView,
+        StockIssueWeigh, StockView,
     },
     repositories::stock_issue::{
         IssueLinePatch, IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue,
@@ -26,9 +26,10 @@ use crate::{
         purchasing::MAX_LINES_PER_REQUEST,
         stock::CancelStockDocRequest,
         stock_issue::{
-            CreateStockIssueRequest, IssueLineRequest, PickSuggestionRequest,
+            AddIssueLinesRequest, CreateStockIssueRequest, IssueLineRequest, PickSuggestionRequest,
             PickSuggestionResponse, StockIssueDetailResponse, StockIssueListQuery,
             StockIssueResponse, UpdateIssueLineRequest, UpdateStockIssueRequest,
+            WeighIssueLineRequest,
         },
     },
     errors::AppError,
@@ -126,15 +127,33 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
         MaterialNotFound => "dòng định mức không thuộc lệnh sản xuất của phiếu".into(),
         MaterialItemMismatch => "dòng định mức là hàng khác".into(),
         MaterialNotAllowed => "chỉ phiếu xuất sản xuất mới gắn dòng định mức".into(),
-        NotVerified => "chưa có người kiểm cân".into(),
-        VerifierIsCreator => "người kiểm cân phải khác người lập phiếu (người cân)".into(),
+        NotVerified => "chưa có người xác nhận cân".into(),
+        NotWeighed => "chưa nhập số cân thực tế".into(),
+        VerifierIsWeigher => "người xác nhận cân phải khác người cân".into(),
+        WeighNotAllowed => "chỉ phiếu xuất sản xuất mới cân / xác nhận cân".into(),
+    }
+}
+
+/// Thêm nhiều dòng một lần: tối đa.
+const MAX_BULK_LINES: usize = 200;
+pub const BULK_LINES_REQUIRED: &str = "Chọn ít nhất một dòng để thêm";
+
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
 fn lines_message(rejected: &[(i32, IssueLineRejection)]) -> String {
     rejected
         .iter()
-        .map(|(no, r)| format!("Dòng {no}: {}", rejection_reason(r)))
+        .map(|(no, r)| match no {
+            // 0 = lỗi của cả phiếu, không của một dòng.
+            0 => capitalize(&rejection_reason(r)),
+            _ => format!("Dòng {no}: {}", rejection_reason(r)),
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -333,6 +352,36 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
+    /// Thêm nhiều dòng một lần (vd chọn nhiều nguyên liệu trong định mức).
+    pub async fn add_lines(
+        &self,
+        _granted: Granted<StockIssueUpdate>,
+        actor: &Actor,
+        issue_id: Uuid,
+        req: AddIssueLinesRequest,
+    ) -> Result<StockIssueDetailResponse, AppError> {
+        if req.lines.is_empty() {
+            return Err(AppError::Validation(BULK_LINES_REQUIRED.into()));
+        }
+        if req.lines.len() > MAX_BULK_LINES {
+            return Err(AppError::Validation(TOO_MANY_LINES.into()));
+        }
+        let lines = req
+            .lines
+            .into_iter()
+            .map(new_line)
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = lines.len();
+        let detail = map_write(
+            self.repo
+                .add_lines(issue_id, lines, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(actor = %actor.audit_id(), issue_id = %issue_id, count, "đã thêm nhiều dòng phiếu xuất kho");
+        Ok(detail.into())
+    }
+
     pub async fn update_line(
         &self,
         _granted: Granted<StockIssueUpdate>,
@@ -382,10 +431,34 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(())
     }
 
-    /// Người kiểm cân xác nhận dòng (phiếu nháp); phải khác người lập phiếu.
+    /// Người cân nhập số cân thực tế cho dòng phiếu xuất sản xuất (phiếu nháp).
+    pub async fn weigh_line(
+        &self,
+        _granted: Granted<StockIssueWeigh>,
+        actor: &Actor,
+        issue_id: Uuid,
+        line_id: Uuid,
+        req: WeighIssueLineRequest,
+    ) -> Result<StockIssueDetailResponse, AppError> {
+        let user = user_id(actor)?;
+        let qty = check_decimal(req.qty, QTY_LIMIT, INVALID_QTY)?;
+        let detail = map_write(
+            self.repo
+                .weigh_line(issue_id, line_id, user, qty, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), issue_id = %issue_id, line_id = %line_id, %qty,
+            "đã nhập số cân dòng phiếu xuất kho"
+        );
+        Ok(detail.into())
+    }
+
+    /// Người xác nhận cân (khác người cân) xác nhận dòng đã cân (phiếu nháp).
     pub async fn verify_line(
         &self,
-        _granted: Granted<StockIssueUpdate>,
+        _granted: Granted<StockIssueWeigh>,
         actor: &Actor,
         issue_id: Uuid,
         line_id: Uuid,
@@ -598,6 +671,24 @@ mod tests {
         ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
             Ok(self.answer())
         }
+        async fn add_lines(
+            &self,
+            _: Uuid,
+            _: Vec<NewIssueLine>,
+            _: &str,
+        ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn weigh_line(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: Decimal,
+            _: &str,
+        ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+            Ok(self.answer())
+        }
         async fn verify_line(
             &self,
             _: Uuid,
@@ -740,7 +831,7 @@ mod tests {
             "{m}"
         );
         assert!(m.contains("Dòng 3: lô đã hết hạn tại ngày xuất"), "{m}");
-        assert!(m.ends_with("Dòng 4: chưa có người kiểm cân"), "{m}");
+        assert!(m.ends_with("Dòng 4: chưa có người xác nhận cân"), "{m}");
         let svc = with(IssueWrite::OrderNotOpen(
             domain::entities::production::ProductionOrderStatus::Completed,
         ));

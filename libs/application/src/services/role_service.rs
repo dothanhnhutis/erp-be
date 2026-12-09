@@ -2,7 +2,7 @@ use domain::{
     cache::PermissionCache,
     entities::role::RoleRecord,
     permissions::{self, RoleCreate, RoleDelete, RoleUpdate, RoleView},
-    repositories::{NewRole, RoleAdminRepo, RoleDeletion, RolePatch},
+    repositories::{NewRole, RoleAdminRepo, RoleDeletion, RolePatch, RoleRepo},
 };
 use uuid::Uuid;
 
@@ -16,7 +16,7 @@ use crate::{
         },
     },
     errors::{AppError, PERMISSION_NOT_FOUND, SYSTEM_ROLE_PROTECTED},
-    services::user_service::NOTHING_TO_UPDATE,
+    services::{guards::GrantScope, user_service::NOTHING_TO_UPDATE},
 };
 
 pub const ROLE_NOT_FOUND: &str = "Không tìm thấy vai trò";
@@ -24,18 +24,23 @@ pub const ROLE_NAME_REQUIRED: &str = "Vui lòng nhập tên vai trò";
 pub const PERMISSION_ESCALATION: &str = "Không thể cấp quyền vượt quá quyền của bạn";
 pub const ROLE_REFERENCED: &str =
     "Vai trò đang được dữ liệu khác tham chiếu; hãy vô hiệu hoá thay vì xoá";
+pub const GRANTABLE_ESCALATION: &str = "Không thể cho phép gán vai trò mà bạn không gán được";
+pub const GRANTABLE_NOT_FOUND: &str = "Vai trò được phép gán không tồn tại hoặc đã ngưng sử dụng";
+pub const GRANTABLE_SELF: &str = "Vai trò không thể được phép gán chính nó";
 pub const ROLE_TOO_POWERFUL: &str =
     "Không thể thao tác trên vai trò có quyền vượt quá quyền của bạn";
 
 /// Quản trị vai trò.
 ///
 /// - Chống leo thang: chỉ tạo / sửa / xoá vai trò có tập quyền (cũ và mới) ⊆ quyền của actor.
+/// - Danh sách "vai trò được gán": chỉ thêm vai trò mà chính actor gán được ([`GrantScope`]);
+///   DB chặn vòng, trỏ chính nó, trỏ vai trò hệ thống.
 /// - Vai trò hệ thống (`code` có giá trị): chỉ đổi tên + mô tả.
 /// - Đổi quyền / trạng thái → `bump_version` cache quyền: mọi user có vai trò này nhận quyền mới ngay.
 /// - Xoá thật (lịch sử còn trong audit_logs): chặn khi còn user (chưa xoá) đang được gán.
 pub struct RoleService<RR, PC>
 where
-    RR: RoleAdminRepo,
+    RR: RoleAdminRepo + RoleRepo,
     PC: PermissionCache,
 {
     repo: RR,
@@ -44,7 +49,7 @@ where
 
 impl<RR, PC> RoleService<RR, PC>
 where
-    RR: RoleAdminRepo,
+    RR: RoleAdminRepo + RoleRepo,
     PC: PermissionCache,
 {
     pub fn new(repo: RR, perm_cache: PC) -> Self {
@@ -82,6 +87,9 @@ where
         let name = normalize_name(req.name)?;
         let permission_codes = normalize_codes(req.permission_codes)?;
         ensure_grantable(actor, &permission_codes)?;
+        let grantable_role_ids = dedup(req.grantable_role_ids);
+        self.ensure_may_allow(actor, None, &grantable_role_ids)
+            .await?;
 
         let role = self
             .repo
@@ -90,6 +98,7 @@ where
                     name,
                     description: req.description.map(|d| d.trim().to_owned()).unwrap_or_default(),
                     permission_codes,
+                    grantable_role_ids,
                 },
                 &actor.audit_id(),
             )
@@ -108,17 +117,34 @@ where
         let name = req.name.map(normalize_name).transpose()?;
         let description = req.description.map(|d| d.trim().to_owned());
         let permission_codes = req.permission_codes.map(normalize_codes).transpose()?;
-        if name.is_none() && description.is_none() && req.status.is_none() && permission_codes.is_none() {
+        let grantable_role_ids = req.grantable_role_ids.map(dedup);
+        if name.is_none()
+            && description.is_none()
+            && req.status.is_none()
+            && permission_codes.is_none()
+            && grantable_role_ids.is_none()
+        {
             return Err(AppError::Validation(NOTHING_TO_UPDATE.into()));
         }
 
         let current = self.existing(id).await?;
-        if current.is_system() && (req.status.is_some() || permission_codes.is_some()) {
+        if current.is_system()
+            && (req.status.is_some() || permission_codes.is_some() || grantable_role_ids.is_some())
+        {
             return Err(AppError::Conflict(SYSTEM_ROLE_PROTECTED.into()));
         }
         ensure_within(actor, &current)?;
         if let Some(codes) = &permission_codes {
             ensure_grantable(actor, codes)?;
+        }
+        if let Some(ids) = &grantable_role_ids {
+            // Chỉ kiểm vai trò thêm mới vào danh sách; bỏ bớt luôn được.
+            let added: Vec<Uuid> = ids
+                .iter()
+                .filter(|y| !current.grantable_roles.iter().any(|g| g.id == **y))
+                .copied()
+                .collect();
+            self.ensure_may_allow(actor, Some(id), &added).await?;
         }
 
         let access_changed = req.status.is_some() || permission_codes.is_some();
@@ -127,6 +153,7 @@ where
             description,
             status: req.status,
             permission_codes,
+            grantable_role_ids,
         };
         let role = self
             .repo
@@ -181,6 +208,32 @@ where
             .collect())
     }
 
+    /// Thêm `added` vào danh sách "vai trò được gán" của vai trò `role` (None = đang tạo):
+    /// không chính nó (422), còn tồn tại + ACTIVE (422), actor tự gán được (403).
+    /// Vòng / vai trò hệ thống do trigger DB chặn (422).
+    async fn ensure_may_allow(
+        &self,
+        actor: &Actor,
+        role: Option<Uuid>,
+        added: &[Uuid],
+    ) -> Result<(), AppError> {
+        if added.is_empty() {
+            return Ok(());
+        }
+        if role.is_some_and(|id| added.contains(&id)) {
+            return Err(AppError::Validation(GRANTABLE_SELF.into()));
+        }
+        if self.repo.find_assignable(added).await?.len() != added.len() {
+            return Err(AppError::Validation(GRANTABLE_NOT_FOUND.into()));
+        }
+        let scope = GrantScope::of(&self.repo, actor).await?;
+        if let Some(y) = scope.first_unbindable(added) {
+            tracing::info!(actor = %actor.audit_id(), role = %y, "từ chối: cho phép gán vai trò mình không gán được");
+            return Err(AppError::Forbidden(GRANTABLE_ESCALATION.into()));
+        }
+        Ok(())
+    }
+
     async fn existing(&self, id: Uuid) -> Result<RoleRecord, AppError> {
         self.repo
             .find(id)
@@ -217,6 +270,12 @@ fn normalize_codes(codes: Vec<String>) -> Result<Vec<String>, AppError> {
     Ok(codes)
 }
 
+/// Loại trùng, giữ thứ tự gặp đầu tiên.
+fn dedup(ids: Vec<Uuid>) -> Vec<Uuid> {
+    let mut seen = std::collections::HashSet::new();
+    ids.into_iter().filter(|id| seen.insert(*id)).collect()
+}
+
 fn ensure_grantable(actor: &Actor, codes: &[String]) -> Result<(), AppError> {
     if let Some(code) = codes.iter().find(|c| !actor.has(c)) {
         tracing::info!(actor = %actor.audit_id(), permission = %code, "từ chối: cấp quyền vượt quyền");
@@ -241,19 +300,57 @@ mod tests {
         entities::role::RoleStatus,
         pagination::{PageRequest, Paged},
         permissions::{Permission, codes},
-        repositories::{PermissionInfo, RepoError, RoleFilter},
+        repositories::{
+            AssignableRole, PermissionInfo, RepoError, RoleFilter, RoleOption, RoleRef,
+        },
     };
 
     use super::*;
     use crate::test_support::FakePermCache;
 
-    /// `role`: vai trò mà `find` trả về (None = không tồn tại); `deletion`: kết quả xoá.
+    /// `role`: vai trò mà `find` trả về (None = không tồn tại); `deletion`: kết quả xoá;
+    /// `active`: vai trò còn tồn tại + ACTIVE; `scope`: vai trò actor gán được;
+    /// `super_admin`: actor là Super Admin.
     #[derive(Default)]
     struct FakeRoles {
         role: Option<RoleRecord>,
         deletion: Option<RoleDeletion>,
         created: Mutex<Vec<NewRole>>,
         patches: Mutex<Vec<RolePatch>>,
+        active: Vec<Uuid>,
+        scope: Vec<Uuid>,
+        super_admin: bool,
+    }
+
+    impl RoleRepo for FakeRoles {
+        async fn find_permission_codes_for_user(&self, _: Uuid) -> Result<Vec<String>, RepoError> {
+            Ok(vec![])
+        }
+        async fn is_super_admin(&self, _: Uuid) -> Result<bool, RepoError> {
+            Ok(self.super_admin)
+        }
+        async fn find_grantable_role_ids(&self, _: Uuid) -> Result<Vec<Uuid>, RepoError> {
+            Ok(self.scope.clone())
+        }
+        async fn find_role_ids_for_user(&self, _: Uuid) -> Result<Vec<Uuid>, RepoError> {
+            Ok(vec![])
+        }
+        async fn list_active_roles(
+            &self,
+            _: Option<&[Uuid]>,
+        ) -> Result<Vec<RoleOption>, RepoError> {
+            Ok(vec![])
+        }
+        async fn find_assignable(&self, ids: &[Uuid]) -> Result<Vec<AssignableRole>, RepoError> {
+            Ok(ids
+                .iter()
+                .filter(|id| self.active.contains(id))
+                .map(|id| AssignableRole {
+                    id: *id,
+                    permission_codes: vec![],
+                })
+                .collect())
+        }
     }
 
     fn record(code: Option<&str>, perms: &[&str]) -> RoleRecord {
@@ -265,6 +362,7 @@ mod tests {
             description: String::new(),
             status: RoleStatus::Active,
             permission_codes: perms.iter().map(|c| c.to_string()).collect(),
+            grantable_roles: vec![],
             user_count: 0,
             created_at: now,
             updated_at: now,
@@ -331,6 +429,7 @@ mod tests {
             name: name.into(),
             description: Some("  Mô tả  ".into()),
             permission_codes: codes.iter().map(|c| c.to_string()).collect(),
+            grantable_role_ids: vec![],
         }
     }
 
@@ -340,7 +439,121 @@ mod tests {
             description: None,
             status: None,
             permission_codes: codes.map(|c| c.iter().map(|x| x.to_string()).collect()),
+            grantable_role_ids: None,
         }
+    }
+
+    fn grants(ids: &[Uuid]) -> UpdateRoleRequest {
+        UpdateRoleRequest {
+            grantable_role_ids: Some(ids.to_vec()),
+            ..update_req(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn create_allows_only_roles_actor_can_bind() {
+        let (sx, kt) = (Uuid::now_v7(), Uuid::now_v7());
+        let svc = service(FakeRoles {
+            active: vec![sx, kt],
+            scope: vec![sx],
+            ..Default::default()
+        });
+        let actor = actor(&[codes::ROLE_CREATE]);
+
+        let mut req = create_req("Trưởng phòng NS", &[]);
+        req.grantable_role_ids = vec![sx, sx];
+        svc.create(grant(&actor), &actor, req).await.unwrap();
+        assert_eq!(svc.repo.created.lock().unwrap()[0].grantable_role_ids, [sx]);
+
+        let mut req = create_req("Y", &[]);
+        req.grantable_role_ids = vec![kt];
+        let err = svc.create(grant(&actor), &actor, req).await.unwrap_err();
+        assert!(
+            matches!(&err, AppError::Forbidden(m) if m == GRANTABLE_ESCALATION),
+            "{err:?}"
+        );
+
+        let mut req = create_req("Z", &[]);
+        req.grantable_role_ids = vec![Uuid::now_v7()];
+        let err = svc.create(grant(&actor), &actor, req).await.unwrap_err();
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == GRANTABLE_NOT_FOUND),
+            "{err:?}"
+        );
+        assert_eq!(svc.repo.created.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn update_checks_only_newly_allowed_roles() {
+        let (kept, added, foreign) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let mut hr = record(None, &[]);
+        hr.grantable_roles = vec![RoleRef {
+            id: kept,
+            name: "Kế toán trưởng".into(),
+            code: None,
+        }];
+        let hr_id = hr.id;
+        let svc = service(FakeRoles {
+            active: vec![kept, added, foreign, hr_id],
+            scope: vec![added],
+            ..with_role(hr)
+        });
+        let actor = actor(&[codes::ROLE_UPDATE]);
+
+        // `kept` nằm ngoài phạm vi actor nhưng đã có sẵn → giữ được; bỏ thì luôn được.
+        svc.update(grant(&actor), &actor, hr_id, grants(&[kept, added]))
+            .await
+            .unwrap();
+        svc.update(grant(&actor), &actor, hr_id, grants(&[]))
+            .await
+            .unwrap();
+        assert_eq!(svc.perm_cache.bumps(), 0);
+
+        let err = svc
+            .update(grant(&actor), &actor, hr_id, grants(&[foreign]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Forbidden(m) if m == GRANTABLE_ESCALATION),
+            "{err:?}"
+        );
+        let err = svc
+            .update(grant(&actor), &actor, hr_id, grants(&[hr_id]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == GRANTABLE_SELF),
+            "{err:?}"
+        );
+        assert_eq!(svc.repo.patches.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn super_admin_may_allow_any_role_but_not_on_system_role() {
+        let other = Uuid::now_v7();
+        let svc = service(FakeRoles {
+            active: vec![other],
+            super_admin: true,
+            ..with_role(record(None, &[]))
+        });
+        let actor = actor(&[codes::ROLE_UPDATE]);
+        svc.update(grant(&actor), &actor, Uuid::now_v7(), grants(&[other]))
+            .await
+            .unwrap();
+
+        let sys = service(FakeRoles {
+            active: vec![other],
+            super_admin: true,
+            ..with_role(record(Some("SUPER_ADMIN"), &[]))
+        });
+        let err = sys
+            .update(grant(&actor), &actor, Uuid::now_v7(), grants(&[other]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m == SYSTEM_ROLE_PROTECTED),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         item::ItemType,
-        lot_trace::{LotTrace, TraceDirection},
+        lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection},
         stock::{
             BalanceRecord, LotDetail, LotRecord, LotStatus, MovementRecord, MovementType,
             PartialDate, QcAction, StockCard, StockSummaryRow, VendorLotRecord,
@@ -177,6 +177,15 @@ pub struct LotFilter {
     pub sort: Vec<SortKey<LotSort>>,
 }
 
+/// `q`: số lô thị trường, mã / tên hàng (đã trim). `from` / `to`: ngày sản xuất của lô.
+#[derive(Debug, Clone, Default)]
+pub struct MarketLotFilter {
+    pub q: Option<String>,
+    pub item_id: Option<Uuid>,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+}
+
 /// `q`: số lô NCC, nhà sản xuất, mã / tên hàng (đã trim).
 #[derive(Debug, Clone)]
 pub struct VendorLotFilter {
@@ -264,6 +273,25 @@ pub enum LotWrite<T> {
     VendorLotOtherVendor,
     /// Lô đã qua QC (RELEASED / REJECTED) đang có lô NCC: không đổi / gỡ được.
     QcDone,
+    /// Lô tự sản xuất: không gắn lô NCC (NSX / HSD là của chính lô).
+    ProducedLot,
+}
+
+/// Kết quả sửa NSX / HSD / số lô thị trường của lô tự sản xuất.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LotEditWrite<T> {
+    Done(T),
+    NotFound,
+    /// Chỉ lô tự sản xuất (lô mua về: sửa ở lô NCC).
+    NotProduced,
+    /// HSD không sau NSX.
+    ExpiryNotAfterMfg,
+    /// NSX sau ngày nhập kho của lô.
+    MfgAfterReceived(NaiveDate),
+    /// Lô từ lệnh chiết rót: HSD sau HSD sớm nhất của lô bán thành phẩm đã dùng.
+    ExpiryAfterBulk(NaiveDate),
+    /// Đã có phiếu xuất bán ghi sổ từ lô → không đổi số lô thị trường.
+    AlreadySold,
 }
 
 /// Kết quả duyệt / loại / tạm giữ lô.
@@ -360,6 +388,23 @@ pub trait LotRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<LotQcWrite<LotDetail>, RepoError>> + Send;
 
+    /// Lô tự sản xuất: sửa NSX / HSD (khoá lô `FOR UPDATE`). HSD vắng = không có hạn.
+    fn set_dates(
+        &self,
+        lot_id: Uuid,
+        mfg_date: NaiveDate,
+        expiry_date: Option<NaiveDate>,
+        actor: &str,
+    ) -> impl Future<Output = Result<LotEditWrite<LotDetail>, RepoError>> + Send;
+
+    /// Lô tự sản xuất: đặt / bỏ số lô thị trường, chỉ khi chưa xuất bán.
+    fn set_market_lot_code(
+        &self,
+        lot_id: Uuid,
+        market_lot_code: Option<String>,
+        actor: &str,
+    ) -> impl Future<Output = Result<LotEditWrite<LotDetail>, RepoError>> + Send;
+
     /// Truy vết lô qua lệnh sản xuất (`None` = lô không tồn tại). Mọi truy vấn chạy trong một
     /// transaction `REPEATABLE READ READ ONLY` nên thấy cùng một trạng thái dữ liệu. Xem
     /// [`crate::entities::lot_trace`].
@@ -368,6 +413,21 @@ pub trait LotRepo: Send + Sync {
         lot_id: Uuid,
         direction: TraceDirection,
     ) -> impl Future<Output = Result<Option<LotTrace>, RepoError>> + Send;
+
+    /// Số lô thị trường gom theo (số, hàng); mới sản xuất trước.
+    fn market_lots(
+        &self,
+        filter: &MarketLotFilter,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<Paged<MarketLotSummary>, RepoError>> + Send;
+
+    /// Chi tiết một số lô thị trường (`item_id` trống = mọi hàng dùng số này); `None` = không có
+    /// lô nào. Chạy trong một transaction `REPEATABLE READ READ ONLY`.
+    fn market_lot(
+        &self,
+        code: &str,
+        item_id: Option<Uuid>,
+    ) -> impl Future<Output = Result<Option<MarketLotDetail>, RepoError>> + Send;
 }
 
 pub trait VendorLotRepo: Send + Sync {

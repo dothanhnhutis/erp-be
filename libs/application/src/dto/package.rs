@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use domain::entities::{
     package::{
         LabelData, LabelKind, LotStatusLabel, PackageLabel, PackageRecord, PackageScan,
-        PackageStatus, PrintedLabel,
+        PackageStatus, PrintedLabel, ScanTarget,
     },
     stock::{LotStatus, PartialDate},
 };
@@ -20,7 +20,7 @@ use validator::Validate;
 use crate::dto::{
     auth::serialize_dt_to_3millis,
     pagination::serialize_opt_dt_to_3millis,
-    purchasing::UserRefResponse,
+    purchasing::{ItemRefResponse, UserRefResponse},
     stock::{LotDetailResponse, StockBinResponse},
 };
 
@@ -110,6 +110,57 @@ impl From<PackageScan> for PackageScanResponse {
     }
 }
 
+/// `GET /scan/{code}`: `kind` = `PACKAGE` | `LOT` | `BIN` | `ITEM`; `code` = mã đã chuẩn hoá.
+/// Lô (kể cả lô của thùng) kèm tồn theo vị trí.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ScanResponse {
+    Package {
+        code: String,
+        package: PackageResponse,
+        lot: Box<LotDetailResponse>,
+    },
+    Lot {
+        code: String,
+        lot: Box<LotDetailResponse>,
+    },
+    Bin {
+        code: String,
+        bin: StockBinResponse,
+    },
+    Item {
+        code: String,
+        item: ItemRefResponse,
+    },
+}
+
+impl ScanResponse {
+    pub fn new(code: String, target: ScanTarget) -> Self {
+        match target {
+            ScanTarget::Package(s) => {
+                let s = *s;
+                Self::Package {
+                    code,
+                    package: s.package.into(),
+                    lot: Box::new(s.lot.into()),
+                }
+            }
+            ScanTarget::Lot(lot) => Self::Lot {
+                code,
+                lot: Box::new((*lot).into()),
+            },
+            ScanTarget::Bin(bin) => Self::Bin {
+                code,
+                bin: bin.into(),
+            },
+            ScanTarget::Item(item) => Self::Item {
+                code,
+                item: item.into(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct PackageLabelResponse {
     pub package_code: String,
@@ -123,6 +174,8 @@ pub struct PackageLabelResponse {
     pub lot_code: String,
     pub lot_status: LotStatus,
     pub vendor_lot_code: Option<String>,
+    /// Số lô thị trường (lô tự sản xuất).
+    pub market_lot_code: Option<String>,
     pub manufacturer: Option<String>,
     pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
@@ -145,6 +198,7 @@ impl From<PackageLabel> for PackageLabelResponse {
             lot_code: l.lot_code,
             lot_status: l.lot_status,
             vendor_lot_code: l.vendor_lot_code,
+            market_lot_code: l.market_lot_code,
             manufacturer: l.manufacturer,
             mfg_date: l.mfg,
             expiry_date: l.expiry,
@@ -165,6 +219,7 @@ pub struct LotStatusLabelResponse {
     pub status_at: Option<DateTime<Utc>>,
     pub status_by: Option<UserRefResponse>,
     pub vendor_lot_code: Option<String>,
+    pub market_lot_code: Option<String>,
     pub expiry_date: Option<PartialDate>,
 }
 
@@ -178,6 +233,7 @@ impl From<LotStatusLabel> for LotStatusLabelResponse {
             status_at: l.status_at,
             status_by: l.status_by.map(Into::into),
             vendor_lot_code: l.vendor_lot_code,
+            market_lot_code: l.market_lot_code,
             expiry_date: l.expiry,
         }
     }

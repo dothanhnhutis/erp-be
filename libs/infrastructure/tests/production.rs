@@ -15,11 +15,14 @@ use domain::{
     repositories::{
         bom::{BomContent, BomRepo, BomWrite, NewBom, NewBomLine, NewBomPhase},
         notification::NotificationDispatchRepo,
+        package::{PackagePlan, PackageRepo, PackageWrite},
+        production::{CompletionDefaults, ProductionOrderPatch},
         production::{
             CompletionInput, MaterialUsage, NewProductionOrder, NewProductionReturn, NewReturnLine,
             OrderProblem, OrderWrite, ProductionOrderRepo, ReservationProblem, ReservationRequest,
             ReturnLineProblem,
         },
+        stock::{LotEditWrite, LotRepo},
         stock_issue::{
             IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo,
         },
@@ -30,7 +33,10 @@ use infrastructure::{
     repositories::{
         notification::PgNotificationRepo,
         production::{bom::PgBomRepo, order::PgProductionOrderRepo},
-        stock::{issue::PgStockIssueRepo, opening::PgStockOpeningRepo},
+        stock::{
+            issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo,
+            package::PgPackageRepo,
+        },
     },
     seed::system::sync_system,
 };
@@ -337,6 +343,7 @@ impl Fx {
                     bom_id: None,
                     item_id: Some(item),
                     batch_no: Some(batch_no.into()),
+                    market_lot_code: None,
                     planned_qty: dec(qty),
                     uom_id: None,
                     planned_start: self.today,
@@ -714,6 +721,7 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
                     bom_id: None,
                     item_id: Some(fx.semi),
                     batch_no: Some("G1".into()),
+                    market_lot_code: None,
                     planned_qty: dec("1"),
                     uom_id: None,
                     planned_start: fx.today,
@@ -907,37 +915,82 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
     let gi_id = gi.issue.id;
     let IssueWrite::LinesRejected(r) = fx.issues.post(gi_id, fx.keeper, &keeper).await.unwrap()
     else {
-        panic!("cần kiểm cân");
+        panic!("cần cân");
     };
     assert_eq!(
         r,
         [
-            (1, IssueLineRejection::NotVerified),
-            (2, IssueLineRejection::NotVerified),
-            (3, IssueLineRejection::NotVerified),
+            (1, IssueLineRejection::NotWeighed),
+            (2, IssueLineRejection::NotWeighed),
+            (3, IssueLineRejection::NotWeighed),
         ]
     );
+    let checker = Fx::actor(fx.checker);
+    // Cân dư quá tồn còn dùng được của (lô, vị trí): G2 chỉ có 30 kg.
+    assert_eq!(
+        fx.issues
+            .weigh_line(gi_id, gi.lines[0].id, fx.maker, dec("31"), &maker)
+            .await
+            .unwrap(),
+        IssueWrite::LinesRejected(vec![(
+            1,
+            IssueLineRejection::NotEnoughStock {
+                available: dec("30")
+            }
+        )])
+    );
     for line in &gi.lines {
+        // Chưa cân → chưa xác nhận được.
         assert_eq!(
             fx.issues
-                .verify_line(gi_id, line.id, fx.keeper, &keeper)
+                .verify_line(gi_id, line.id, fx.checker, &checker)
                 .await
                 .unwrap(),
-            IssueWrite::LinesRejected(vec![(line.line_no, IssueLineRejection::VerifierIsCreator)])
+            IssueWrite::LinesRejected(vec![(line.line_no, IssueLineRejection::NotWeighed)])
         );
+        // Sản xuất cân đúng số kho lập.
         let IssueWrite::Done(_) = fx
             .issues
-            .verify_line(gi_id, line.id, fx.maker, &maker)
+            .weigh_line(gi_id, line.id, fx.maker, line.qty, &maker)
             .await
             .unwrap()
         else {
-            panic!("kiểm cân");
+            panic!("cân");
+        };
+        assert_eq!(
+            fx.issues
+                .verify_line(gi_id, line.id, fx.maker, &maker)
+                .await
+                .unwrap(),
+            IssueWrite::LinesRejected(vec![(line.line_no, IssueLineRejection::VerifierIsWeigher)])
+        );
+    }
+    // Đã cân, chưa xác nhận → chặn ghi sổ.
+    let IssueWrite::LinesRejected(r) = fx.issues.post(gi_id, fx.keeper, &keeper).await.unwrap()
+    else {
+        panic!("cần xác nhận cân");
+    };
+    assert_eq!(r.len(), 3);
+    assert!(r.iter().all(|(_, x)| *x == IssueLineRejection::NotVerified));
+    for line in &gi.lines {
+        let IssueWrite::Done(_) = fx
+            .issues
+            .verify_line(gi_id, line.id, fx.checker, &checker)
+            .await
+            .unwrap()
+        else {
+            panic!("xác nhận cân");
         };
     }
     let IssueWrite::Done(posted) = fx.issues.post(gi_id, fx.keeper, &keeper).await.unwrap() else {
         panic!("ghi sổ xuất");
     };
-    assert!(posted.lines.iter().all(|l| l.verified_by.is_some()));
+    assert!(
+        posted
+            .lines
+            .iter()
+            .all(|l| l.verified_by.is_some() && l.weighed_by.is_some())
+    );
     // Phần giữ đã dùng hết, lệnh sang đang sản xuất.
     assert_eq!(fx.reserved(fx.gly).await, Decimal::ZERO);
     assert_eq!(fx.reserved(fx.nia).await, Decimal::ZERO);
@@ -1027,6 +1080,8 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
         storage_bin_id: bin,
         completed_at: None,
         mfg_date: None,
+        expiry_date: None,
+        market_lot_code: None,
         package_count: Some(4),
         materials: vec![],
         notes: None,
@@ -1091,6 +1146,47 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(packages, 4);
+    // Lô sản xuất chia lại thùng được (trước khi in nhãn).
+    let PackageWrite::Done(split) = PgPackageRepo::new(fx.pool.clone())
+        .replace(receipt.lot.id, PackagePlan::Count(5), fx.keeper, &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("chia lại thùng lô sản xuất");
+    };
+    assert_eq!(split.len(), 5);
+    assert_eq!(
+        split.iter().map(|p| p.qty_base).sum::<Decimal>(),
+        dec("190")
+    );
+    // QC sửa NSX / HSD của lô sản xuất; HSD phải sau NSX, NSX không sau ngày nhập.
+    let lots = PgLotRepo::new(fx.pool.clone());
+    assert_eq!(
+        lots.set_dates(receipt.lot.id, fx.today, Some(fx.today), &maker)
+            .await
+            .unwrap(),
+        LotEditWrite::ExpiryNotAfterMfg
+    );
+    assert_eq!(
+        lots.set_dates(receipt.lot.id, fx.today + Duration::days(1), None, &maker)
+            .await
+            .unwrap(),
+        LotEditWrite::MfgAfterReceived(fx.today)
+    );
+    let new_expiry = fx.today + Duration::days(300);
+    let LotEditWrite::Done(lot) = lots
+        .set_dates(receipt.lot.id, fx.today, Some(new_expiry), &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("sửa HSD");
+    };
+    assert_eq!(lot.lot.expiry.unwrap().date(), new_expiry);
+    // Lô mua về: sửa ở lô NCC.
+    assert_eq!(
+        lots.set_dates(g1, fx.today, None, &maker).await.unwrap(),
+        LotEditWrite::NotProduced
+    );
     let movement: (String, Decimal) = sqlx::query_as(
         "SELECT movement_type, qty_base FROM inventory_movements WHERE production_receipt_id = $1",
     )
@@ -1300,6 +1396,8 @@ async fn packaging_order_shortage_reconciliation_expiry_and_cancel(pool: PgPool)
         storage_bin_id: sp,
         completed_at: None,
         mfg_date: None,
+        expiry_date: None,
+        market_lot_code: None,
         package_count: None,
         materials,
         notes: None,
@@ -1356,22 +1454,115 @@ async fn packaging_order_shortage_reconciliation_expiry_and_cancel(pool: PgPool)
             },
         ]
     );
+    // Điền sẵn: HSD = min(NSX + 24 tháng, HSD bán thành phẩm).
+    let defaults = fx
+        .orders
+        .completion_defaults(order, Some(fx.today))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        defaults,
+        CompletionDefaults {
+            production_type: ProductionType::Packaging,
+            shelf_life_months: Some(24),
+            bulk_expiry_min: Some(semi_expiry),
+            mfg_date: fx.today,
+            expiry_date: Some(semi_expiry),
+            market_lot_code: None,
+        }
+    );
+    // Lệnh đang sản xuất: chỉ sửa được số lô thị trường.
+    assert_eq!(
+        fx.orders
+            .update(
+                order,
+                ProductionOrderPatch {
+                    planned_qty: Some(dec("1")),
+                    ..Default::default()
+                },
+                &maker
+            )
+            .await
+            .unwrap(),
+        OrderWrite::WrongStatus(ProductionOrderStatus::InProgress)
+    );
     let OrderWrite::Done(d) = fx
         .orders
-        .complete(
+        .update(
             order,
-            with_bin(input(vec![
-                usage("BOT", "790", "5", Some("5 chai thất lạc")),
-                usage("BOX", "790", "0", Some("210 hộp chưa dùng, trả sau")),
-            ])),
+            ProductionOrderPatch {
+                market_lot_code: Some(Some("2612A".into())),
+                ..Default::default()
+            },
             &maker,
         )
+        .await
+        .unwrap()
+    else {
+        panic!("đặt số lô thị trường");
+    };
+    assert_eq!(d.order.market_lot_code.as_deref(), Some("2612A"));
+    // HSD tự nhập không được sau HSD bán thành phẩm.
+    let usages = || {
+        vec![
+            usage("BOT", "790", "5", Some("5 chai thất lạc")),
+            usage("BOX", "790", "0", Some("210 hộp chưa dùng, trả sau")),
+        ]
+    };
+    assert_eq!(
+        rejected(
+            fx.orders
+                .complete(
+                    order,
+                    CompletionInput {
+                        expiry_date: Some(semi_expiry + Duration::days(1)),
+                        ..with_bin(input(usages()))
+                    },
+                    &maker
+                )
+                .await
+                .unwrap()
+        ),
+        [OrderProblem::ExpiryAfterBulk(semi_expiry)]
+    );
+    let OrderWrite::Done(d) = fx
+        .orders
+        .complete(order, with_bin(input(usages())), &maker)
         .await
         .unwrap()
     else {
         panic!("hoàn thành");
     };
     let receipt = d.receipt.unwrap();
+    // Số lô thị trường của lệnh chép sang lô ra.
+    let lots = PgLotRepo::new(fx.pool.clone());
+    let fg_lot = lots.find(receipt.lot.id).await.unwrap().unwrap().lot;
+    assert_eq!(fg_lot.market_lot_code.as_deref(), Some("2612A"));
+    assert_eq!(fg_lot.production_order_id, Some(order));
+    assert_eq!(
+        lots.set_dates(
+            receipt.lot.id,
+            fx.today,
+            Some(semi_expiry + Duration::days(1)),
+            &maker
+        )
+        .await
+        .unwrap(),
+        LotEditWrite::ExpiryAfterBulk(semi_expiry)
+    );
+    let LotEditWrite::Done(l) = lots
+        .set_market_lot_code(receipt.lot.id, Some("2612B".into()), &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("đổi số lô thị trường");
+    };
+    assert_eq!(l.lot.market_lot_code.as_deref(), Some("2612B"));
+    assert_eq!(
+        lots.set_market_lot_code(s1, None, &maker).await.unwrap(),
+        LotEditWrite::NotProduced
+    );
     // FG không cần QC → đã duyệt; hạn = min(NSX + 24 tháng, hạn lô bán thành phẩm).
     assert_eq!(receipt.lot.status, LotStatus::Released);
     assert_eq!(receipt.lot.expiry.unwrap().date(), semi_expiry);

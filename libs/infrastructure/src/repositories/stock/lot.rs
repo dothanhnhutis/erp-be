@@ -5,7 +5,7 @@ use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
     entities::{
-        lot_trace::{LotTrace, TraceDirection, TraceLimits},
+        lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection, TraceLimits},
         notification::{NotificationEntity, NotificationType},
         purchase_order::UserRef,
         stock::{
@@ -18,7 +18,7 @@ use domain::{
     pagination::{PageRequest, Paged},
     repositories::{
         RepoError,
-        stock::{LotFilter, LotQcWrite, LotRepo, LotSort, LotWrite},
+        stock::{LotEditWrite, LotFilter, LotQcWrite, LotRepo, LotSort, LotWrite, MarketLotFilter},
     },
 };
 use rust_decimal::Decimal;
@@ -89,7 +89,7 @@ static SELECT_LOTS: LazyLock<String> = LazyLock::new(|| {
          COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
          CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
              AS expiry_date_precision, \
-         l.mfg_date AS own_mfg_date, \
+         l.mfg_date AS own_mfg_date, l.production_order_id, l.market_lot_code, \
          vl.coa_file_id IS NOT NULL AS has_coa, \
          lv.id AS vendor_id, lv.code AS vendor_code, lv.name AS vendor_name, \
          lv.is_active AS vendor_is_active, \
@@ -147,6 +147,8 @@ struct LotRow {
     expiry_date: Option<NaiveDate>,
     expiry_date_precision: Option<String>,
     own_mfg_date: Option<NaiveDate>,
+    production_order_id: Option<Uuid>,
+    market_lot_code: Option<String>,
     has_coa: Option<bool>,
     vendor_id: Option<Uuid>,
     vendor_code: Option<String>,
@@ -218,6 +220,8 @@ impl TryFrom<LotRow> for LotRecord {
             mfg_date: r.own_mfg_date,
             expiry,
             is_expired: r.is_expired,
+            production_order_id: r.production_order_id,
+            market_lot_code: r.market_lot_code,
             qty_base: r.qty_base,
             source,
             created_at: r.created_at,
@@ -316,7 +320,13 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &LotFilter) {
         push_contains_any(
             &mut cond,
             qb,
-            &["l.lot_code", "i.code", "i.name", "vl.vendor_lot_code"],
+            &[
+                "l.lot_code",
+                "i.code",
+                "i.name",
+                "vl.vendor_lot_code",
+                "l.market_lot_code",
+            ],
             q,
         );
     }
@@ -437,6 +447,9 @@ pub(crate) async fn fetch_detail(
     }))
 }
 
+/// Trạng thái, lô NCC đang gắn, hàng, NCC của phiếu nhập, có phải lô tự sản xuất.
+type VendorLotTarget = (String, Option<Uuid>, Uuid, Option<Uuid>, bool);
+
 impl LotRepo for PgLotRepo {
     async fn list(
         &self,
@@ -485,6 +498,22 @@ impl LotRepo for PgLotRepo {
         super::trace::trace(&self.pool, lot_id, direction, TraceLimits::default()).await
     }
 
+    async fn market_lots(
+        &self,
+        filter: &MarketLotFilter,
+        page: PageRequest,
+    ) -> Result<Paged<MarketLotSummary>, RepoError> {
+        super::market_lot::list(&self.pool, filter, page).await
+    }
+
+    async fn market_lot(
+        &self,
+        code: &str,
+        item_id: Option<Uuid>,
+    ) -> Result<Option<MarketLotDetail>, RepoError> {
+        super::market_lot::detail(&self.pool, code, item_id).await
+    }
+
     async fn set_vendor_lot(
         &self,
         lot_id: Uuid,
@@ -493,8 +522,9 @@ impl LotRepo for PgLotRepo {
     ) -> Result<LotWrite<LotDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
         // NCC của phiếu nhập tạo ra lô (nếu có): lô NCC có NCC thì phải trùng.
-        let current: Option<(String, Option<Uuid>, Uuid, Option<Uuid>)> = sqlx::query_as(
-            "SELECT l.status, l.vendor_lot_id, l.item_id, gr.vendor_id \
+        let current: Option<VendorLotTarget> = sqlx::query_as(
+            "SELECT l.status, l.vendor_lot_id, l.item_id, gr.vendor_id, \
+                    l.production_order_id IS NOT NULL \
              FROM lots l \
              LEFT JOIN goods_receipt_lines grl ON grl.lot_id = l.id \
              LEFT JOIN goods_receipts gr ON gr.id = grl.gr_id \
@@ -504,9 +534,12 @@ impl LotRepo for PgLotRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let Some((status, current_vendor_lot, item_id, receipt_vendor)) = current else {
+        let Some((status, current_vendor_lot, item_id, receipt_vendor, produced)) = current else {
             return Ok(LotWrite::NotFound);
         };
+        if produced && vendor_lot_id.is_some() {
+            return Ok(LotWrite::ProducedLot);
+        }
 
         if current_vendor_lot != vendor_lot_id {
             if current_vendor_lot.is_some()
@@ -631,6 +664,104 @@ impl LotRepo for PgLotRepo {
             .ok_or(RepoError::NotFound)?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(LotQcWrite::Done(detail))
+    }
+
+    async fn set_dates(
+        &self,
+        lot_id: Uuid,
+        mfg_date: NaiveDate,
+        expiry_date: Option<NaiveDate>,
+        actor: &str,
+    ) -> Result<LotEditWrite<LotDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let row: Option<(Option<Uuid>, NaiveDate, Option<String>)> = sqlx::query_as(
+            "SELECT l.production_order_id, \
+                    (l.received_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE, o.production_type \
+             FROM lots l LEFT JOIN production_orders o ON o.id = l.production_order_id \
+             WHERE l.id = $1 FOR UPDATE OF l",
+        )
+        .bind(lot_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let Some((order_id, received_on, production_type)) = row else {
+            return Ok(LotEditWrite::NotFound);
+        };
+        let Some(order_id) = order_id else {
+            return Ok(LotEditWrite::NotProduced);
+        };
+        if mfg_date > received_on {
+            return Ok(LotEditWrite::MfgAfterReceived(received_on));
+        }
+        if let Some(e) = expiry_date {
+            if e <= mfg_date {
+                return Ok(LotEditWrite::ExpiryNotAfterMfg);
+            }
+            if production_type.as_deref() == Some("PACKAGING")
+                && let Some(bulk) = crate::repositories::production::order::semi_finished_expiries(
+                    &mut tx, order_id,
+                )
+                .await?
+                .into_iter()
+                .min()
+                && e > bulk
+            {
+                return Ok(LotEditWrite::ExpiryAfterBulk(bulk));
+            }
+        }
+        sqlx::query("UPDATE lots SET mfg_date = $2, expiry_date = $3 WHERE id = $1")
+            .bind(lot_id)
+            .bind(mfg_date)
+            .bind(expiry_date)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        let detail = fetch_detail(&mut tx, lot_id)
+            .await?
+            .ok_or(RepoError::NotFound)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(LotEditWrite::Done(detail))
+    }
+
+    async fn set_market_lot_code(
+        &self,
+        lot_id: Uuid,
+        market_lot_code: Option<String>,
+        actor: &str,
+    ) -> Result<LotEditWrite<LotDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let row: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT l.production_order_id IS NOT NULL, \
+                    EXISTS (SELECT 1 FROM stock_issue_lines gil \
+                            JOIN stock_issues gi ON gi.id = gil.issue_id \
+                            WHERE gil.lot_id = l.id AND gi.issue_type = 'SALE' \
+                              AND gi.status = 'POSTED') \
+             FROM lots l WHERE l.id = $1 FOR UPDATE OF l",
+        )
+        .bind(lot_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let Some((produced, sold)) = row else {
+            return Ok(LotEditWrite::NotFound);
+        };
+        if !produced {
+            return Ok(LotEditWrite::NotProduced);
+        }
+        if sold {
+            return Ok(LotEditWrite::AlreadySold);
+        }
+        sqlx::query("UPDATE lots SET market_lot_code = $2 WHERE id = $1")
+            .bind(lot_id)
+            .bind(market_lot_code.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        let detail = fetch_detail(&mut tx, lot_id)
+            .await?
+            .ok_or(RepoError::NotFound)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(LotEditWrite::Done(detail))
     }
 
     async fn set_retest_date(

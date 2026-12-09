@@ -10,12 +10,13 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::entities::{
     lot_trace::{
-        LotTrace, ReceiptOrigin, TraceBalance, TraceDirection, TraceDistribution, TraceLink,
-        TraceLot, TracePoRef,
+        LotTrace, MarketLotDetail, MarketLotSummary, ReceiptOrigin, TraceBalance, TraceDirection,
+        TraceDistribution, TraceLink, TraceLot, TracePoRef,
     },
     stock::{LotStatus, PartialDate},
     stock_issue::IssueType,
 };
+use domain::{pagination::PageRequest, repositories::stock::MarketLotFilter};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,6 +24,7 @@ use validator::Validate;
 
 use crate::dto::{
     auth::serialize_dt_to_3millis,
+    pagination::{normalize_search, page_request},
     production::ProductionOrderResponse,
     purchasing::{ItemRefResponse, VendorRefResponse},
     stock::{StockBinResponse, StockDocResponse, VendorLotRefResponse},
@@ -147,14 +149,16 @@ pub struct TraceLotResponse {
     pub source: Option<StockDocResponse>,
     /// Lệnh sản xuất ra lô (lô tự sản xuất).
     pub production_order_id: Option<Uuid>,
+    /// Số lô thị trường (lô tự sản xuất).
+    pub market_lot_code: Option<String>,
     pub receipt: Option<ReceiptOriginResponse>,
     pub distributions: Option<Vec<TraceDistributionResponse>>,
     pub balances: Option<Vec<TraceBalanceResponse>>,
 }
 
 impl TraceLotResponse {
-    fn new(t: TraceLot, direction: TraceDirection) -> Self {
-        let forward = direction == TraceDirection::Forward;
+    /// `outflows`: trả `distributions` + `balances` (chiều xuôi, hoặc lô gốc của số lô thị trường).
+    fn new(t: TraceLot, outflows: bool) -> Self {
         let l = t.lot;
         Self {
             id: l.id,
@@ -170,9 +174,10 @@ impl TraceLotResponse {
             qty_base: l.qty_base.normalize(),
             source: l.source.map(Into::into),
             production_order_id: t.production_order_id,
+            market_lot_code: l.market_lot_code,
             receipt: t.receipt.map(Into::into),
-            distributions: forward.then(|| t.distributions.into_iter().map(Into::into).collect()),
-            balances: forward.then(|| t.balances.into_iter().map(Into::into).collect()),
+            distributions: outflows.then(|| t.distributions.into_iter().map(Into::into).collect()),
+            balances: outflows.then(|| t.balances.into_iter().map(Into::into).collect()),
         }
     }
 }
@@ -216,11 +221,108 @@ impl From<LotTrace> for LotTraceResponse {
             lots: t
                 .lots
                 .into_iter()
-                .map(|l| TraceLotResponse::new(l, direction))
+                .map(|l| TraceLotResponse::new(l, direction == TraceDirection::Forward))
                 .collect(),
             production_orders: t.orders.into_iter().map(Into::into).collect(),
             links: t.links.into_iter().map(Into::into).collect(),
             truncated: t.truncated,
+        }
+    }
+}
+
+/// `GET /market-lots?page=&page_size=&q=&item_id=&from=&to=` (`from` / `to`: ngày sản xuất).
+#[derive(Debug, Deserialize, Validate)]
+pub struct MarketLotListQuery {
+    #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
+    pub page: Option<u32>,
+    #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
+    pub page_size: Option<u32>,
+    /// Tìm trong số lô thị trường, mã / tên hàng.
+    #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
+    pub q: Option<String>,
+    pub item_id: Option<Uuid>,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+}
+
+impl MarketLotListQuery {
+    pub fn into_filter(self) -> (MarketLotFilter, PageRequest) {
+        (
+            MarketLotFilter {
+                q: normalize_search(self.q),
+                item_id: self.item_id,
+                from: self.from,
+                to: self.to,
+            },
+            page_request(self.page, self.page_size),
+        )
+    }
+}
+
+/// `GET /market-lots/{code}?item_id=`
+#[derive(Debug, Deserialize, Validate)]
+pub struct MarketLotQuery {
+    pub item_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarketLotSummaryResponse {
+    pub market_lot_code: String,
+    pub item: ItemRefResponse,
+    /// Số lô nội bộ (mẻ).
+    pub batch_count: i64,
+    pub produced_qty_base: Decimal,
+    pub on_hand_qty_base: Decimal,
+    pub sold_qty_base: Decimal,
+    pub first_mfg_date: Option<NaiveDate>,
+    pub last_mfg_date: Option<NaiveDate>,
+}
+
+impl From<MarketLotSummary> for MarketLotSummaryResponse {
+    fn from(s: MarketLotSummary) -> Self {
+        Self {
+            market_lot_code: s.market_lot_code,
+            item: s.item.into(),
+            batch_count: s.batch_count,
+            produced_qty_base: s.produced_qty_base,
+            on_hand_qty_base: s.on_hand_qty_base,
+            sold_qty_base: s.sold_qty_base,
+            first_mfg_date: s.first_mfg_date,
+            last_mfg_date: s.last_mfg_date,
+        }
+    }
+}
+
+/// Chi tiết số lô thị trường: `trace` = truy ngược từ mọi lô dùng số này. Lô gốc (`depth` = 0)
+/// = các mẻ, có `distributions` (đã xuất ra ngoài) + `balances` (tồn); lô sâu hơn: null.
+#[derive(Debug, Serialize)]
+pub struct MarketLotDetailResponse {
+    pub market_lot_code: String,
+    /// Một dòng mỗi mặt hàng dùng số này.
+    pub summaries: Vec<MarketLotSummaryResponse>,
+    pub trace: LotTraceResponse,
+}
+
+impl MarketLotDetailResponse {
+    pub fn new(code: String, d: MarketLotDetail) -> Self {
+        let t = d.trace;
+        Self {
+            market_lot_code: code,
+            summaries: d.summaries.into_iter().map(Into::into).collect(),
+            trace: LotTraceResponse {
+                direction: t.direction,
+                lots: t
+                    .lots
+                    .into_iter()
+                    .map(|l| {
+                        let root = l.depth == 0;
+                        TraceLotResponse::new(l, root)
+                    })
+                    .collect(),
+                production_orders: t.orders.into_iter().map(Into::into).collect(),
+                links: t.links.into_iter().map(Into::into).collect(),
+                truncated: t.truncated,
+            },
         }
     }
 }
@@ -263,6 +365,8 @@ mod tests {
             mfg_date: NaiveDate::from_ymd_opt(2026, 12, 3),
             expiry: None,
             is_expired: false,
+            production_order_id: Some(Uuid::from_u128(4)),
+            market_lot_code: None,
             qty_base: Decimal::new(700, 1),
             source: Some(StockDocRef {
                 kind: StockDocKind::ProductionReceipt,

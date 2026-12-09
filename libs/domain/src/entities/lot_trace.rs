@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
+    item::ItemRef,
     production::ProductionOrderRecord,
     stock::{LotRecord, StockBinRef, StockDocRef},
     stock_issue::IssueType,
@@ -122,6 +123,30 @@ pub struct LotTrace {
     pub truncated: bool,
 }
 
+/// Một số lô thị trường của một mặt hàng: gom các lô tự sản xuất dùng chung số.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarketLotSummary {
+    pub market_lot_code: String,
+    pub item: ItemRef,
+    /// Số lô nội bộ (mẻ).
+    pub batch_count: i64,
+    /// Lượng nhập kho thành phẩm (ròng, trừ phần đã đảo).
+    pub produced_qty_base: Decimal,
+    pub on_hand_qty_base: Decimal,
+    /// Đã xuất bán (ròng).
+    pub sold_qty_base: Decimal,
+    pub first_mfg_date: Option<NaiveDate>,
+    pub last_mfg_date: Option<NaiveDate>,
+}
+
+/// Tra cứu một số lô thị trường: tổng theo hàng + truy ngược từ mọi lô dùng số này (các lô gốc,
+/// cấp 0, có thêm `distributions` và `balances`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarketLotDetail {
+    pub summaries: Vec<MarketLotSummary>,
+    pub trace: LotTrace,
+}
+
 /// Duyệt đồ thị theo từng cấp. Mỗi vòng: lấy liên kết của [`frontier`](Self::frontier) rồi
 /// [`absorb`](Self::absorb); hết khi frontier rỗng. Lô đã gặp không duyệt lại (gộp nút).
 #[derive(Debug, Clone)]
@@ -147,13 +172,20 @@ pub struct TraceGraph {
 
 impl TraceWalk {
     pub fn new(root: Uuid, direction: TraceDirection, limits: TraceLimits) -> Self {
+        Self::with_roots(vec![root], direction, limits)
+    }
+
+    /// Nhiều lô gốc (cùng cấp 0), vd mọi lô của một số lô thị trường. Lô trùng chỉ giữ một.
+    pub fn with_roots(roots: Vec<Uuid>, direction: TraceDirection, limits: TraceLimits) -> Self {
+        let mut seen = HashSet::new();
+        let roots: Vec<Uuid> = roots.into_iter().filter(|id| seen.insert(*id)).collect();
         Self {
             direction,
             limits,
             level: 0,
-            seen: HashSet::from([root]),
-            lots: vec![(root, 0)],
-            frontier: vec![root],
+            seen,
+            lots: roots.iter().map(|id| (*id, 0)).collect(),
+            frontier: roots,
             links: Vec::new(),
             truncated: false,
         }

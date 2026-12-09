@@ -144,8 +144,9 @@ impl Fx {
         .unwrap();
         sqlx::query_scalar(
             "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, uom_name, \
-             conversion_factor, received_qty, storage_bin_id, lot_id, unit_cost) \
-             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $5, $6, 25000) RETURNING id",
+             conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, unit_cost) \
+             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $4::NUMERIC, $5, $6, 25000) \
+             RETURNING id",
         )
         .bind(gr)
         .bind(item)
@@ -170,8 +171,8 @@ impl Fx {
         .unwrap();
         sqlx::query_scalar(
             "INSERT INTO stock_issue_lines (issue_id, line_no, item_id, lot_id, storage_bin_id, \
-             uom_id, uom_code, uom_name, conversion_factor, qty) \
-             VALUES ($1, 1, $2, $3, $4, $5, 'KG', 'Kilôgam', 1, 1) RETURNING id",
+             uom_id, uom_code, uom_name, conversion_factor, qty, planned_qty) \
+             VALUES ($1, 1, $2, $3, $4, $5, 'KG', 'Kilôgam', 1, 1, 1) RETURNING id",
         )
         .bind(issue)
         .bind(item)
@@ -504,8 +505,8 @@ async fn lots_and_goods_receipts_enforce_status_source_and_invoice(pool: PgPool)
         .unwrap();
     let q = sqlx::query(
         "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, uom_name, \
-         conversion_factor, received_qty, storage_bin_id, lot_id) \
-         VALUES ($1, 2, $2, $3, 'KG', 'Kilôgam', 1, 1, $4, $5)",
+         conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id) \
+         VALUES ($1, 2, $2, $3, 'KG', 'Kilôgam', 1, 1, 1, $4, $5)",
     )
     .bind(gr_id)
     .bind(fx.gly)

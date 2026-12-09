@@ -1,7 +1,10 @@
 use domain::{
     errors::DomainError,
     repositories::{
-        CHK_ROLES_SYSTEM_PROTECTED, FK_ROLE_PERMISSIONS_PERMISSION, FK_USER_ROLES_ROLE, RepoError,
+        CHK_ROLE_GRANTABLE_ROLES_ACYCLIC, CHK_ROLE_GRANTABLE_ROLES_NOT_SELF,
+        CHK_ROLE_GRANTABLE_ROLES_NOT_SYSTEM, CHK_ROLES_SYSTEM_PROTECTED,
+        FK_ROLE_GRANTABLE_ROLES_GRANTABLE, FK_ROLE_PERMISSIONS_PERMISSION, FK_USER_ROLES_ROLE,
+        RepoError,
         bom::{CHK_BOM_LINES_NO_CYCLE, CHK_BOMS_APPROVER, EX_BOMS_ACTIVE_PERIOD},
         goods_receipt::{
             CHK_GOODS_RECEIPTS_INVOICE, CHK_GOODS_RECEIPTS_SELLER, CHK_GOODS_RECEIPTS_VND_RATE,
@@ -21,7 +24,7 @@ use domain::{
             CHK_PURCHASE_ORDERS_EXPECTED_DELIVERY_DATE, CHK_PURCHASE_ORDERS_VND_RATE,
             FK_PURCHASE_ORDER_LINES_ITEM, FK_PURCHASE_ORDER_LINES_UOM, FK_PURCHASE_ORDERS_VENDOR,
             FK_VENDOR_ITEMS_ITEM, FK_VENDOR_ITEMS_VENDOR, UQ_PURCHASE_ORDERS_PO_NUMBER,
-            UQ_VENDORS_CODE,
+            UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE, UQ_VENDORS_CODE,
         },
         stock::{
             CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED, CHK_STOCK_BALANCES_QTY,
@@ -187,6 +190,9 @@ impl From<RepoError> for AppError {
                     UQ_UOMS_CODE => "Mã đơn vị tính đã tồn tại",
                     UQ_ITEMS_CODE => "Mã hàng hoá đã tồn tại",
                     UQ_VENDORS_CODE => "Mã nhà cung cấp đã tồn tại",
+                    UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE => {
+                        "Mã hàng của NCC đã dùng cho hàng khác của nhà cung cấp này"
+                    }
                     // Bộ đếm cấp số tuần tự → chỉ trùng khi dữ liệu bị sửa tay.
                     UQ_PURCHASE_ORDERS_PO_NUMBER => "Số phiếu mua hàng đã tồn tại",
                     UQ_GOODS_RECEIPTS_GR_NUMBER => "Số phiếu nhập kho đã tồn tại",
@@ -208,6 +214,9 @@ impl From<RepoError> for AppError {
                 let msg = match c.as_str() {
                     FK_USER_ROLES_ROLE => ROLE_NOT_ASSIGNABLE,
                     FK_ROLE_PERMISSIONS_PERMISSION => PERMISSION_NOT_FOUND,
+                    FK_ROLE_GRANTABLE_ROLES_GRANTABLE => {
+                        "Vai trò được phép gán không tồn tại hoặc đã ngưng sử dụng"
+                    }
                     FK_ZONES_LOCATION => "Kho không tồn tại",
                     FK_BINS_ZONE => "Khu vực không tồn tại",
                     FK_ITEMS_BASE_UOM | FK_CONVERSIONS_UOM => "Đơn vị tính không tồn tại",
@@ -228,6 +237,20 @@ impl From<RepoError> for AppError {
             // phạm = lỗi code.
             RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED => {
                 AppError::Conflict(SYSTEM_ROLE_PROTECTED.into())
+            }
+            // Danh sách "vai trò được gán": lớp chặn cuối ở DB (service đã kiểm phần lớn trước).
+            RepoError::CheckViolation(c) if c == CHK_ROLE_GRANTABLE_ROLES_ACYCLIC => {
+                AppError::Validation(
+                    "Không thể cho phép gán vai trò này: sẽ tạo vòng (vai trò kia đã được gán \
+                     vai trò này, trực tiếp hoặc gián tiếp)"
+                        .into(),
+                )
+            }
+            RepoError::CheckViolation(c) if c == CHK_ROLE_GRANTABLE_ROLES_NOT_SYSTEM => {
+                AppError::Validation("Không thể cho phép gán vai trò hệ thống".into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_ROLE_GRANTABLE_ROLES_NOT_SELF => {
+                AppError::Validation("Vai trò không thể được phép gán chính nó".into())
             }
             RepoError::CheckViolation(c) if c == CHK_UOMS_SYSTEM_PROTECTED => {
                 AppError::Conflict(SYSTEM_UOM_PROTECTED.into())

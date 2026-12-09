@@ -45,7 +45,8 @@ macro_rules! define_permissions {
 define_permissions! {
     UserView          => USER_VIEW           : "Xem danh sách và chi tiết người dùng";
     UserCreate        => USER_CREATE         : "Tạo người dùng";
-    UserUpdate        => USER_UPDATE         : "Cập nhật thông tin và vai trò người dùng";
+    UserUpdate        => USER_UPDATE         : "Cập nhật thông tin người dùng";
+    UserRoleAssign    => USER_ROLE_ASSIGN    : "Gán / bỏ vai trò của người dùng (chỉ các vai trò được phép gán)";
     UserDeactivate    => USER_DEACTIVATE     : "Vô hiệu hoá / kích hoạt người dùng";
     UserSessionRevoke => USER_SESSION_REVOKE : "Xem và thu hồi phiên đăng nhập của người dùng khác";
     UserDelete        => USER_DELETE         : "Xoá người dùng";
@@ -103,6 +104,7 @@ define_permissions! {
     StockIssueUpdate => STOCK_ISSUE_UPDATE : "Sửa phiếu xuất kho nháp và các dòng";
     StockIssueDelete => STOCK_ISSUE_DELETE : "Xoá phiếu xuất kho nháp";
     StockIssuePost   => STOCK_ISSUE_POST   : "Ghi sổ và huỷ phiếu xuất kho (trừ tồn)";
+    StockIssueWeigh  => STOCK_ISSUE_WEIGH  : "Nhập số cân thực tế và xác nhận cân dòng phiếu xuất sản xuất (người xác nhận khác người cân)";
 
     StockAdjustmentView   => STOCK_ADJUSTMENT_VIEW   : "Xem phiếu điều chỉnh tồn";
     StockAdjustmentCreate => STOCK_ADJUSTMENT_CREATE : "Tạo phiếu điều chỉnh tồn (hỏng, mất, tìm thấy, hết hạn)";

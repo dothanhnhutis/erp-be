@@ -95,13 +95,15 @@ const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
 static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gil.id, gil.issue_id, gil.line_no, gil.uom_id, gil.uom_code, gil.uom_name, \
-         gil.conversion_factor, gil.qty, gil.qty_base, gil.notes, gil.created_at, \
-         gil.updated_at, gil.production_order_material_id AS material_id, gil.verified_at, \
-         vu.id AS verified_by_id, vu.username AS verified_by_username, \
-         vu.email AS verified_by_email, \
+         gil.conversion_factor, gil.qty, gil.qty_base, gil.planned_qty, gil.notes, \
+         gil.created_at, gil.updated_at, gil.production_order_material_id AS material_id, \
+         gil.verified_at, vu.id AS verified_by_id, vu.username AS verified_by_username, \
+         vu.email AS verified_by_email, gil.weighed_at, wu.id AS weighed_by_id, \
+         wu.username AS weighed_by_username, wu.email AS weighed_by_email, \
          {LOT_SUMMARY_COLUMNS}, {ITEM_COLUMNS}, {BIN_COLUMNS} \
          FROM stock_issue_lines gil \
          LEFT JOIN users vu ON vu.id = gil.verified_by \
+         LEFT JOIN users wu ON wu.id = gil.weighed_by \
          JOIN lots l ON l.id = gil.lot_id \
          LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
          JOIN items i ON i.id = gil.item_id \
@@ -117,21 +119,26 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
 const INSERT_LINE: &str = r#"
     INSERT INTO stock_issue_lines
         (issue_id, line_no, item_id, lot_id, storage_bin_id, uom_id, uom_code, uom_name,
-         conversion_factor, qty, notes, production_order_material_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         conversion_factor, qty, notes, production_order_material_id, planned_qty)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $10)
 "#;
 
 /// Đổi đơn vị thì đổi cả bản chụp (`$3`–`$6` cùng có hoặc cùng NULL). `$8` = có đổi ghi chú
-/// không (giá trị NULL = xoá). Đổi đơn vị / số lượng → phải kiểm cân lại.
+/// không (giá trị NULL = xoá). Kho đổi đơn vị / số lượng → SL công thức mới, bỏ số cân + xác nhận
+/// (số ghi sổ quay về SL kho lập).
 const UPDATE_LINE: &str = r#"
     UPDATE stock_issue_lines
     SET verified_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN verified_by END,
         verified_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN verified_at END,
+        weighed_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN weighed_by END,
+        weighed_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN weighed_at END,
         uom_id = COALESCE($3::UUID, uom_id),
         uom_code = COALESCE($4::VARCHAR, uom_code),
         uom_name = COALESCE($5::VARCHAR, uom_name),
         conversion_factor = COALESCE($6::NUMERIC, conversion_factor),
-        qty = COALESCE($7::NUMERIC, qty),
+        planned_qty = COALESCE($7::NUMERIC, planned_qty),
+        qty = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN qty
+                   ELSE COALESCE($7::NUMERIC, planned_qty) END,
         notes = CASE WHEN $8::BOOLEAN THEN $9::TEXT ELSE notes END
     WHERE id = $2 AND issue_id = $1
 "#;
@@ -284,6 +291,7 @@ struct LineRow {
     conversion_factor: Decimal,
     qty: Decimal,
     qty_base: Decimal,
+    planned_qty: Decimal,
     notes: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -292,6 +300,10 @@ struct LineRow {
     verified_by_id: Option<Uuid>,
     verified_by_username: Option<String>,
     verified_by_email: Option<String>,
+    weighed_at: Option<DateTime<Utc>>,
+    weighed_by_id: Option<Uuid>,
+    weighed_by_username: Option<String>,
+    weighed_by_email: Option<String>,
     #[sqlx(flatten)]
     lot: LotSummaryCols,
     #[sqlx(flatten)]
@@ -316,7 +328,10 @@ impl TryFrom<LineRow> for StockIssueLineRecord {
             conversion_factor: r.conversion_factor,
             qty: r.qty,
             qty_base: r.qty_base,
+            planned_qty: r.planned_qty,
             material_id: r.material_id,
+            weighed_by: user_ref(r.weighed_by_id, r.weighed_by_username, r.weighed_by_email),
+            weighed_at: r.weighed_at,
             verified_by: user_ref(
                 r.verified_by_id,
                 r.verified_by_username,
@@ -462,28 +477,26 @@ struct LockedIssue {
     issue_type: IssueType,
     at: DateTime<Utc>,
     order_id: Option<Uuid>,
-    created_by: Uuid,
 }
 
-type LockedIssueRow = (String, String, String, DateTime<Utc>, Option<Uuid>, Uuid);
+type LockedIssueRow = (String, String, String, DateTime<Utc>, Option<Uuid>);
 
 async fn lock_issue(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedIssue>, RepoError> {
     let row: Option<LockedIssueRow> = sqlx::query_as(
-        "SELECT status, issue_number, issue_type, issued_at, production_order_id, created_by \
+        "SELECT status, issue_number, issue_type, issued_at, production_order_id \
          FROM stock_issues WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
-    row.map(|(status, number, issue_type, at, order_id, created_by)| {
+    row.map(|(status, number, issue_type, at, order_id)| {
         Ok(LockedIssue {
             status: StockDocStatus::from_str(&status)?,
             number,
             issue_type: IssueType::from_str(&issue_type)?,
             at,
             order_id,
-            created_by,
         })
     })
     .transpose()
@@ -658,6 +671,8 @@ impl Planned {
 
 /// Kiểm tra hàng / lô / vị trí / đơn vị của dòng rồi chọn (lô, vị trí) theo FEFO tại thời điểm
 /// `at`, sau khi trừ phần `used` đã xếp. Không đổi `used`.
+/// `require_lot`: thêm dòng thật → hàng theo lô phải chỉ rõ lô; gợi ý → được chọn lô theo FEFO
+/// (người dùng xem rồi gửi lại kèm lô).
 async fn plan_line(
     conn: &mut PgConnection,
     issue_type: IssueType,
@@ -665,6 +680,7 @@ async fn plan_line(
     at: DateTime<Utc>,
     line: &NewIssueLine,
     used: &Used,
+    require_lot: bool,
 ) -> Result<Result<Planned, IssueLineRejection>, RepoError> {
     use IssueLineRejection::*;
     let date = vn_date(at);
@@ -681,7 +697,7 @@ async fn plan_line(
         is_lot_managed: row.is_lot_managed,
         base_uom_id: row.base_uom_id,
     };
-    if item.is_lot_managed && line.lot_id.is_none() {
+    if require_lot && item.is_lot_managed && line.lot_id.is_none() {
         return Ok(Err(LotRequired));
     }
     if let Some(lot_id) = line.lot_id {
@@ -875,7 +891,7 @@ async fn plan_lines(
             }
         };
         let order_id = order.map(|o| o.id);
-        let planned = match plan_line(conn, issue_type, order_id, at, line, &used).await? {
+        let planned = match plan_line(conn, issue_type, order_id, at, line, &used, true).await? {
             Ok(p) => p,
             Err(r) => {
                 rejected.push((no, r));
@@ -953,6 +969,7 @@ struct PostLine {
     storage_bin_id: Uuid,
     qty_base: Decimal,
     material_id: Option<Uuid>,
+    weighed: bool,
     verified: bool,
 }
 
@@ -1032,7 +1049,7 @@ async fn suggest_line(
     line: &NewIssueLine,
     used: &mut Used,
 ) -> Result<Result<PickOutcome, IssueLineRejection>, RepoError> {
-    let planned = match plan_line(conn, issue_type, order_id, at, line, used).await? {
+    let planned = match plan_line(conn, issue_type, order_id, at, line, used, false).await? {
         Ok(p) => p,
         Err(r) => return Ok(Err(r)),
     };
@@ -1253,10 +1270,10 @@ impl StockIssueRepo for PgStockIssueRepo {
         Ok(IssueWrite::Done(()))
     }
 
-    async fn add_line(
+    async fn add_lines(
         &self,
         issue_id: Uuid,
-        line: NewIssueLine,
+        lines: Vec<NewIssueLine>,
         actor: &str,
     ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
@@ -1285,7 +1302,7 @@ impl StockIssueRepo for PgStockIssueRepo {
             locked.issue_type,
             order.as_ref(),
             locked.at,
-            std::slice::from_ref(&line),
+            &lines,
             used,
             line_no,
         )
@@ -1299,6 +1316,15 @@ impl StockIssueRepo for PgStockIssueRepo {
         let detail = refetch(&mut tx, issue_id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(IssueWrite::Done(detail))
+    }
+
+    async fn add_line(
+        &self,
+        issue_id: Uuid,
+        line: NewIssueLine,
+        actor: &str,
+    ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+        self.add_lines(issue_id, vec![line], actor).await
     }
 
     async fn update_line(
@@ -1399,7 +1425,8 @@ impl StockIssueRepo for PgStockIssueRepo {
         };
         let lines: Vec<PostLine> = sqlx::query_as(
             "SELECT id, line_no, lot_id, storage_bin_id, qty_base, \
-             production_order_material_id AS material_id, verified_by IS NOT NULL AS verified \
+             production_order_material_id AS material_id, weighed_by IS NOT NULL AS weighed, \
+             verified_by IS NOT NULL AS verified \
              FROM stock_issue_lines WHERE issue_id = $1 ORDER BY line_no",
         )
         .bind(id)
@@ -1414,6 +1441,8 @@ impl StockIssueRepo for PgStockIssueRepo {
             for l in &lines {
                 if l.material_id.is_none() {
                     rejected.push((l.line_no, IssueLineRejection::MaterialRequired));
+                } else if order.production_type == ProductionType::Compounding && !l.weighed {
+                    rejected.push((l.line_no, IssueLineRejection::NotWeighed));
                 } else if order.production_type == ProductionType::Compounding && !l.verified {
                     rejected.push((l.line_no, IssueLineRejection::NotVerified));
                 }
@@ -1516,6 +1545,88 @@ impl StockIssueRepo for PgStockIssueRepo {
         Ok(IssueWrite::Done(detail))
     }
 
+    async fn weigh_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
+        qty: Decimal,
+        actor: &str,
+    ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let locked = match lock_draft(&mut tx, issue_id).await? {
+            Ok(locked) => locked,
+            Err(w) => return Ok(retype(w)),
+        };
+        let Some(order_id) = locked.order_id else {
+            return Ok(IssueWrite::LinesRejected(vec![(
+                0,
+                IssueLineRejection::WeighNotAllowed,
+            )]));
+        };
+        let line: Option<(i32, Uuid, Uuid, Decimal)> = sqlx::query_as(
+            "SELECT line_no, lot_id, storage_bin_id, conversion_factor FROM stock_issue_lines \
+             WHERE id = $2 AND issue_id = $1",
+        )
+        .bind(issue_id)
+        .bind(line_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let Some((line_no, lot_id, bin_id, factor)) = line else {
+            return Ok(IssueWrite::LineNotFound);
+        };
+        let qty_base = (qty * factor).round_dp(6);
+        if qty_base <= Decimal::ZERO {
+            return Ok(IssueWrite::LinesRejected(vec![(
+                line_no,
+                IssueLineRejection::FactorTooPrecise,
+            )]));
+        }
+        // Còn dùng được tại (lô, vị trí): tồn − phần mọi lệnh giữ + phần lệnh này giữ − dòng khác
+        // của phiếu cùng (lô, vị trí).
+        let available: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT sb.qty_base - sb.reserved_qty_base FROM stock_balances sb \
+                              WHERE sb.lot_id = $1 AND sb.storage_bin_id = $2), 0) \
+                  + COALESCE((SELECT sum(r.qty_base) FROM stock_reservations r \
+                              WHERE r.production_order_id = $3 AND r.lot_id = $1 \
+                                AND r.storage_bin_id = $2 AND r.status = 'ACTIVE'), 0) \
+                  - COALESCE((SELECT sum(x.qty_base) FROM stock_issue_lines x \
+                              WHERE x.issue_id = $4 AND x.id <> $5 AND x.lot_id = $1 \
+                                AND x.storage_bin_id = $2), 0)",
+        )
+        .bind(lot_id)
+        .bind(bin_id)
+        .bind(order_id)
+        .bind(issue_id)
+        .bind(line_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        if qty_base > available {
+            return Ok(IssueWrite::LinesRejected(vec![(
+                line_no,
+                IssueLineRejection::NotEnoughStock {
+                    available: available.max(Decimal::ZERO).normalize(),
+                },
+            )]));
+        }
+        sqlx::query(
+            "UPDATE stock_issue_lines SET qty = $2, weighed_by = $3, weighed_at = now(), \
+             verified_by = NULL, verified_at = NULL WHERE id = $1",
+        )
+        .bind(line_id)
+        .bind(qty)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+
+        let detail = refetch(&mut tx, issue_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(IssueWrite::Done(detail))
+    }
+
     async fn verify_line(
         &self,
         issue_id: Uuid,
@@ -1528,22 +1639,30 @@ impl StockIssueRepo for PgStockIssueRepo {
             Ok(locked) => locked,
             Err(w) => return Ok(retype(w)),
         };
-        let line_no: Option<i32> = sqlx::query_scalar(
-            "SELECT line_no FROM stock_issue_lines WHERE id = $2 AND issue_id = $1",
+        if locked.order_id.is_none() {
+            return Ok(IssueWrite::LinesRejected(vec![(
+                0,
+                IssueLineRejection::WeighNotAllowed,
+            )]));
+        }
+        let line: Option<(i32, Option<Uuid>)> = sqlx::query_as(
+            "SELECT line_no, weighed_by FROM stock_issue_lines WHERE id = $2 AND issue_id = $1",
         )
         .bind(issue_id)
         .bind(line_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let Some(line_no) = line_no else {
+        let Some((line_no, weighed_by)) = line else {
             return Ok(IssueWrite::LineNotFound);
         };
-        if locked.created_by == user_id {
-            return Ok(IssueWrite::LinesRejected(vec![(
-                line_no,
-                IssueLineRejection::VerifierIsCreator,
-            )]));
+        let rejection = match weighed_by {
+            None => Some(IssueLineRejection::NotWeighed),
+            Some(w) if w == user_id => Some(IssueLineRejection::VerifierIsWeigher),
+            Some(_) => None,
+        };
+        if let Some(r) = rejection {
+            return Ok(IssueWrite::LinesRejected(vec![(line_no, r)]));
         }
         sqlx::query(
             "UPDATE stock_issue_lines SET verified_by = $2, verified_at = now() WHERE id = $1",

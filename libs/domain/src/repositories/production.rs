@@ -77,6 +77,7 @@ pub struct NewProductionOrder {
     pub bom_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
     pub batch_no: Option<String>,
+    pub market_lot_code: Option<String>,
     pub planned_qty: Decimal,
     pub uom_id: Option<Uuid>,
     pub planned_start: NaiveDate,
@@ -85,11 +86,13 @@ pub struct NewProductionOrder {
     pub created_by: Uuid,
 }
 
-/// `None` = giữ nguyên. Chỉ lệnh nháp.
+/// `None` = giữ nguyên. Lệnh nháp: mọi trường. Lệnh đã phát / đang SX: chỉ `market_lot_code`.
 #[derive(Debug, Clone, Default)]
 pub struct ProductionOrderPatch {
     pub bom_id: Option<Uuid>,
     pub batch_no: Option<String>,
+    /// `Some(None)` = xoá.
+    pub market_lot_code: Option<Option<String>>,
     pub planned_qty: Option<Decimal>,
     pub uom_id: Option<Uuid>,
     pub planned_start: Option<NaiveDate>,
@@ -99,6 +102,11 @@ pub struct ProductionOrderPatch {
 
 impl ProductionOrderPatch {
     pub fn is_empty(&self) -> bool {
+        self.market_lot_code.is_none() && self.only_market_lot_code()
+    }
+
+    /// Không đổi trường nào ngoài số lô thị trường.
+    pub fn only_market_lot_code(&self) -> bool {
         self.bom_id.is_none()
             && self.batch_no.is_none()
             && self.planned_qty.is_none()
@@ -145,6 +153,10 @@ pub struct CompletionInput {
     pub completed_at: Option<DateTime<Utc>>,
     /// NSX; vắng → ngày (giờ VN) của thời điểm nhập kho.
     pub mfg_date: Option<NaiveDate>,
+    /// HSD tự nhập; vắng → tính theo hạn dùng của hàng (+ HSD bán thành phẩm với chiết rót).
+    pub expiry_date: Option<NaiveDate>,
+    /// Số lô thị trường; vắng → lấy của lệnh.
+    pub market_lot_code: Option<String>,
     /// Số thùng tạo cho lô ra (chia đều, thùng cuối nhận phần lẻ).
     pub package_count: Option<i32>,
     pub materials: Vec<MaterialUsage>,
@@ -276,14 +288,29 @@ pub enum OrderProblem {
     },
     /// NSX sau ngày nhập kho.
     MfgDateAfterCompletion,
-    /// Hạn dùng tính ra không sau NSX (lô bán thành phẩm đã hết hạn tại NSX).
+    /// Hạn dùng (tính ra / tự nhập) không sau NSX.
     ExpiryNotAfterMfg(NaiveDate),
+    /// Chiết rót: HSD tự nhập sau HSD sớm nhất của các lô bán thành phẩm đã dùng.
+    ExpiryAfterBulk(NaiveDate),
     /// Thời điểm nhập kho trước lần xuất nguyên vật liệu cuối.
     CompletedBeforeLastIssue,
     /// Huỷ: còn nguyên vật liệu đã xuất chưa trả (mã hàng, lượng ròng).
     MaterialsNotReturned(Vec<(String, Decimal)>),
     /// Thùng: số thùng vượt số lượng / quá nhiều.
     InvalidPackageCount,
+}
+
+/// Giá trị điền sẵn cho hộp thoại hoàn thành.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionDefaults {
+    pub production_type: ProductionType,
+    pub shelf_life_months: Option<i32>,
+    /// HSD sớm nhất của các lô bán thành phẩm đã xuất ròng cho lệnh.
+    pub bulk_expiry_min: Option<NaiveDate>,
+    pub mfg_date: NaiveDate,
+    /// HSD tính theo `mfg_date`.
+    pub expiry_date: Option<NaiveDate>,
+    pub market_lot_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +413,13 @@ pub trait ProductionOrderRepo: Send + Sync {
         reason: String,
         actor: &str,
     ) -> impl Future<Output = Result<OrderWrite<ProductionOrderDetail>, RepoError>> + Send;
+
+    /// Giá trị điền sẵn khi hoàn thành (NSX vắng → hôm nay giờ VN). `None` = không có lệnh.
+    fn completion_defaults(
+        &self,
+        id: Uuid,
+        mfg_date: Option<NaiveDate>,
+    ) -> impl Future<Output = Result<Option<CompletionDefaults>, RepoError>> + Send;
 
     /// IN_PROGRESS → COMPLETED: nhập lô ra (`PRODUCTION_IN`), nhả phần còn giữ. Lô cần QC →
     /// QUARANTINE + thông báo chờ kiểm nghiệm.

@@ -7,8 +7,10 @@ use domain::{
     pagination::{PageRequest, SortKey, SortOrder},
     permissions::{SUPER_ADMIN, codes},
     repositories::{
-        CHK_ROLES_SYSTEM_PROTECTED, FK_ROLE_PERMISSIONS_PERMISSION, NewRole, RepoError,
-        RoleAdminRepo, RoleDeletion, RoleFilter, RolePatch, RoleSort,
+        CHK_ROLE_GRANTABLE_ROLES_ACYCLIC, CHK_ROLE_GRANTABLE_ROLES_NOT_SELF,
+        CHK_ROLE_GRANTABLE_ROLES_NOT_SYSTEM, CHK_ROLES_SYSTEM_PROTECTED,
+        FK_ROLE_GRANTABLE_ROLES_GRANTABLE, FK_ROLE_PERMISSIONS_PERMISSION, NewRole, RepoError,
+        RoleAdminRepo, RoleDeletion, RoleFilter, RolePatch, RoleRepo, RoleSort,
     },
 };
 use infrastructure::{
@@ -24,7 +26,29 @@ fn new_role(name: &str, codes: &[&str]) -> NewRole {
         name: name.into(),
         description: "mô tả".into(),
         permission_codes: codes.iter().map(|c| c.to_string()).collect(),
+        grantable_role_ids: vec![],
     }
+}
+
+/// Thay danh sách vai trò được gán của `role`.
+async fn allow(repo: &PgRoleRepo, role: Uuid, ids: &[Uuid]) -> Result<(), RepoError> {
+    repo.update(
+        role,
+        RolePatch {
+            grantable_role_ids: Some(ids.to_vec()),
+            ..Default::default()
+        },
+        "TEST",
+    )
+    .await
+    .map(|_| ())
+}
+
+fn check_violation(r: Result<(), RepoError>, constraint: &str) {
+    assert!(
+        matches!(&r, Err(RepoError::CheckViolation(c)) if c == constraint),
+        "mong {constraint}, nhận {r:?}"
+    );
 }
 
 fn filter() -> RoleFilter {
@@ -309,4 +333,183 @@ async fn permission_catalog_comes_from_db(pool: PgPool) {
     let mut sorted = all.clone();
     sorted.sort_by(|a, b| a.code.cmp(&b.code));
     assert_eq!(all, sorted);
+}
+
+// ---------------------------------------------------------------- vai trò được gán
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn grantable_roles_reject_self_system_unknown_and_cycles(pool: PgPool) {
+    sync_system(&pool).await.unwrap();
+    let repo = PgRoleRepo::new(pool.clone());
+    let sa = system_role_id(&pool, SUPER_ADMIN.code)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut ids = Vec::new();
+    for name in ["A", "B", "C"] {
+        ids.push(repo.create(new_role(name, &[]), "TEST").await.unwrap().id);
+    }
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+
+    allow(&repo, a, &[b]).await.unwrap();
+    allow(&repo, b, &[c]).await.unwrap();
+    check_violation(
+        allow(&repo, b, &[c, a]).await,
+        CHK_ROLE_GRANTABLE_ROLES_ACYCLIC,
+    );
+    check_violation(
+        allow(&repo, c, &[a]).await,
+        CHK_ROLE_GRANTABLE_ROLES_ACYCLIC,
+    );
+    check_violation(
+        allow(&repo, a, &[b, a]).await,
+        CHK_ROLE_GRANTABLE_ROLES_NOT_SELF,
+    );
+    check_violation(
+        allow(&repo, c, &[sa]).await,
+        CHK_ROLE_GRANTABLE_ROLES_NOT_SYSTEM,
+    );
+    let err = allow(&repo, c, &[Uuid::now_v7()]).await.unwrap_err();
+    assert!(
+        matches!(&err, RepoError::ForeignKeyViolation(c) if c == FK_ROLE_GRANTABLE_ROLES_GRANTABLE),
+        "{err:?}"
+    );
+
+    // Lỗi → rollback cả lệnh: danh sách cũ còn nguyên.
+    let b_rec = repo.find(b).await.unwrap().unwrap();
+    assert_eq!(
+        b_rec
+            .grantable_roles
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        [c]
+    );
+    // Cạnh giữ nguyên không đổi created_at; A → C (bắc cầu sẵn qua B) vẫn hợp lệ.
+    let before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT created_at FROM role_grantable_roles WHERE role_id = $1 AND grantable_role_id = $2",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    allow(&repo, a, &[b, c]).await.unwrap();
+    let after: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT created_at FROM role_grantable_roles WHERE role_id = $1 AND grantable_role_id = $2",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
+    let names: Vec<String> = repo
+        .find(a)
+        .await
+        .unwrap()
+        .unwrap()
+        .grantable_roles
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(names, ["B", "C"]);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn grantable_closure_is_transitive_from_active_roles(pool: PgPool) {
+    sync_system(&pool).await.unwrap();
+    let repo = PgRoleRepo::new(pool.clone());
+    let lead = repo
+        .create(new_role("Trưởng phòng NS", &[]), "TEST")
+        .await
+        .unwrap()
+        .id;
+    let hr = repo
+        .create(new_role("Nhân sự", &[]), "TEST")
+        .await
+        .unwrap()
+        .id;
+    let prod = repo
+        .create(new_role("Sản xuất", &[]), "TEST")
+        .await
+        .unwrap()
+        .id;
+    allow(&repo, lead, &[hr]).await.unwrap();
+    allow(&repo, hr, &[prod]).await.unwrap();
+    let boss = insert_user(&pool, "lead@erp.vn").await;
+    assign(&pool, boss, lead).await;
+    let worker = insert_user(&pool, "hr@erp.vn").await;
+    assign(&pool, worker, hr).await;
+
+    let sorted = |mut v: Vec<Uuid>| {
+        v.sort();
+        v
+    };
+    assert_eq!(
+        sorted(repo.find_grantable_role_ids(boss).await.unwrap()),
+        sorted(vec![hr, prod])
+    );
+    assert_eq!(repo.find_grantable_role_ids(worker).await.unwrap(), [prod]);
+    assert_eq!(repo.find_role_ids_for_user(worker).await.unwrap(), [hr]);
+    assert!(!repo.is_super_admin(boss).await.unwrap());
+
+    // Vai trò trung gian ngưng vẫn dẫn tiếp; vai trò xuất phát ngưng → mất phạm vi.
+    let deactivate = |id: Uuid| {
+        let repo = repo.clone();
+        async move {
+            repo.update(
+                id,
+                RolePatch {
+                    status: Some(RoleStatus::Deactivated),
+                    ..Default::default()
+                },
+                "TEST",
+            )
+            .await
+            .unwrap();
+        }
+    };
+    deactivate(hr).await;
+    assert_eq!(
+        sorted(repo.find_grantable_role_ids(boss).await.unwrap()),
+        sorted(vec![hr, prod])
+    );
+    assert!(
+        repo.find_grantable_role_ids(worker)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let options = repo.list_active_roles(Some(&[hr, prod])).await.unwrap();
+    assert_eq!(options.iter().map(|o| o.id).collect::<Vec<_>>(), [prod]);
+    deactivate(lead).await;
+    assert!(repo.find_grantable_role_ids(boss).await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn deleting_role_removes_its_grantable_edges(pool: PgPool) {
+    let repo = PgRoleRepo::new(pool.clone());
+    let (a, b, c) = (
+        repo.create(new_role("A", &[]), "TEST").await.unwrap().id,
+        repo.create(new_role("B", &[]), "TEST").await.unwrap().id,
+        repo.create(new_role("C", &[]), "TEST").await.unwrap().id,
+    );
+    allow(&repo, a, &[b]).await.unwrap();
+    allow(&repo, b, &[c]).await.unwrap();
+
+    assert_eq!(repo.delete(b, "TEST").await.unwrap(), RoleDeletion::Deleted);
+    assert!(
+        repo.find(a)
+            .await
+            .unwrap()
+            .unwrap()
+            .grantable_roles
+            .is_empty()
+    );
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM role_grantable_roles")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }

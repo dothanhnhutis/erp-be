@@ -182,10 +182,14 @@ pub enum IssueLineRejection {
     MaterialItemMismatch,
     /// Chỉ xuất sản xuất mới gắn dòng định mức.
     MaterialNotAllowed,
-    /// Ghi sổ xuất cho lệnh pha chế: dòng chưa có người kiểm cân.
+    /// Ghi sổ xuất cho lệnh pha chế: dòng chưa có người xác nhận cân.
     NotVerified,
-    /// Người kiểm cân phải khác người lập phiếu (người cân).
-    VerifierIsCreator,
+    /// Ghi sổ xuất cho lệnh pha chế / xác nhận cân: dòng chưa nhập số cân thực tế.
+    NotWeighed,
+    /// Người xác nhận cân phải khác người cân.
+    VerifierIsWeigher,
+    /// Chỉ phiếu xuất sản xuất mới nhập số cân.
+    WeighNotAllowed,
 }
 
 /// Kết quả thao tác ghi trên phiếu xuất kho.
@@ -258,6 +262,14 @@ pub trait StockIssueRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<IssueWrite<()>, RepoError>> + Send;
 
+    /// Chỉ phiếu nháp: thêm nhiều dòng một lần (một transaction; một dòng sai → không thêm gì).
+    fn add_lines(
+        &self,
+        issue_id: Uuid,
+        lines: Vec<NewIssueLine>,
+        actor: &str,
+    ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
+
     /// Chỉ phiếu nháp. Có thể thêm nhiều dòng (tách theo FEFO).
     fn add_line(
         &self,
@@ -302,7 +314,19 @@ pub trait StockIssueRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
 
-    /// Ghi người kiểm cân cho dòng (phiếu nháp); phải khác người lập phiếu.
+    /// Người cân nhập số cân thực tế (theo đơn vị của dòng) cho dòng phiếu xuất sản xuất nháp:
+    /// thay `qty` (số ghi sổ), giữ `planned_qty`, xoá xác nhận cũ. Cân dư phải còn đủ tồn chưa
+    /// ai giữ (cộng phần lệnh đang giữ) tại (lô, vị trí) của dòng.
+    fn weigh_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
+        qty: Decimal,
+        actor: &str,
+    ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
+
+    /// Ghi người xác nhận cân cho dòng đã cân (phiếu nháp); phải khác người cân.
     fn verify_line(
         &self,
         issue_id: Uuid,

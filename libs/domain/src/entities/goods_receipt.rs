@@ -193,13 +193,17 @@ pub struct GoodsReceiptLineRecord {
     pub uom_code: String,
     pub uom_name: String,
     pub conversion_factor: Decimal,
+    /// SL thực nhận khi kiểm lại (vào tồn / lô).
     pub received_qty: Decimal,
     pub received_qty_base: Decimal,
+    /// SL theo hoá đơn (thành tiền, PO, hoá đơn NCC).
+    pub invoice_qty: Decimal,
+    pub invoice_qty_base: Decimal,
     pub bin: StockBinRef,
     pub vendor_lot: Option<VendorLotRef>,
     /// Giá theo đơn vị nhận, theo tiền của phiếu.
     pub unit_cost: Decimal,
-    /// `round(received_qty × unit_cost, 2)`.
+    /// `round(invoice_qty × unit_cost, 2)`.
     pub line_amount: Decimal,
     /// Phần chi phí mua của phiếu (gán lúc ghi sổ).
     pub allocated_cost: Decimal,

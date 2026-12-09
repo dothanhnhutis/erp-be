@@ -24,10 +24,10 @@ use crate::{
     dto::{
         pagination::Page,
         production::{
-            CompleteProductionOrderRequest, CreateProductionOrderRequest, MaterialShortageResponse,
-            ProductionOrderDetailResponse, ProductionOrderListQuery, ProductionOrderResponse,
-            ProductionReturnRequest, ReasonRequest, ReserveRequest, ReserveResponse,
-            UpdateProductionOrderRequest,
+            CompleteProductionOrderRequest, CompletionDefaultsQuery, CompletionDefaultsResponse,
+            CreateProductionOrderRequest, MaterialShortageResponse, ProductionOrderDetailResponse,
+            ProductionOrderListQuery, ProductionOrderResponse, ProductionReturnRequest,
+            ReasonRequest, ReserveRequest, ReserveResponse, UpdateProductionOrderRequest,
         },
         purchasing::MAX_LINES_PER_REQUEST,
     },
@@ -36,7 +36,9 @@ use crate::{
         master_data::{check_decimal, normalize_optional_text},
         stock::{
             CANCEL_REASON_REQUIRED, DATE_RANGE_INVALID, bins_counting_error, doc_status_label,
-            lot::lot_status_label, not_enough_stock_error, opening::normalize_lot_code,
+            lot::lot_status_label,
+            not_enough_stock_error,
+            opening::{normalize_lot_code, normalize_market_lot_code},
             shortfall_error, today_vn,
         },
         user_service::NOTHING_TO_UPDATE,
@@ -206,7 +208,11 @@ fn problem_message(p: &OrderProblem) -> String {
         ),
         MfgDateAfterCompletion => "NSX không được sau ngày nhập kho".into(),
         ExpiryNotAfterMfg(d) => format!(
-            "hạn dùng tính ra ({}) không sau NSX: lô bán thành phẩm đã dùng hết hạn",
+            "hạn dùng ({}) phải sau NSX (nếu là hạn tính ra: lô bán thành phẩm đã dùng hết hạn)",
+            d.format("%d/%m/%Y")
+        ),
+        ExpiryAfterBulk(d) => format!(
+            "hạn dùng không được sau hạn dùng sớm nhất của lô bán thành phẩm đã dùng ({})",
             d.format("%d/%m/%Y")
         ),
         CompletedBeforeLastIssue => {
@@ -307,6 +313,12 @@ fn batch_no(raw: Option<&str>) -> Result<Option<String>, AppError> {
     raw.map(normalize_lot_code).transpose().map(Option::flatten)
 }
 
+fn market_lot_code(raw: Option<&str>) -> Result<Option<String>, AppError> {
+    raw.map(normalize_market_lot_code)
+        .transpose()
+        .map(Option::flatten)
+}
+
 pub struct ProductionOrderService<R: ProductionOrderRepo> {
     repo: R,
 }
@@ -376,6 +388,7 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
             bom_id: req.bom_id,
             item_id: req.item_id,
             batch_no: batch_no(req.batch_no.as_deref())?,
+            market_lot_code: market_lot_code(req.market_lot_code.as_deref())?,
             planned_qty: check_decimal(req.planned_qty, QTY_LIMIT, INVALID_PLANNED_QTY)?,
             uom_id: req.uom_id,
             planned_start: req.planned_start,
@@ -406,6 +419,11 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
         let patch = ProductionOrderPatch {
             bom_id: req.bom_id,
             batch_no: batch_no(req.batch_no.as_deref())?,
+            market_lot_code: req
+                .market_lot_code
+                .as_deref()
+                .map(normalize_market_lot_code)
+                .transpose()?,
             planned_qty: req
                 .planned_qty
                 .map(|q| check_decimal(q, QTY_LIMIT, INVALID_PLANNED_QTY))
@@ -560,6 +578,20 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
         Ok(detail.into())
     }
 
+    /// Giá trị điền sẵn cho hộp thoại hoàn thành (HSD tính theo NSX, HSD bán thành phẩm…).
+    pub async fn completion_defaults(
+        &self,
+        _granted: Granted<ProductionOrderComplete>,
+        id: Uuid,
+        query: CompletionDefaultsQuery,
+    ) -> Result<CompletionDefaultsResponse, AppError> {
+        self.repo
+            .completion_defaults(id, query.mfg_date)
+            .await?
+            .map(Into::into)
+            .ok_or_else(|| AppError::NotFound(ORDER_NOT_FOUND.into()))
+    }
+
     /// IN_PROGRESS → COMPLETED: nhập lô ra, nhả phần còn giữ.
     pub async fn complete(
         &self,
@@ -591,6 +623,8 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
             storage_bin_id: req.storage_bin_id,
             completed_at: req.completed_at.map(not_future).transpose()?,
             mfg_date: req.mfg_date,
+            expiry_date: req.expiry_date,
+            market_lot_code: market_lot_code(req.market_lot_code.as_deref())?,
             package_count: req.package_count,
             materials: req
                 .materials
@@ -763,6 +797,14 @@ mod tests {
             _: &str,
         ) -> Result<OrderWrite<ProductionOrderDetail>, RepoError> {
             Ok(self.answer())
+        }
+        async fn completion_defaults(
+            &self,
+            _: Uuid,
+            _: Option<chrono::NaiveDate>,
+        ) -> Result<Option<domain::repositories::production::CompletionDefaults>, RepoError>
+        {
+            Ok(None)
         }
         async fn complete(
             &self,

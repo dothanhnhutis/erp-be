@@ -23,6 +23,8 @@ use crate::{
 
 /// Tên ràng buộc — application dịch sang thông báo tiếng Việt.
 pub const UQ_VENDORS_CODE: &str = "uq_vendors_code";
+/// Mã hàng của NCC trùng trong cùng một NCC.
+pub const UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE: &str = "uq_vendor_items_vendor_item_code";
 pub const FK_VENDOR_ITEMS_VENDOR: &str = "fk_vendor_items_vendor_id";
 pub const FK_VENDOR_ITEMS_ITEM: &str = "fk_vendor_items_item_id";
 pub const UQ_PURCHASE_ORDERS_PO_NUMBER: &str = "uq_purchase_orders_po_number";
@@ -173,6 +175,13 @@ pub enum VendorDeletion {
     HasDocuments(u64),
     /// Bảng khác còn trỏ tới.
     Referenced,
+}
+
+/// Mã / tên hàng theo cách gọi của NCC (đã chuẩn hoá: trim, rỗng → `None`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VendorItemNames {
+    pub vendor_item_code: Option<String>,
+    pub vendor_item_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,11 +362,14 @@ pub trait VendorRepo: Send + Sync {
         page: PageRequest,
     ) -> impl Future<Output = Result<Option<Paged<VendorItemRecord>>, RepoError>> + Send;
 
-    /// Thêm hàng vào danh sách (đã có → `Done { created: false }`).
+    /// Thêm hàng vào danh sách, hoặc thay mã / tên của NCC nếu đã có
+    /// (`Done { created: false }`). Mã trùng trong NCC →
+    /// `UniqueViolation(UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE)`.
     fn put_item(
         &self,
         vendor_id: Uuid,
         item_id: Uuid,
+        names: &VendorItemNames,
         actor: &str,
     ) -> impl Future<Output = Result<VendorItemWrite, RepoError>> + Send;
 

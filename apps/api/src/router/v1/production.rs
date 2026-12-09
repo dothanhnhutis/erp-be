@@ -18,9 +18,9 @@ use crate::{
             complete_production_order_handler, create_production_order_handler,
             create_production_return_handler, delete_production_order_handler,
             get_production_order_handler, list_production_orders_handler,
-            production_order_materials_handler, release_production_order_handler,
-            reserve_production_order_handler, unreserve_production_order_handler,
-            update_production_order_handler,
+            production_order_completion_defaults_handler, production_order_materials_handler,
+            release_production_order_handler, reserve_production_order_handler,
+            unreserve_production_order_handler, update_production_order_handler,
         },
     },
     state::AppState,
@@ -74,6 +74,10 @@ where
         .route(
             "/{id}/returns/{return_id}/cancel",
             post(cancel_production_return_handler),
+        )
+        .route(
+            "/{id}/completion-defaults",
+            get(production_order_completion_defaults_handler),
         )
         .route("/{id}/complete", post(complete_production_order_handler))
         .route("/{id}/cancel", post(cancel_production_order_handler))

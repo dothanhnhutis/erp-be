@@ -300,6 +300,21 @@ pub struct RetestDateRequest {
     pub retest_date: Option<Option<NaiveDate>>,
 }
 
+/// `PUT /lots/{id}/dates` (lô tự sản xuất): `expiry_date` null = không có hạn.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct LotDatesRequest {
+    pub mfg_date: NaiveDate,
+    pub expiry_date: Option<NaiveDate>,
+}
+
+/// `PUT /lots/{id}/market-lot-code` (lô tự sản xuất): null / chuỗi rỗng = bỏ.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct MarketLotCodeRequest {
+    pub market_lot_code: Option<String>,
+}
+
 /// `POST /vendor-lots`. `vendor_id` vắng = mua trực tiếp / tiểu ngạch.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -636,6 +651,10 @@ pub struct LotResponse {
     /// Hạn dùng: của lô tự sản xuất, không thì theo lô NCC.
     pub expiry_date: Option<PartialDate>,
     pub is_expired: bool,
+    /// Lệnh sản xuất ra lô (lô tự sản xuất).
+    pub production_order_id: Option<Uuid>,
+    /// Số lô thị trường (lô tự sản xuất).
+    pub market_lot_code: Option<String>,
     /// Tổng tồn mọi vị trí.
     pub qty_base: Decimal,
     /// Chứng từ tạo ra lô.
@@ -665,6 +684,8 @@ impl From<LotRecord> for LotResponse {
             mfg_date: l.mfg_date,
             expiry_date: l.expiry,
             is_expired: l.is_expired,
+            production_order_id: l.production_order_id,
+            market_lot_code: l.market_lot_code,
             qty_base: l.qty_base.normalize(),
             source: l.source.map(Into::into),
             created_at: l.created_at,

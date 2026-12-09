@@ -57,6 +57,8 @@ where
             stock::create_inventory_period_routes(),
         )
         .nest("/packages", stock::create_package_routes())
+        .nest("/market-lots", stock::create_market_lot_routes())
+        .nest("/scan", stock::create_scan_routes())
         .nest("/labels", stock::create_label_routes())
         .nest(
             "/goods-receipts",

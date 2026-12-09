@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::{
-    entities::package::{LabelKind, PackageRecord, PackageScan, PrintedLabel},
+    entities::package::{LabelKind, PackageRecord, PackageScan, PrintedLabel, ScanTarget},
     repositories::RepoError,
 };
 
@@ -63,6 +63,12 @@ pub trait PackageRepo: Send + Sync {
         &self,
         package_code: &str,
     ) -> impl Future<Output = Result<Option<PackageScan>, RepoError>> + Send;
+
+    /// Nhận diện mã quét (đã chuẩn hoá viết hoa): thùng → lô → vị trí → hàng; `None` = không khớp.
+    fn resolve(
+        &self,
+        code: &str,
+    ) -> impl Future<Output = Result<Option<ScanTarget>, RepoError>> + Send;
 
     /// Thay toàn bộ thùng còn hiệu lực của lô (chưa in lần nào) bằng bộ mới; `seq_no` tiếp sau
     /// thùng đã huỷ. Lượng đã nhận của lô = tổng bút toán nhập (tồn đầu / phiếu nhập) chưa đảo.

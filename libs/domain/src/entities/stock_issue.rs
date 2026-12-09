@@ -247,11 +247,17 @@ pub struct StockIssueLineRecord {
     pub uom_code: String,
     pub uom_name: String,
     pub conversion_factor: Decimal,
+    /// Số ghi sổ: SL kho lập, hoặc số cân thực tế khi đã cân.
     pub qty: Decimal,
     pub qty_base: Decimal,
+    /// SL kho lập (theo công thức), cùng đơn vị với `qty`.
+    pub planned_qty: Decimal,
     /// Dòng định mức của lệnh sản xuất (xuất sản xuất).
     pub material_id: Option<Uuid>,
-    /// Người kiểm cân (khác người lập phiếu = người cân); sửa dòng thì phải kiểm lại.
+    /// Người nhập số cân thực tế; kho sửa dòng thì phải cân lại.
+    pub weighed_by: Option<UserRef>,
+    pub weighed_at: Option<DateTime<Utc>>,
+    /// Người xác nhận cân (khác người cân); cân lại / sửa dòng thì phải xác nhận lại.
     pub verified_by: Option<UserRef>,
     pub verified_at: Option<DateTime<Utc>>,
     pub notes: Option<String>,

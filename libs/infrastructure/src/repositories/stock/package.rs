@@ -7,13 +7,15 @@
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
+    sync::LazyLock,
 };
 
 use domain::{
     entities::{
+        item::ItemRef,
         package::{
             LabelData, LabelKind, LotStatusLabel, PackageLabel, PackageRecord, PackageScan,
-            PackageStatus, PrintedLabel, split_packages,
+            PackageStatus, PrintedLabel, ScanTarget, split_packages,
         },
         purchase_order::UserRef,
         stock::{LotStatus, StockBinRef},
@@ -33,10 +35,20 @@ use sqlx::{
     },
 };
 
-use super::{fetch_bins, ledger::create_packages, lot::fetch_detail, partial_date, user_ref};
+use super::{
+    ITEM_COLUMNS, ItemCols, fetch_bins, ledger::create_packages, lot::fetch_detail, partial_date,
+    user_ref,
+};
 use crate::{
     persistence::error::map_sqlx_error, postgres::tx::begin_as, repositories::catalog::count,
 };
+
+static FIND_ITEM: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {ITEM_COLUMNS} FROM items i JOIN uoms bu ON bu.id = i.base_uom_id \
+         WHERE i.code = $1"
+    )
+});
 
 #[derive(Clone)]
 pub struct PgPackageRepo {
@@ -77,6 +89,7 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
       AS package_total, \
      l.lot_code, l.status AS lot_status, l.received_at, i.code AS item_code, \
      i.name AS item_name, bu.code AS base_uom_code, vl.vendor_lot_code, vl.manufacturer, \
+     l.market_lot_code, \
      COALESCE(l.mfg_date, vl.mfg_date) AS mfg_date, \
      CASE WHEN l.mfg_date IS NOT NULL THEN 'DAY' ELSE vl.mfg_date_precision END \
          AS mfg_date_precision, \
@@ -99,7 +112,7 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
 
 /// Dữ liệu nhãn trạng thái QC: lần đổi sang trạng thái hiện tại lấy từ hồ sơ QC.
 const LOT_STATUS_LABELS: &str = "SELECT l.id, l.lot_code, i.code AS item_code, \
-     i.name AS item_name, l.status, vl.vendor_lot_code, \
+     i.name AS item_name, l.status, vl.vendor_lot_code, l.market_lot_code, \
      COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
      CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
          AS expiry_date_precision, \
@@ -181,6 +194,7 @@ struct PackageLabelRow {
     item_name: String,
     base_uom_code: String,
     vendor_lot_code: Option<String>,
+    market_lot_code: Option<String>,
     manufacturer: Option<String>,
     mfg_date: Option<NaiveDate>,
     mfg_date_precision: Option<String>,
@@ -197,6 +211,7 @@ struct LotStatusLabelRow {
     item_name: String,
     status: String,
     vendor_lot_code: Option<String>,
+    market_lot_code: Option<String>,
     expiry_date: Option<NaiveDate>,
     expiry_date_precision: Option<String>,
     status_at: Option<DateTime<Utc>>,
@@ -275,6 +290,52 @@ impl PackageRepo for PgPackageRepo {
         Ok(Some(PackageScan { package, lot }))
     }
 
+    async fn resolve(&self, code: &str) -> Result<Option<ScanTarget>, RepoError> {
+        if let Some(scan) = self.scan(code).await? {
+            return Ok(Some(ScanTarget::Package(Box::new(scan))));
+        }
+        let mut conn = self.pool.acquire().await.map_err(map_sqlx_error)?;
+        let lot_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM lots WHERE lot_code = $1")
+            .bind(code)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+        if let Some(lot_id) = lot_id {
+            let lot = fetch_detail(&mut conn, lot_id)
+                .await?
+                .ok_or(RepoError::NotFound)?;
+            return Ok(Some(ScanTarget::Lot(Box::new(lot))));
+        }
+        if let [location, zone, bin] = code.split('/').collect::<Vec<_>>()[..] {
+            let bin_id: Option<Uuid> = sqlx::query_scalar(
+                "SELECT sb.id FROM storage_bins sb \
+                 JOIN warehouse_zones z ON z.id = sb.zone_id \
+                 JOIN locations lo ON lo.id = z.location_id \
+                 WHERE lo.code = $1 AND z.code = $2 AND sb.code = $3",
+            )
+            .bind(location)
+            .bind(zone)
+            .bind(bin)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+            if let Some(bin_id) = bin_id
+                && let Some(bin) = fetch_bins(&mut conn, &[bin_id]).await?.remove(&bin_id)
+            {
+                return Ok(Some(ScanTarget::Bin(bin)));
+            }
+        }
+        let item: Option<ItemCols> = sqlx::query_as(FIND_ITEM.as_str())
+            .bind(code)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+        Ok(item
+            .map(ItemRef::try_from)
+            .transpose()?
+            .map(ScanTarget::Item))
+    }
+
     async fn replace(
         &self,
         lot_id: Uuid,
@@ -311,10 +372,11 @@ impl PackageRepo for PgPackageRepo {
         if printed {
             return Ok(PackageWrite::AlreadyPrinted);
         }
-        // Lượng đã nhận = bút toán nhập của lô trừ phần đã đảo (huỷ phiếu → 0).
+        // Lượng đã nhận = bút toán tạo ra lô (tồn đầu kỳ / nhập mua / nhập thành phẩm)
+        // trừ phần đã đảo (huỷ phiếu → 0).
         let received: Decimal = sqlx::query_scalar(
             "SELECT COALESCE(sum(qty_base), 0) FROM inventory_movements \
-             WHERE lot_id = $1 AND movement_type IN ('OPENING', 'RECEIPT')",
+             WHERE lot_id = $1 AND movement_type IN ('OPENING', 'RECEIPT', 'PRODUCTION_IN')",
         )
         .bind(lot_id)
         .fetch_one(&mut *tx)
@@ -422,6 +484,7 @@ impl PackageRepo for PgPackageRepo {
                         lot_code: r.lot_code,
                         lot_status: LotStatus::from_str(&r.lot_status)?,
                         vendor_lot_code: r.vendor_lot_code,
+                        market_lot_code: r.market_lot_code,
                         manufacturer: r.manufacturer,
                         mfg: partial_date(r.mfg_date, r.mfg_date_precision.as_deref())?,
                         expiry: partial_date(r.expiry_date, r.expiry_date_precision.as_deref())?,
@@ -482,6 +545,7 @@ impl PackageRepo for PgPackageRepo {
                             r.status_by_email,
                         ),
                         vendor_lot_code: r.vendor_lot_code,
+                        market_lot_code: r.market_lot_code,
                         expiry: partial_date(r.expiry_date, r.expiry_date_precision.as_deref())?,
                     };
                     labels.insert(

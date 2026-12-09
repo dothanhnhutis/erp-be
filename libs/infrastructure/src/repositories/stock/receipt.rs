@@ -129,7 +129,8 @@ const SELECT_RECEIPT: &str = "SELECT g.id, g.gr_number, g.source_type, g.seller_
 static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gl.id, gl.gr_id, gl.line_no, gl.uom_id, gl.uom_code, gl.uom_name, \
-         gl.conversion_factor, gl.received_qty, gl.received_qty_base, gl.unit_cost, \
+         gl.conversion_factor, gl.received_qty, gl.received_qty_base, gl.invoice_qty, \
+         gl.invoice_qty_base, gl.unit_cost, \
          gl.line_amount, gl.allocated_cost, gl.package_count, gl.notes, gl.created_at, \
          gl.updated_at, i.requires_qc, \
          pol.id AS po_line_id, pol.po_id, po.po_number, pol.line_no AS po_line_no, \
@@ -161,15 +162,16 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
 const INSERT_LINE: &str = r#"
     INSERT INTO goods_receipt_lines
         (gr_id, line_no, po_line_id, item_id, uom_id, uom_code, uom_name, conversion_factor,
-         received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, invoice_qty)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 "#;
 
 /// Ghi đè mọi trường sửa được của dòng (đã áp patch ở app).
 const UPDATE_LINE: &str = r#"
     UPDATE goods_receipt_lines
     SET uom_id = $3, uom_code = $4, uom_name = $5, conversion_factor = $6, received_qty = $7,
-        storage_bin_id = $8, vendor_lot_id = $9, unit_cost = $10, package_count = $11, notes = $12
+        storage_bin_id = $8, vendor_lot_id = $9, unit_cost = $10, package_count = $11, notes = $12,
+        invoice_qty = $13
     WHERE id = $2 AND gr_id = $1
 "#;
 
@@ -206,8 +208,8 @@ const SYNC_PO_STATUS: &str = r#"
       AND po.status <> t.status
 "#;
 
-/// Tổng nhận (đơn vị chính) của phiếu theo dòng PO.
-const RECEIPT_PO_QTY: &str = "SELECT po_line_id, sum(received_qty_base) FROM goods_receipt_lines \
+/// Tổng nhận theo hoá đơn (đơn vị chính) của phiếu theo dòng PO.
+const RECEIPT_PO_QTY: &str = "SELECT po_line_id, sum(invoice_qty_base) FROM goods_receipt_lines \
      WHERE gr_id = $1 AND po_line_id IS NOT NULL GROUP BY po_line_id ORDER BY po_line_id";
 
 /// Cộng `$2 ×` tổng nhận của phiếu `$1` vào số đã nhận của dòng PO.
@@ -368,6 +370,8 @@ struct LineRow {
     conversion_factor: Decimal,
     received_qty: Decimal,
     received_qty_base: Decimal,
+    invoice_qty: Decimal,
+    invoice_qty_base: Decimal,
     unit_cost: Decimal,
     line_amount: Decimal,
     allocated_cost: Decimal,
@@ -475,6 +479,8 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
             conversion_factor: r.conversion_factor,
             received_qty: r.received_qty,
             received_qty_base: r.received_qty_base,
+            invoice_qty: r.invoice_qty,
+            invoice_qty_base: r.invoice_qty_base,
             bin: r.bin.try_into()?,
             vendor_lot,
             unit_cost: r.unit_cost,
@@ -830,7 +836,7 @@ async fn check_lines(
     let mut others: HashMap<Uuid, Decimal> = HashMap::new();
     if let (Some(gr_id), false) = (scope.gr_id, po_line_ids.is_empty()) {
         others = sqlx::query_as(
-            "SELECT po_line_id, sum(received_qty_base) FROM goods_receipt_lines \
+            "SELECT po_line_id, sum(invoice_qty_base) FROM goods_receipt_lines \
              WHERE gr_id = $1 AND po_line_id = ANY($2) AND id IS DISTINCT FROM $3 \
              GROUP BY po_line_id",
         )
@@ -979,6 +985,7 @@ struct Draft {
     /// Đã biết (dòng PO, hoặc giữ bản chụp khi không đổi đơn vị) → không lấy lại.
     unit: Option<ResolvedUnit>,
     received_qty: Decimal,
+    invoice_qty: Decimal,
     bin_id: Uuid,
     vendor_lot: Option<VendorLotInput>,
     unit_cost: Decimal,
@@ -1055,6 +1062,7 @@ async fn to_drafts(
             uom_id,
             unit,
             received_qty: line.received_qty,
+            invoice_qty: line.invoice_qty.unwrap_or(line.received_qty),
             bin_id: line.storage_bin_id,
             vendor_lot: line.vendor_lot,
             unit_cost: line.unit_cost.unwrap_or(default_cost),
@@ -1174,7 +1182,7 @@ async fn vet(
             qty_base: d
                 .unit
                 .as_ref()
-                .map_or(Decimal::ZERO, |u| d.received_qty * u.factor),
+                .map_or(Decimal::ZERO, |u| d.invoice_qty * u.factor),
         })
         .collect();
     let mut rejected = check_lines(conn, header, scope, over_receipt_pct, &inputs)
@@ -1230,6 +1238,7 @@ async fn insert_draft(conn: &mut PgConnection, gr_id: Uuid, d: &Draft) -> Result
         .bind(d.unit_cost)
         .bind(d.package_count)
         .bind(d.notes.as_deref())
+        .bind(d.invoice_qty)
         .execute(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -1373,6 +1382,7 @@ async fn prefill(
                 out.lines.push(NewGrLine {
                     target: GrLineTarget::PoLine(l.id),
                     received_qty: l.remaining,
+                    invoice_qty: Some(l.remaining),
                     storage_bin_id: *bin,
                     vendor_lot: None,
                     unit_cost: None,
@@ -1401,6 +1411,7 @@ struct PostLine {
     storage_bin_id: Uuid,
     vendor_lot_id: Option<Uuid>,
     received_qty_base: Decimal,
+    invoice_qty_base: Decimal,
     line_amount: Decimal,
     package_count: Option<i32>,
 }
@@ -1747,10 +1758,11 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             Decimal,
             Option<i32>,
             Option<String>,
+            Decimal,
         )> = sqlx::query_as(
             "SELECT line_no, po_line_id, item_id, uom_id, uom_code, uom_name, conversion_factor, \
-             received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes \
-             FROM goods_receipt_lines WHERE id = $2 AND gr_id = $1",
+             received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, \
+             invoice_qty FROM goods_receipt_lines WHERE id = $2 AND gr_id = $1",
         )
         .bind(gr_id)
         .bind(line_id)
@@ -1771,6 +1783,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             unit_cost,
             package_count,
             notes,
+            invoice_qty,
         )) = current
         else {
             return Ok(GrWrite::LineNotFound);
@@ -1794,6 +1807,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                 factor,
             }),
             received_qty: patch.received_qty.unwrap_or(qty),
+            invoice_qty: patch.invoice_qty.unwrap_or(invoice_qty),
             bin_id: patch.storage_bin_id.unwrap_or(bin_id),
             vendor_lot: match patch.vendor_lot {
                 Some(v) => v,
@@ -1837,6 +1851,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             .bind(d.unit_cost)
             .bind(d.package_count)
             .bind(d.notes.as_deref())
+            .bind(d.invoice_qty)
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
@@ -1885,7 +1900,8 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         }
         let lines: Vec<PostLine> = sqlx::query_as(
             "SELECT id, line_no, po_line_id, item_id, storage_bin_id, vendor_lot_id, \
-             received_qty_base, line_amount, package_count FROM goods_receipt_lines \
+             received_qty_base, invoice_qty_base, line_amount, package_count \
+             FROM goods_receipt_lines \
              WHERE gr_id = $1 ORDER BY line_no",
         )
         .bind(id)
@@ -1909,7 +1925,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                 bin_id: l.storage_bin_id,
                 vendor_lot_id: l.vendor_lot_id,
                 po_line_id: l.po_line_id,
-                qty_base: l.received_qty_base,
+                qty_base: l.invoice_qty_base,
             })
             .collect();
         let scope = Scope {

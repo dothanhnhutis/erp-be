@@ -50,3 +50,25 @@ where
         Ok(Require(actor(parts)?.require::<P>()?))
     }
 }
+
+/// Cổng quyền thô "một trong hai": thiếu cả `A` lẫn `B` → 403 (trước khi đọc body).
+/// Dùng khi một endpoint gộp hai thao tác cần quyền khác nhau; service tự kiểm quyền của từng
+/// phần body được gửi.
+pub struct RequireAny<A: Permission, B: Permission>(std::marker::PhantomData<(A, B)>);
+
+impl<S, A, B> FromRequestParts<S> for RequireAny<A, B>
+where
+    S: Send + Sync,
+    A: Permission,
+    B: Permission,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let actor = actor(parts)?;
+        if !actor.has(B::CODE) {
+            actor.require::<A>()?;
+        }
+        Ok(RequireAny(std::marker::PhantomData))
+    }
+}

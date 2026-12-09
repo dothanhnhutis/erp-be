@@ -349,6 +349,7 @@ fn new_line(req: GrLineRequest) -> Result<NewGrLine, AppError> {
         _ => return Err(AppError::Validation(LINE_TARGET_INVALID.into())),
     };
     let received_qty = qty(req.received_qty)?;
+    let invoice_qty = req.invoice_qty.map(qty).transpose()?;
     let unit_cost = match (target, req.unit_cost) {
         (_, Some(cost)) => Some(unit_cost(cost)?),
         (GrLineTarget::Item { .. }, None) => {
@@ -357,11 +358,12 @@ fn new_line(req: GrLineRequest) -> Result<NewGrLine, AppError> {
         (GrLineTarget::PoLine(_), None) => None,
     };
     if let Some(cost) = unit_cost {
-        check_line_amount(received_qty, cost)?;
+        check_line_amount(invoice_qty.unwrap_or(received_qty), cost)?;
     }
     Ok(NewGrLine {
         target,
         received_qty,
+        invoice_qty,
         storage_bin_id: req.storage_bin_id,
         vendor_lot: vendor_lot_input(req.vendor_lot_id, req.new_vendor_lot)?,
         unit_cost,
@@ -601,14 +603,16 @@ where
             (None, None) => None,
         };
         let received_qty = req.received_qty.map(qty).transpose()?;
+        let invoice_qty = req.invoice_qty.map(qty).transpose()?;
         let unit_cost = req.unit_cost.map(unit_cost).transpose()?;
-        if let (Some(q), Some(c)) = (received_qty, unit_cost) {
+        if let (Some(q), Some(c)) = (invoice_qty, unit_cost) {
             check_line_amount(q, c)?;
         }
         let patch = GrLinePatch {
             storage_bin_id: req.storage_bin_id,
             uom_id: req.uom_id,
             received_qty,
+            invoice_qty,
             vendor_lot,
             unit_cost,
             package_count: req

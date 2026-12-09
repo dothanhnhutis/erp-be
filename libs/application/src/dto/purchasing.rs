@@ -176,6 +176,16 @@ pub struct CreateVendorRequest {
     pub notes: Option<String>,
 }
 
+/// `PUT /vendors/{id}/items/{item_id}` — thay toàn bộ mã / tên của NCC; vắng mặt / `""` = không có.
+#[derive(Debug, Default, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct PutVendorItemRequest {
+    #[validate(length(max = 100, message = "Mã hàng của NCC tối đa 100 ký tự"))]
+    pub vendor_item_code: Option<String>,
+    #[validate(length(max = 255, message = "Tên hàng của NCC tối đa 255 ký tự"))]
+    pub vendor_item_name: Option<String>,
+}
+
 /// `PATCH /vendors/{id}`. Trường vắng mặt = giữ nguyên; văn bản `""` = xoá giá trị.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -340,6 +350,10 @@ impl From<ItemRef> for ItemRefResponse {
 pub struct VendorItemResponse {
     pub vendor_id: Uuid,
     pub item: ItemRefResponse,
+    /// Mã hàng theo cách gọi của NCC.
+    pub vendor_item_code: Option<String>,
+    /// Tên hàng theo cách gọi của NCC.
+    pub vendor_item_name: Option<String>,
     /// Lúc thêm vào danh sách.
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -350,6 +364,8 @@ impl From<VendorItemRecord> for VendorItemResponse {
         Self {
             vendor_id: r.vendor_id,
             item: r.item.into(),
+            vendor_item_code: r.vendor_item_code,
+            vendor_item_name: r.vendor_item_name,
             created_at: r.created_at,
         }
     }
@@ -376,7 +392,7 @@ impl From<VendorRef> for VendorRefResponse {
     }
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct UserRefResponse {
     pub id: Uuid,
     pub username: Option<String>,

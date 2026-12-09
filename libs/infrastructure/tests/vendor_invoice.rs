@@ -375,8 +375,8 @@ impl Fx {
         .unwrap();
         let line: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_issue_lines (issue_id, line_no, item_id, lot_id, storage_bin_id, \
-             uom_id, uom_code, uom_name, conversion_factor, qty) \
-             VALUES ($1, 1, $2, $3, $4, $5, 'X', 'X', 1, $6::NUMERIC) RETURNING id",
+             uom_id, uom_code, uom_name, conversion_factor, qty, planned_qty) \
+             VALUES ($1, 1, $2, $3, $4, $5, 'X', 'X', 1, $6::NUMERIC, $6::NUMERIC) RETURNING id",
         )
         .bind(issue)
         .bind(item)
@@ -867,6 +867,7 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
                     uom_id: fx.pcs,
                 },
                 received_qty: dec("5"),
+                invoice_qty: None,
                 storage_bin_id: fx.btt,
                 vendor_lot: None,
                 unit_cost: Some(dec("100")),
@@ -1087,6 +1088,7 @@ async fn invoicing_more_than_ordered_is_a_quantity_variance(pool: PgPool) {
             lines: vec![NewGrLine {
                 target: GrLineTarget::PoLine(po_line),
                 received_qty: dec("105"),
+                invoice_qty: None,
                 storage_bin_id: fx.btt,
                 vendor_lot: None,
                 unit_cost: None,

@@ -190,6 +190,25 @@ pub fn normalize_lot_code(code: &str) -> Result<Option<String>, AppError> {
     Ok(Some(code))
 }
 
+pub const INVALID_MARKET_LOT_CODE: &str = "Số lô thị trường chỉ gồm chữ in hoa, số và . _ / - \
+     (bắt đầu bằng chữ hoặc số), tối đa 50 ký tự";
+
+/// Số lô thị trường: cùng dạng mã lô (in hoa), không cấm mẫu mã hệ thống. Trống → `None`.
+pub fn normalize_market_lot_code(code: &str) -> Result<Option<String>, AppError> {
+    let code = code.trim().to_ascii_uppercase();
+    if code.is_empty() {
+        return Ok(None);
+    }
+    let mut chars = code.chars();
+    let valid = code.chars().count() <= LOT_CODE_MAX_CHARS
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'));
+    if !valid {
+        return Err(AppError::Validation(INVALID_MARKET_LOT_CODE.into()));
+    }
+    Ok(Some(code))
+}
+
 fn check_date(date: chrono::NaiveDate) -> Result<chrono::NaiveDate, AppError> {
     if date > today_vn() {
         return Err(AppError::Validation(OPENING_DATE_IN_FUTURE.into()));

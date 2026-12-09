@@ -518,6 +518,32 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
         )]
     );
 
+    // Thêm nhiều dòng một lần: dòng sau thiếu tồn → không thêm dòng nào.
+    let bulk = fx
+        .issues
+        .add_lines(
+            draft.issue.id,
+            vec![fx.line(fx.eth, "10"), fx.line(fx.eth, "40")],
+            &fx.actor,
+        )
+        .await
+        .unwrap();
+    let rejected = issue_rejected(bulk);
+    assert!(
+        matches!(
+            rejected.as_slice(),
+            [(_, IssueLineRejection::NotEnoughStock { available })] if *available == dec("35")
+        ),
+        "{rejected:?}"
+    );
+    let lines: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM stock_issue_lines WHERE issue_id = $1")
+            .bind(draft.issue.id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(lines, 4);
+
     let IssueWrite::Done(posted) = fx.post_issue(draft.issue.id).await else {
         panic!("ghi sổ phiếu xuất");
     };
@@ -670,6 +696,16 @@ async fn issue_lines_follow_the_issue_type(pool: PgPool) {
             ),
         ]
     );
+    // Gợi ý: hàng theo lô không cần gửi lô — chọn lô theo FEFO (thêm dòng thật vẫn phải có lô).
+    let s = fx
+        .issues
+        .suggest(IssueType::Sale, None, Utc::now(), &[fx.line(fx.gly, "5")])
+        .await
+        .unwrap();
+    let o = s[0].as_ref().unwrap();
+    assert_eq!(o.short_qty_base, Decimal::ZERO);
+    assert_eq!(o.picks.len(), 1);
+    assert_eq!(o.picks[0].lot.id, lots[0]);
     // Không lấy số phiếu khi bị từ chối.
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_issues")
         .fetch_one(&fx.pool)

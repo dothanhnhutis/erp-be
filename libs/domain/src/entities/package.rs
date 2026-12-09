@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
+        item::ItemRef,
         purchase_order::UserRef,
         stock::{LotDetail, LotStatus, PartialDate, StockBinRef},
     },
@@ -123,6 +124,16 @@ pub struct PackageScan {
     pub lot: LotDetail,
 }
 
+/// Kết quả quét một mã bất kỳ trên nhãn (`GET /scan/{code}`), theo thứ tự thử: mã thùng, mã
+/// lô, đường dẫn vị trí `kho/khu/vị trí`, mã hàng.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanTarget {
+    Package(Box<PackageScan>),
+    Lot(Box<LotDetail>),
+    Bin(StockBinRef),
+    Item(ItemRef),
+}
+
 /// Dữ liệu in nhãn thùng.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageLabel {
@@ -137,6 +148,8 @@ pub struct PackageLabel {
     pub lot_code: String,
     pub lot_status: LotStatus,
     pub vendor_lot_code: Option<String>,
+    /// Số lô thị trường (lô tự sản xuất).
+    pub market_lot_code: Option<String>,
     pub manufacturer: Option<String>,
     pub mfg: Option<PartialDate>,
     pub expiry: Option<PartialDate>,
@@ -156,6 +169,7 @@ pub struct LotStatusLabel {
     pub status_at: Option<DateTime<Utc>>,
     pub status_by: Option<UserRef>,
     pub vendor_lot_code: Option<String>,
+    pub market_lot_code: Option<String>,
     pub expiry: Option<PartialDate>,
 }
 

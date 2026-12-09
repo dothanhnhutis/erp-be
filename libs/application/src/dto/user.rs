@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use domain::{
     entities::user::{User, UserStatus},
     pagination::{PageRequest, SortKey, SortOrder},
-    repositories::{RoleRef, UserFilter, UserSort, UserWithRoles},
+    repositories::{AssignedRole, RoleOption, RoleRef, UserFilter, UserSort, UserWithRoles},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -12,7 +12,10 @@ use crate::media::PublicUrls;
 use crate::dto::{
     auth::serialize_dt_to_3millis,
     avatar::AvatarResponse,
-    pagination::{SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys},
+    pagination::{
+        SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys,
+    },
+    purchasing::UserRefResponse,
 };
 
 /// Khớp cột `users.username VARCHAR(100)` (tính theo ký tự).
@@ -117,6 +120,52 @@ impl From<RoleRef> for RoleRefResponse {
     }
 }
 
+/// Vai trò user đang giữ kèm ai gán, gán lúc nào.
+#[derive(Debug, Clone, Serialize)]
+pub struct AssignedRoleResponse {
+    pub id: Uuid,
+    pub name: String,
+    /// Có giá trị = vai trò hệ thống.
+    pub code: Option<String>,
+    #[serde(serialize_with = "serialize_dt_to_3millis")]
+    pub granted_at: DateTime<Utc>,
+    /// `null` = gán trước khi có thông tin người gán, hoặc do hệ thống.
+    pub granted_by: Option<UserRefResponse>,
+}
+
+impl From<AssignedRole> for AssignedRoleResponse {
+    fn from(r: AssignedRole) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            code: r.code,
+            granted_at: r.granted_at,
+            granted_by: r.granted_by.map(Into::into),
+        }
+    }
+}
+
+/// `GET /users/assignable-roles`: vai trò actor gán được (không kèm quyền chi tiết).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RoleOptionResponse {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    /// Có giá trị = vai trò hệ thống (chỉ Super Admin thấy).
+    pub code: Option<String>,
+}
+
+impl From<RoleOption> for RoleOptionResponse {
+    fn from(r: RoleOption) -> Self {
+        Self {
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            code: r.code,
+        }
+    }
+}
+
 /// User kèm vai trò — dùng cho danh sách, chi tiết và kết quả sửa. KHÔNG có `password_hash`.
 #[derive(Debug, Clone, Serialize)]
 pub struct UserDetailResponse {
@@ -124,7 +173,7 @@ pub struct UserDetailResponse {
     pub email: String,
     pub username: Option<String>,
     pub status: UserStatus,
-    pub roles: Vec<RoleRefResponse>,
+    pub roles: Vec<AssignedRoleResponse>,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub deactivated_at: Option<DateTime<Utc>>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
