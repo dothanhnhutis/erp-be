@@ -365,6 +365,7 @@ mod tests {
             mfg_date: NaiveDate::from_ymd_opt(2026, 12, 3),
             expiry: None,
             is_expired: false,
+            expiry_extended: false,
             production_order_id: Some(Uuid::from_u128(4)),
             market_lot_code: None,
             qty_base: Decimal::new(700, 1),

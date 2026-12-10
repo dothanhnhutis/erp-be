@@ -52,6 +52,10 @@ impl PgLotRepo {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
 }
 
 /// Lô + hàng + lô NCC + người duyệt / loại + tổng tồn (`stk`) + chứng từ tạo ra lô (phiếu nhập
@@ -90,6 +94,7 @@ static SELECT_LOTS: LazyLock<String> = LazyLock::new(|| {
          CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
              AS expiry_date_precision, \
          l.mfg_date AS own_mfg_date, l.production_order_id, l.market_lot_code, \
+         l.expiry_extended, \
          vl.coa_file_id IS NOT NULL AS has_coa, \
          lv.id AS vendor_id, lv.code AS vendor_code, lv.name AS vendor_name, \
          lv.is_active AS vendor_is_active, \
@@ -149,6 +154,7 @@ struct LotRow {
     own_mfg_date: Option<NaiveDate>,
     production_order_id: Option<Uuid>,
     market_lot_code: Option<String>,
+    expiry_extended: bool,
     has_coa: Option<bool>,
     vendor_id: Option<Uuid>,
     vendor_code: Option<String>,
@@ -220,6 +226,7 @@ impl TryFrom<LotRow> for LotRecord {
             mfg_date: r.own_mfg_date,
             expiry,
             is_expired: r.is_expired,
+            expiry_extended: r.expiry_extended,
             production_order_id: r.production_order_id,
             market_lot_code: r.market_lot_code,
             qty_base: r.qty_base,
@@ -427,6 +434,7 @@ pub(crate) async fn fetch_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
+    let reevaluations = super::lot_reevaluation::fetch_reevaluations(conn, id).await?;
     Ok(Some(LotDetail {
         lot: row.try_into()?,
         balances: balances
@@ -444,11 +452,12 @@ pub(crate) async fn fetch_detail(
             .into_iter()
             .map(LotStatusEvent::try_from)
             .collect::<Result<_, _>>()?,
+        reevaluations,
     }))
 }
 
-/// Trạng thái, lô NCC đang gắn, hàng, NCC của phiếu nhập, có phải lô tự sản xuất.
-type VendorLotTarget = (String, Option<Uuid>, Uuid, Option<Uuid>, bool);
+/// Trạng thái, lô NCC đang gắn, hàng, NCC của phiếu nhập, có phải lô tự sản xuất, đã gia hạn HSD.
+type VendorLotTarget = (String, Option<Uuid>, Uuid, Option<Uuid>, bool, bool);
 
 impl LotRepo for PgLotRepo {
     async fn list(
@@ -524,7 +533,7 @@ impl LotRepo for PgLotRepo {
         // NCC của phiếu nhập tạo ra lô (nếu có): lô NCC có NCC thì phải trùng.
         let current: Option<VendorLotTarget> = sqlx::query_as(
             "SELECT l.status, l.vendor_lot_id, l.item_id, gr.vendor_id, \
-                    l.production_order_id IS NOT NULL \
+                    l.production_order_id IS NOT NULL, l.expiry_extended \
              FROM lots l \
              LEFT JOIN goods_receipt_lines grl ON grl.lot_id = l.id \
              LEFT JOIN goods_receipts gr ON gr.id = grl.gr_id \
@@ -534,7 +543,9 @@ impl LotRepo for PgLotRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let Some((status, current_vendor_lot, item_id, receipt_vendor, produced)) = current else {
+        let Some((status, current_vendor_lot, item_id, receipt_vendor, produced, extended)) =
+            current
+        else {
             return Ok(LotWrite::NotFound);
         };
         if produced && vendor_lot_id.is_some() {
@@ -542,6 +553,9 @@ impl LotRepo for PgLotRepo {
         }
 
         if current_vendor_lot != vendor_lot_id {
+            if extended {
+                return Ok(LotWrite::ExpiryExtended);
+            }
             if current_vendor_lot.is_some()
                 && LotStatus::from_str(&status)? != LotStatus::Quarantine
             {
@@ -614,6 +628,7 @@ impl LotRepo for PgLotRepo {
         {
             return Ok(LotQcWrite::Expired(expiry));
         }
+        // Lô mua về đã gia hạn: HSD của lô (đã xét ở trên) thay HSD của lô NCC.
         if action == QcAction::Release && !produced {
             let vendor_lot: Option<(bool, Option<NaiveDate>, Option<String>, bool)> =
                 match vendor_lot_id {
@@ -627,7 +642,7 @@ impl LotRepo for PgLotRepo {
             match &vendor_lot {
                 None if lot_managed => return Ok(LotQcWrite::VendorLotMissing),
                 Some((false, ..)) if lot_managed => return Ok(LotQcWrite::CoaMissing),
-                Some((_, date, precision, true)) => {
+                Some((_, date, precision, true)) if own_expiry.is_none() => {
                     if let Some(expiry) = partial_date(*date, precision.as_deref())? {
                         return Ok(LotQcWrite::Expired(expiry));
                     }

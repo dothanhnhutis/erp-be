@@ -102,8 +102,8 @@ pub enum NotificationFacts {
     },
     /// Hoá đơn NCC vẫn đang chờ duyệt.
     VendorInvoiceVariance(Box<InvoiceVarianceFacts>),
-    /// Các lô worker vừa tự chuyển sang chờ kiểm nghiệm lại mà vẫn đang chờ (theo ngày kiểm lại,
-    /// mã lô). QC đã kết luận hết → `None`.
+    /// Các lô worker vừa tự chuyển sang chờ kiểm nghiệm lại mà vẫn đang chờ (lô hết hạn trước,
+    /// rồi theo ngày tới hạn, mã lô). QC đã kết luận hết → `None`.
     LotRetestDue { lots: Vec<RetestLot> },
 }
 
@@ -113,7 +113,10 @@ pub struct RetestLot {
     pub lot_code: String,
     pub item_code: String,
     pub item_name: String,
-    pub retest_date: NaiveDate,
+    /// Hạn dùng (`expired`) hoặc ngày kiểm lại.
+    pub due_date: NaiveDate,
+    /// Chuyển vì tới hạn dùng (không phải tới ngày kiểm lại).
+    pub expired: bool,
 }
 
 /// Hoá đơn chờ duyệt trong nội dung thông báo.

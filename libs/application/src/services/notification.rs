@@ -272,15 +272,26 @@ fn retest_lot_lines(lots: &[RetestLot]) -> (String, usize) {
                           nguyên vị trí, lấy mẫu bằng phiếu xuất mẫu QC.";
     // Chừa chỗ cho dòng "… và N lô khác." + dòng việc cần làm.
     let reserve = 40 + FOOTER.chars().count();
-    let mut body = "Đã tới ngày kiểm lại, chuyển sang chờ kiểm nghiệm lại:".to_owned();
+    let mut body = if lots.iter().any(|l| l.expired) {
+        "Đã tới ngày kiểm lại / hết hạn dùng, chuyển sang chờ kiểm nghiệm lại (đánh giá lại lô \
+         hết hạn để gia hạn hoặc loại):"
+    } else {
+        "Đã tới ngày kiểm lại, chuyển sang chờ kiểm nghiệm lại:"
+    }
+    .to_owned();
     let mut listed = 0;
     for lot in lots.iter().take(MAX_LISTED_LOTS) {
         let line = format!(
-            "\n- {} · {} – {} (kiểm lại {})",
+            "\n- {} · {} – {} ({} {})",
             lot.lot_code,
             lot.item_code,
             lot.item_name,
-            lot.retest_date.format("%d/%m/%Y")
+            if lot.expired {
+                "hết hạn"
+            } else {
+                "kiểm lại"
+            },
+            lot.due_date.format("%d/%m/%Y")
         );
         if body.chars().count() + line.chars().count() > BODY_MAX_CHARS - reserve {
             break;
@@ -594,8 +605,19 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
         NotificationFacts::LotRetestDue { lots } => {
             let (body, listed) = retest_lot_lines(lots);
             let lot_codes: Vec<&str> = lots[..listed].iter().map(|l| l.lot_code.as_str()).collect();
+            let expired = lots.iter().filter(|l| l.expired).count();
+            let title = if expired == 0 {
+                format!("{} lô tới ngày kiểm lại – chờ kiểm nghiệm lại", lots.len())
+            } else if expired == lots.len() {
+                format!("{expired} lô hết hạn dùng – chờ đánh giá lại")
+            } else {
+                format!(
+                    "{} lô tới ngày kiểm lại / hết hạn dùng – chờ kiểm nghiệm lại",
+                    lots.len()
+                )
+            };
             (
-                format!("{} lô tới ngày kiểm lại – chờ kiểm nghiệm lại", lots.len()),
+                title,
                 body,
                 json!({ "lot_count": lots.len(), "lot_codes": lot_codes }),
             )
@@ -1373,12 +1395,55 @@ mod tests {
     }
 
     #[test]
+    fn retest_digest_names_expired_lots() {
+        let lot = |code: &str, expired: bool| RetestLot {
+            lot_code: code.to_owned(),
+            item_code: "NL-01".to_owned(),
+            item_name: "Glycerin".to_owned(),
+            due_date: NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+            expired,
+        };
+        let job = CreateNotificationJob::new(
+            NotificationType::LotRetestDue,
+            NotificationEntity::StockAlert,
+            Uuid::now_v7(),
+            None,
+        );
+        let n = render(
+            &job,
+            &NotificationFacts::LotRetestDue {
+                lots: vec![lot("L1", true)],
+            },
+        );
+        assert_eq!(n.title, "1 lô hết hạn dùng – chờ đánh giá lại");
+        assert!(
+            n.body
+                .contains("- L1 · NL-01 – Glycerin (hết hạn 10/12/2026)"),
+            "{}",
+            n.body
+        );
+
+        let n = render(
+            &job,
+            &NotificationFacts::LotRetestDue {
+                lots: vec![lot("L1", true), lot("L2", false)],
+            },
+        );
+        assert_eq!(
+            n.title,
+            "2 lô tới ngày kiểm lại / hết hạn dùng – chờ kiểm nghiệm lại"
+        );
+        assert!(n.body.contains("(kiểm lại 10/12/2026)"), "{}", n.body);
+    }
+
+    #[test]
     fn retest_digest_lists_lots_within_the_body_limit() {
         let lot = |i: usize, name: &str| RetestLot {
             lot_code: format!("LOT2612-{i:04}"),
             item_code: format!("NL-{i:02}"),
             item_name: name.to_owned(),
-            retest_date: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+            due_date: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+            expired: false,
         };
         let job = CreateNotificationJob::new(
             NotificationType::LotRetestDue,

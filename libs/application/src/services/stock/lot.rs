@@ -52,6 +52,8 @@ pub const LOT_NOT_PRODUCED: &str =
     "Chỉ lô tự sản xuất mới sửa được ở đây (lô mua về: sửa NSX / HSD ở lô NCC)";
 pub const LOT_EXPIRY_NOT_AFTER_MFG: &str = "Hạn dùng phải sau ngày sản xuất";
 pub const MARKET_LOT_NOT_FOUND: &str = "Không có lô nào mang số lô thị trường này";
+pub const LOT_EXPIRY_EXTENDED: &str =
+    "Lô đã được gia hạn hạn dùng qua đánh giá lại; không đổi / gỡ lô NCC được nữa";
 pub const LOT_ALREADY_SOLD: &str =
     "Lô đã có phiếu xuất bán ghi sổ; không đổi số lô thị trường được nữa";
 
@@ -116,8 +118,8 @@ fn qc_wrong_status(action: QcAction, status: LotStatus) -> AppError {
 
 fn qc_expired(expiry: PartialDate) -> AppError {
     AppError::Conflict(format!(
-        "Lô đã hết hạn (hạn dùng {expiry}); không duyệt được — loại lô, hoặc sửa hạn của lô NCC \
-         nếu nhập sai"
+        "Lô đã hết hạn (hạn dùng {expiry}); không duyệt được — dùng \"Đánh giá lại\" để gia hạn \
+         hoặc loại lô (sửa hạn của lô NCC nếu nhập sai)"
     ))
 }
 
@@ -240,6 +242,9 @@ impl<R: LotRepo> LotService<R> {
             LotWrite::QcDone => return Err(AppError::Conflict(LOT_QC_DONE.into())),
             LotWrite::ProducedLot => {
                 return Err(AppError::Conflict(PRODUCED_LOT_NO_VENDOR_LOT.into()));
+            }
+            LotWrite::ExpiryExtended => {
+                return Err(AppError::Conflict(LOT_EXPIRY_EXTENDED.into()));
             }
         };
         tracing::info!(actor = %actor.audit_id(), lot_id = %id, ?vendor_lot_id, "đã đổi lô NCC của lô");

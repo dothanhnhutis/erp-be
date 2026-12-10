@@ -105,6 +105,9 @@ pub enum DomainError {
     #[error("Loại dòng hoá đơn không hợp lệ: {0}")]
     InvalidInvoiceLineType(String),
 
+    #[error("Cách / kết quả đánh giá lại lô không hợp lệ: {0}")]
+    InvalidReevaluation(String),
+
     #[error("Password token không hợp lệ: {0}")]
     InvalidPasswordTokenType(String),
 

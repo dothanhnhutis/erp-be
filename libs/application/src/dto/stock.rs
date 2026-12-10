@@ -12,10 +12,10 @@ use domain::{
     entities::{
         item::ItemType,
         stock::{
-            BalanceRecord, CoaFile, LotBalance, LotDetail, LotRecord, LotStatus, LotStatusEvent,
-            LotSummary, MovementRecord, MovementType, PartialDate, StockBinRef, StockCard,
-            StockCardEntry, StockDocKind, StockDocRef, StockSummaryRow, StockTotals,
-            VendorLotRecord, VendorLotRef,
+            BalanceRecord, CoaFile, LotBalance, LotDetail, LotRecord, LotReevaluation, LotStatus,
+            LotStatusEvent, LotSummary, MovementRecord, MovementType, PartialDate,
+            ReevaluationMethod, ReevaluationResult, StockBinRef, StockCard, StockCardEntry,
+            StockDocKind, StockDocRef, StockSummaryRow, StockTotals, VendorLotRecord, VendorLotRef,
         },
         warehouse::BinType,
     },
@@ -306,6 +306,47 @@ pub struct RetestDateRequest {
 pub struct LotDatesRequest {
     pub mfg_date: NaiveDate,
     pub expiry_date: Option<NaiveDate>,
+}
+
+/// Số lô áp chung tối đa trong một lần đánh giá lại.
+pub const MAX_REEVALUATION_LOTS: usize = 50;
+
+/// `POST /lots/{id}/reevaluations` — multipart: các field text dưới đây + `file` (bằng chứng:
+/// COA / thư gia hạn của NCC, kết quả tự kiểm, phiếu kết quả kiểm nghiệm; PDF hoặc ảnh).
+/// - `result = PASS`: lô được duyệt lại. `new_expiry_date` bắt buộc nếu lô đã hết hạn (phải sau
+///   hôm nay và sau HSD hiện tại); `new_retest_date` tuỳ chọn.
+/// - `result = FAIL`: lô bị loại; `notes` bắt buộc, không gửi ngày mới.
+/// - `also_lot_ids`: id các lô nội bộ khác cùng lô NCC áp chung kết quả, cách nhau bằng dấu phẩy.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ReevaluateLotRequest {
+    pub method: ReevaluationMethod,
+    #[validate(length(max = 255, message = "Tên đơn vị kiểm nghiệm tối đa 255 ký tự"))]
+    pub lab_name: Option<String>,
+    #[validate(length(max = 100, message = "Số COA / số phiếu kết quả tối đa 100 ký tự"))]
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    pub result: ReevaluationResult,
+    pub new_expiry_date: Option<NaiveDate>,
+    pub new_retest_date: Option<NaiveDate>,
+    #[validate(length(max = 1000, message = "Ghi chú tối đa 1000 ký tự"))]
+    pub notes: Option<String>,
+    #[serde(default, deserialize_with = "comma_separated_uuids")]
+    #[validate(length(max = 50, message = "Áp chung tối đa 50 lô mỗi lần đánh giá lại"))]
+    pub also_lot_ids: Vec<Uuid>,
+}
+
+/// `"id1,id2"` (field text của multipart) → danh sách id; phần rỗng bị bỏ qua.
+fn comma_separated_uuids<'de, D>(d: D) -> Result<Vec<Uuid>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(d)?;
+    raw.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| Uuid::parse_str(p).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 /// `PUT /lots/{id}/market-lot-code` (lô tự sản xuất): null / chuỗi rỗng = bỏ.
@@ -651,6 +692,8 @@ pub struct LotResponse {
     /// Hạn dùng: của lô tự sản xuất, không thì theo lô NCC.
     pub expiry_date: Option<PartialDate>,
     pub is_expired: bool,
+    /// HSD đã được gia hạn qua đánh giá lại (`expiry_date` là HSD mới).
+    pub expiry_extended: bool,
     /// Lệnh sản xuất ra lô (lô tự sản xuất).
     pub production_order_id: Option<Uuid>,
     /// Số lô thị trường (lô tự sản xuất).
@@ -684,6 +727,7 @@ impl From<LotRecord> for LotResponse {
             mfg_date: l.mfg_date,
             expiry_date: l.expiry,
             is_expired: l.is_expired,
+            expiry_extended: l.expiry_extended,
             production_order_id: l.production_order_id,
             market_lot_code: l.market_lot_code,
             qty_base: l.qty_base.normalize(),
@@ -748,6 +792,8 @@ pub struct LotDetailResponse {
     pub balances: Vec<LotBalanceResponse>,
     /// Hồ sơ QC, cũ nhất trước.
     pub qc_events: Vec<LotStatusEventResponse>,
+    /// Các lần đánh giá lại, cũ nhất trước.
+    pub reevaluations: Vec<LotReevaluationResponse>,
 }
 
 impl From<LotDetail> for LotDetailResponse {
@@ -756,6 +802,49 @@ impl From<LotDetail> for LotDetailResponse {
             lot: d.lot.into(),
             balances: d.balances.into_iter().map(Into::into).collect(),
             qc_events: d.qc_events.into_iter().map(Into::into).collect(),
+            reevaluations: d.reevaluations.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Một lần đánh giá lại lô. File bằng chứng tải qua
+/// `GET /lots/{lot_id}/reevaluations/{id}/file`.
+#[derive(Debug, Serialize)]
+pub struct LotReevaluationResponse {
+    pub id: Uuid,
+    pub method: ReevaluationMethod,
+    pub lab_name: Option<String>,
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    pub result: ReevaluationResult,
+    /// HSD hiệu lực trước khi đánh giá lại (hạn dạng tháng: ngày 01).
+    pub old_expiry_date: Option<NaiveDate>,
+    /// `null` = giữ HSD cũ (hoặc không đạt).
+    pub new_expiry_date: Option<NaiveDate>,
+    pub new_retest_date: Option<NaiveDate>,
+    pub file: CoaResponse,
+    pub notes: Option<String>,
+    pub created_by: UserRefResponse,
+    #[serde(serialize_with = "serialize_dt_to_3millis")]
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<LotReevaluation> for LotReevaluationResponse {
+    fn from(r: LotReevaluation) -> Self {
+        Self {
+            id: r.id,
+            method: r.method,
+            lab_name: r.lab_name,
+            report_no: r.report_no,
+            tested_on: r.tested_on,
+            result: r.result,
+            old_expiry_date: r.old_expiry_date,
+            new_expiry_date: r.new_expiry_date,
+            new_retest_date: r.new_retest_date,
+            file: r.file.into(),
+            notes: r.notes,
+            created_by: r.created_by.into(),
+            created_at: r.created_at,
         }
     }
 }

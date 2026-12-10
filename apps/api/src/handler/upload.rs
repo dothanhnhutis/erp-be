@@ -40,6 +40,17 @@ pub async fn read_upload(
     max_bytes: usize,
     too_large: &str,
 ) -> Result<Upload, ApiError> {
+    read_upload_with_text_limit(multipart, max_bytes, too_large, MAX_TEXT_FIELD_BYTES).await
+}
+
+/// Như [`read_upload`] nhưng field text tối đa `max_text_bytes` byte (vd ghi chú 1000 ký tự
+/// tiếng Việt vượt 2 KB).
+pub async fn read_upload_with_text_limit(
+    multipart: &mut Multipart,
+    max_bytes: usize,
+    too_large: &str,
+    max_text_bytes: usize,
+) -> Result<Upload, ApiError> {
     let mut file: Option<(Option<String>, Vec<u8>)> = None;
     let mut fields = Map::new();
     while let Some(mut field) = multipart.next_field().await? {
@@ -55,8 +66,8 @@ pub async fn read_upload(
             file = Some((file_name, bytes));
             continue;
         }
-        let message = format!("Trường `{name}` tối đa {MAX_TEXT_FIELD_BYTES} byte");
-        let bytes = read_limited(&mut field, MAX_TEXT_FIELD_BYTES, &message).await?;
+        let message = format!("Trường `{name}` tối đa {max_text_bytes} byte");
+        let bytes = read_limited(&mut field, max_text_bytes, &message).await?;
         let text = String::from_utf8(bytes)
             .map_err(|_| AppError::Validation(format!("Trường `{name}` không phải UTF-8")))?;
         if fields.contains_key(&name) {

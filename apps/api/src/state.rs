@@ -23,6 +23,7 @@ use application::services::{
         count::StockCountService,
         issue::StockIssueService,
         lot::LotService,
+        lot_reevaluation::LotReevaluationService,
         opening::StockOpeningService,
         package::PackageService,
         period::InventoryPeriodService,
@@ -106,6 +107,7 @@ pub struct AppState {
     pub lot_cost_service: Arc<LotCostService<PgLotCostRepo>>,
     pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
     pub lot_service: Arc<LotService<PgLotRepo>>,
+    pub lot_reevaluation_service: Arc<LotReevaluationService<PgLotRepo, S3Storage>>,
     pub vendor_lot_service: Arc<VendorLotService<PgVendorLotRepo, S3Storage>>,
     pub stock_opening_service: Arc<StockOpeningService<PgStockOpeningRepo>>,
     pub stock_transfer_service: Arc<StockTransferService<PgStockTransferRepo>>,
@@ -213,6 +215,10 @@ impl AppState {
             pg_pool.clone(),
         )));
         let lot_service = Arc::new(LotService::new(PgLotRepo::new(pg_pool.clone())));
+        let lot_reevaluation_service = Arc::new(LotReevaluationService::new(
+            PgLotRepo::new(pg_pool.clone()),
+            S3Storage::new(&config.storage),
+        ));
         let vendor_lot_service = Arc::new(VendorLotService::new(
             PgVendorLotRepo::new(pg_pool.clone()),
             S3Storage::new(&config.storage),
@@ -288,6 +294,7 @@ impl AppState {
             lot_cost_service,
             stock_query_service,
             lot_service,
+            lot_reevaluation_service,
             vendor_lot_service,
             stock_opening_service,
             stock_transfer_service,

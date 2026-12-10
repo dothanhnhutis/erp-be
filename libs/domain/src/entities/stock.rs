@@ -230,6 +230,114 @@ pub struct LotStatusEvent {
     pub created_at: DateTime<Utc>,
 }
 
+/// Cách đánh giá lại lô (khớp CHECK `chk_lot_reevaluations_method`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReevaluationMethod {
+    /// COA mới / thư gia hạn của NCC (chỉ lô mua về).
+    VendorCoa,
+    /// Nhà máy tự kiểm nghiệm.
+    InHouse,
+    /// Gửi mẫu tới nơi kiểm nghiệm bên ngoài.
+    ExternalLab,
+}
+
+impl ReevaluationMethod {
+    pub const ALL: [ReevaluationMethod; 3] = [
+        ReevaluationMethod::VendorCoa,
+        ReevaluationMethod::InHouse,
+        ReevaluationMethod::ExternalLab,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReevaluationMethod::VendorCoa => "VENDOR_COA",
+            ReevaluationMethod::InHouse => "IN_HOUSE",
+            ReevaluationMethod::ExternalLab => "EXTERNAL_LAB",
+        }
+    }
+}
+
+impl std::str::FromStr for ReevaluationMethod {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        ReevaluationMethod::ALL
+            .into_iter()
+            .find(|t| t.as_str() == s)
+            .ok_or_else(|| DomainError::InvalidReevaluation(s.to_owned()))
+    }
+}
+
+/// Kết quả đánh giá lại (khớp CHECK `chk_lot_reevaluations_result`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReevaluationResult {
+    /// Đạt → lô được duyệt lại (kèm HSD / ngày kiểm lại mới nếu có).
+    Pass,
+    /// Không đạt → lô bị loại.
+    Fail,
+}
+
+impl ReevaluationResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReevaluationResult::Pass => "PASS",
+            ReevaluationResult::Fail => "FAIL",
+        }
+    }
+
+    /// Trạng thái lô sau khi chốt.
+    pub fn target(self) -> LotStatus {
+        match self {
+            ReevaluationResult::Pass => LotStatus::Released,
+            ReevaluationResult::Fail => LotStatus::Rejected,
+        }
+    }
+}
+
+impl std::str::FromStr for ReevaluationResult {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "PASS" => Ok(ReevaluationResult::Pass),
+            "FAIL" => Ok(ReevaluationResult::Fail),
+            _ => Err(DomainError::InvalidReevaluation(s.to_owned())),
+        }
+    }
+}
+
+/// Lô ở trạng thái này có được đánh giá lại không: đang chờ kiểm nghiệm lại, hoặc đang chờ QC
+/// mà đã hết hạn (không duyệt thường được).
+pub fn reevaluation_allowed(status: LotStatus, expired: bool) -> bool {
+    match status {
+        LotStatus::Retest => true,
+        LotStatus::Quarantine => expired,
+        LotStatus::Released | LotStatus::Rejected => false,
+    }
+}
+
+/// Một lần đánh giá lại lô (`lot_reevaluations`, chỉ ghi thêm).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotReevaluation {
+    pub id: Uuid,
+    pub lot_id: Uuid,
+    pub method: ReevaluationMethod,
+    pub lab_name: Option<String>,
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    pub result: ReevaluationResult,
+    /// HSD hiệu lực trước khi đánh giá lại (hạn dạng tháng lưu ngày 01).
+    pub old_expiry_date: Option<NaiveDate>,
+    /// `None` = giữ HSD cũ (hoặc không đạt).
+    pub new_expiry_date: Option<NaiveDate>,
+    pub new_retest_date: Option<NaiveDate>,
+    /// File bằng chứng (tải qua `GET /lots/{lot_id}/reevaluations/{id}/file`).
+    pub file: CoaFile,
+    pub notes: Option<String>,
+    pub created_by: UserRef,
+    pub created_at: DateTime<Utc>,
+}
+
 /// Loại bút toán sổ kho (khớp CHECK `chk_inventory_movements_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -494,6 +602,9 @@ pub struct LotRecord {
     /// Hạn dùng: của lô tự sản xuất, không thì theo lô NCC.
     pub expiry: Option<PartialDate>,
     pub is_expired: bool,
+    /// HSD đã được gia hạn qua đánh giá lại (`expiry` là HSD mới; HSD gốc: lô NCC / lần đánh
+    /// giá lại đầu tiên).
+    pub expiry_extended: bool,
     /// Lệnh sản xuất ra lô (lô tự sản xuất).
     pub production_order_id: Option<Uuid>,
     /// Số lô thị trường (lô tự sản xuất; nhiều lô dùng chung).
@@ -522,6 +633,8 @@ pub struct LotDetail {
     pub balances: Vec<LotBalance>,
     /// Hồ sơ QC, cũ nhất trước.
     pub qc_events: Vec<LotStatusEvent>,
+    /// Các lần đánh giá lại, cũ nhất trước.
+    pub reevaluations: Vec<LotReevaluation>,
 }
 
 /// Lô rút gọn trong dòng tồn / sổ kho.

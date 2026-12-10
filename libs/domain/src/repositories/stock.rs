@@ -12,8 +12,9 @@ use crate::{
         item::ItemType,
         lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection},
         stock::{
-            BalanceRecord, LotDetail, LotRecord, LotStatus, MovementRecord, MovementType,
-            PartialDate, QcAction, StockCard, StockSummaryRow, VendorLotRecord,
+            BalanceRecord, LotDetail, LotRecord, LotReevaluation, LotStatus, MovementRecord,
+            MovementType, PartialDate, QcAction, ReevaluationMethod, ReevaluationResult, StockCard,
+            StockSummaryRow, VendorLotRecord,
         },
         warehouse::BinType,
     },
@@ -275,6 +276,8 @@ pub enum LotWrite<T> {
     QcDone,
     /// Lô tự sản xuất: không gắn lô NCC (NSX / HSD là của chính lô).
     ProducedLot,
+    /// Lô đã gia hạn HSD qua đánh giá lại: không đổi / gỡ lô NCC.
+    ExpiryExtended,
 }
 
 /// Kết quả sửa NSX / HSD / số lô thị trường của lô tự sản xuất.
@@ -307,6 +310,67 @@ pub enum LotQcWrite<T> {
     CoaMissing,
     /// Duyệt: lô đã hết hạn (ngày hết hạn theo lô NCC).
     Expired(PartialDate),
+}
+
+/// Một lần đánh giá lại đã qua kiểm tra dữ liệu ở application (ngày, cách, ghi chú).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewReevaluation {
+    /// Lô chính đứng đầu; các lô sau áp chung (cùng hàng, cùng lô NCC). Không trùng.
+    pub lot_ids: Vec<Uuid>,
+    pub method: ReevaluationMethod,
+    pub lab_name: Option<String>,
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    pub result: ReevaluationResult,
+    pub new_expiry_date: Option<NaiveDate>,
+    pub new_retest_date: Option<NaiveDate>,
+    pub notes: Option<String>,
+}
+
+/// Kết quả ghi đánh giá lại. Lỗi theo từng lô kèm mã lô để báo rõ lô nào sai.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReevaluationWrite<T> {
+    Done(T),
+    /// Lô chính không tồn tại.
+    NotFound,
+    /// Lô áp chung không tồn tại.
+    OtherLotNotFound(Uuid),
+    /// Lô không ở trạng thái đánh giá lại được (chờ kiểm nghiệm lại / chờ QC đã hết hạn).
+    WrongStatus {
+        lot_code: String,
+        status: LotStatus,
+    },
+    /// Cách "COA NCC" cho lô tự sản xuất / lô không gắn lô NCC.
+    NoVendorLot {
+        lot_code: String,
+    },
+    /// Lô áp chung khác hàng / khác lô NCC với lô chính.
+    NotSameVendorLot {
+        lot_code: String,
+    },
+    /// Lô đã hết hạn mà không có HSD mới.
+    ExpiryRequired {
+        lot_code: String,
+        expiry: PartialDate,
+    },
+    /// HSD mới không sau HSD hiện tại.
+    ExpiryNotExtended {
+        lot_code: String,
+        expiry: PartialDate,
+    },
+    /// Giữ HSD cũ nhưng ngày kiểm lại không trước HSD đó.
+    RetestNotBeforeExpiry {
+        lot_code: String,
+        expiry: PartialDate,
+    },
+    /// Lô chờ QC (chưa từng duyệt), hàng quản lý theo lô: chưa gắn lô NCC.
+    VendorLotMissing {
+        lot_code: String,
+    },
+    /// Lô chờ QC (chưa từng duyệt), hàng quản lý theo lô: lô NCC chưa có COA.
+    CoaMissing {
+        lot_code: String,
+    },
 }
 
 // ---------------------------------------------------------------- trait
@@ -479,4 +543,24 @@ pub trait VendorLotRepo: Send + Sync {
         id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<VendorLotWrite<VendorLotRecord>, RepoError>> + Send;
+}
+
+pub trait LotReevaluationRepo: Send + Sync {
+    /// Chốt kết quả đánh giá lại cho một hay nhiều lô, một transaction: khoá các lô `FOR UPDATE`
+    /// (theo id) → kiểm trạng thái / HSD / lô NCC → ghi `files` (file bằng chứng đã upload) →
+    /// mỗi lô một dòng `lot_reevaluations` → đổi trạng thái (đạt: duyệt + HSD / ngày kiểm lại
+    /// mới; không đạt: loại) → `lot_status_events` → thông báo. Trả chi tiết lô chính.
+    fn reevaluate(
+        &self,
+        input: NewReevaluation,
+        file: NewCoaFile,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<ReevaluationWrite<LotDetail>, RepoError>> + Send;
+
+    /// Một lần đánh giá lại của lô (`None` = không có / thuộc lô khác).
+    fn find_reevaluation(
+        &self,
+        lot_id: Uuid,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<LotReevaluation>, RepoError>> + Send;
 }

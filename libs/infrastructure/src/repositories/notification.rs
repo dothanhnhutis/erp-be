@@ -227,15 +227,24 @@ const LOT_QC_FACTS: &str = "\
     WHERE l.id = $1 AND l.status = $2";
 
 /// Lô của một lần worker tự chuyển sang chờ kiểm nghiệm lại (`$1` = id một dòng hồ sơ QC của
-/// lần chạy; các dòng cùng transaction có cùng `created_at`) mà vẫn đang chờ.
+/// lần chạy; các dòng cùng transaction có cùng `created_at`) mà vẫn đang chờ: ngày tới hạn = hạn
+/// dùng nếu đã hết hạn tại ngày chạy, không thì ngày kiểm lại.
 const RETEST_RUN_LOTS: &str = "\
-    SELECT l.lot_code, i.code, i.name, l.retest_date \
-    FROM lot_status_events e JOIN lots l ON l.id = e.lot_id JOIN items i ON i.id = l.item_id \
-    WHERE e.created_by IS NULL AND e.to_status = 'RETEST' \
-      AND e.created_at = (SELECT x.created_at FROM lot_status_events x \
-                          WHERE x.id = $1 AND x.created_by IS NULL) \
-      AND l.status = 'RETEST' AND l.retest_date IS NOT NULL \
-    ORDER BY l.retest_date, l.lot_code";
+    SELECT lot_code, item_code, item_name, due_date, expired FROM ( \
+        SELECT l.lot_code, i.code AS item_code, i.name AS item_name, \
+               COALESCE(x.expiry <= x.run_date, FALSE) AS expired, \
+               CASE WHEN x.expiry <= x.run_date THEN x.expiry ELSE l.retest_date END AS due_date \
+        FROM lot_status_events e JOIN lots l ON l.id = e.lot_id JOIN items i ON i.id = l.item_id \
+        LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
+        CROSS JOIN LATERAL (SELECT COALESCE(l.expiry_date, vl.expiry_date) AS expiry, \
+                                   (e.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE \
+                                       AS run_date) x \
+        WHERE e.created_by IS NULL AND e.to_status = 'RETEST' \
+          AND e.created_at = (SELECT y.created_at FROM lot_status_events y \
+                              WHERE y.id = $1 AND y.created_by IS NULL) \
+          AND l.status = 'RETEST' \
+    ) t WHERE due_date IS NOT NULL \
+    ORDER BY expired DESC, due_date, lot_code";
 
 /// Phiếu kiểm kê đang đếm, đã đếm đủ: số phiếu, phạm vi, số dòng, số dòng lệch.
 const STOCK_COUNT_FACTS: &str = "\
@@ -557,7 +566,7 @@ impl NotificationDispatchRepo for PgNotificationRepo {
             }
             // Thông báo gộp của lịch chạy hằng ngày: lô QC đã kết luận rồi thì bỏ.
             (NotificationType::LotRetestDue, NotificationEntity::StockAlert) => {
-                let rows: Vec<(String, String, String, NaiveDate)> =
+                let rows: Vec<(String, String, String, NaiveDate, bool)> =
                     sqlx::query_as(RETEST_RUN_LOTS)
                         .bind(entity_id)
                         .fetch_all(&self.pool)
@@ -566,12 +575,15 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                 Ok((!rows.is_empty()).then(|| NotificationFacts::LotRetestDue {
                     lots: rows
                         .into_iter()
-                        .map(|(lot_code, item_code, item_name, retest_date)| RetestLot {
-                            lot_code,
-                            item_code,
-                            item_name,
-                            retest_date,
-                        })
+                        .map(
+                            |(lot_code, item_code, item_name, due_date, expired)| RetestLot {
+                                lot_code,
+                                item_code,
+                                item_name,
+                                due_date,
+                                expired,
+                            },
+                        )
                         .collect(),
                 }))
             }

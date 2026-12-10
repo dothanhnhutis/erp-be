@@ -39,7 +39,7 @@ where
             purchasing::create_cost_adjustment_routes(),
         )
         .nest("/stock", stock::create_stock_routes())
-        .nest("/lots", stock::create_lot_routes())
+        .nest("/lots", stock::create_lot_routes(state.clone()))
         .nest(
             "/vendor-lots",
             stock::create_vendor_lot_routes(state.clone()),

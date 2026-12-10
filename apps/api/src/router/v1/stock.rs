@@ -36,8 +36,9 @@ use crate::{
                 verify_stock_issue_line_handler, weigh_stock_issue_line_handler,
             },
             lot::{
-                get_lot_handler, get_market_lot_handler, hold_lot_handler, list_lots_handler,
-                list_market_lots_handler, lot_movements_handler, reject_lot_handler,
+                download_reevaluation_file_handler, get_lot_handler, get_market_lot_handler,
+                hold_lot_handler, list_lots_handler, list_market_lots_handler,
+                lot_movements_handler, reevaluate_lot_handler, reject_lot_handler,
                 release_lot_handler, retest_lot_handler, set_lot_dates_handler,
                 set_lot_market_lot_code_handler, set_lot_retest_date_handler, trace_lot_handler,
                 update_lot_handler,
@@ -107,12 +108,13 @@ where
         .route("/alerts/summary", get(alert_summary_handler))
 }
 
-/// `/lots`: lô nội bộ (sinh ra khi ghi sổ phiếu nhập / tồn đầu kỳ) + QC.
-pub fn create_lot_routes<S>() -> Router<S>
+/// `/lots`: lô nội bộ (sinh ra khi ghi sổ phiếu nhập / tồn đầu kỳ) + QC + đánh giá lại.
+pub fn create_lot_routes<S>(state: AppState) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AppState: FromRef<S>,
 {
+    let upload_limit = from_fn_with_state(RouteLimit::new(state, &policy::COA_UPLOAD), route_limit);
     Router::new()
         .route("/", get(list_lots_handler))
         .route("/{id}", get(get_lot_handler).patch(update_lot_handler))
@@ -121,6 +123,16 @@ where
         .route("/{id}/hold", post(hold_lot_handler))
         .route("/{id}/retest", post(retest_lot_handler))
         .route("/{id}/retest-date", put(set_lot_retest_date_handler))
+        .route(
+            "/{id}/reevaluations",
+            post(reevaluate_lot_handler)
+                .layer(DefaultBodyLimit::max(MAX_COA_BYTES + MULTIPART_OVERHEAD))
+                .layer(upload_limit),
+        )
+        .route(
+            "/{id}/reevaluations/{reevaluation_id}/file",
+            get(download_reevaluation_file_handler),
+        )
         .route("/{id}/dates", put(set_lot_dates_handler))
         .route(
             "/{id}/market-lot-code",

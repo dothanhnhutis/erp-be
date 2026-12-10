@@ -7,16 +7,23 @@ use application::{
         lot_trace::{LotMovementsQuery, LotTraceQuery, MarketLotListQuery, MarketLotQuery},
         stock::{
             LotDatesRequest, LotDetailResponse, LotListQuery, LotQcRequest, MarketLotCodeRequest,
-            RetestDateRequest, UpdateLotRequest,
+            ReevaluateLotRequest, RetestDateRequest, UpdateLotRequest,
         },
     },
+    media::coa::MAX_COA_BYTES,
+    services::stock::lot_reevaluation::REEVALUATION_FILE_TOO_LARGE,
 };
-use axum::{Json, extract::State, response::IntoResponse};
+use axum::{
+    Json,
+    extract::{Multipart, State},
+    response::IntoResponse,
+};
 use domain::{
     entities::stock::QcAction,
     permissions::{LotQc, LotUpdate, StockView},
 };
 use uuid::Uuid;
+use validator::Validate;
 
 use crate::{
     errors::ApiError,
@@ -26,6 +33,7 @@ use crate::{
         query::ValidQuery,
         validate::ValidatedBodyJson,
     },
+    handler::upload::read_upload_with_text_limit,
     state::AppState,
 };
 
@@ -223,5 +231,51 @@ pub async fn get_market_lot_handler(
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(
         state.lot_service.market_lot(granted, &code, query).await?,
+    ))
+}
+
+/// Field text của đánh giá lại: ghi chú 1000 ký tự tiếng Việt (tối đa 4 byte / ký tự).
+const REEVALUATION_TEXT_BYTES: usize = 4 * 1024;
+
+/// `POST /lots/{id}/reevaluations` — multipart: `file` (bằng chứng: PDF hoặc ảnh JPG / PNG /
+/// WebP, tối đa 20 MB) + `method` (VENDOR_COA | IN_HOUSE | EXTERNAL_LAB), `lab_name?`,
+/// `report_no?`, `tested_on`, `result` (PASS | FAIL), `new_expiry_date?`, `new_retest_date?`,
+/// `notes?`, `also_lot_ids?` (id cách nhau bằng dấu phẩy) → chi tiết lô sau khi chốt.
+pub async fn reevaluate_lot_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    mut multipart: Multipart,
+) -> Result<impl IntoResponse, ApiError> {
+    let upload = read_upload_with_text_limit(
+        &mut multipart,
+        MAX_COA_BYTES,
+        REEVALUATION_FILE_TOO_LARGE,
+        REEVALUATION_TEXT_BYTES,
+    )
+    .await?;
+    let req: ReevaluateLotRequest = upload.fields()?;
+    req.validate()?;
+    Ok(Json(
+        state
+            .lot_reevaluation_service
+            .reevaluate(granted, &actor, id, upload.file_name, upload.bytes, req)
+            .await?,
+    ))
+}
+
+/// `GET /lots/{id}/reevaluations/{reevaluation_id}/file` → `{url, expires_at}`: link tải 5 phút.
+pub async fn download_reevaluation_file_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<StockView>,
+    ValidPath((id, reevaluation_id)): ValidPath<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .lot_reevaluation_service
+            .download_file(granted, &actor, id, reevaluation_id)
+            .await?,
     ))
 }

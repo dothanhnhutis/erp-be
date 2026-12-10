@@ -22,16 +22,28 @@ use crate::{
 
 const SYSTEM_ACTOR: &str = "SYSTEM";
 
-/// Lô đã duyệt tới ngày kiểm lại (`$1` = ngày chạy, giờ VN) → chờ kiểm nghiệm lại; mỗi lô một
-/// dòng hồ sơ QC, người = hệ thống (NULL). Các dòng cùng transaction có cùng `created_at` — thông
-/// báo gộp tìm lại cả lần chạy từ id một dòng. Trả id các dòng hồ sơ.
+/// Lô đã duyệt tới ngày kiểm lại hoặc tới hạn dùng (`$1` = ngày chạy, giờ VN) → chờ kiểm
+/// nghiệm lại; mỗi lô một dòng hồ sơ QC, người = hệ thống (NULL). Hạn dùng hiệu lực: của lô (tự
+/// sản xuất / đã gia hạn), không thì của lô NCC. Các dòng cùng transaction có cùng `created_at` —
+/// thông báo gộp tìm lại cả lần chạy từ id một dòng. Trả id các dòng hồ sơ.
 const START_DUE_RETESTS: &str = r#"
-    WITH moved AS (
+    WITH due AS (
+        SELECT l.id, COALESCE(l.expiry_date, vl.expiry_date) AS expiry, l.retest_date
+        FROM lots l
+        LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id
+        WHERE l.status = 'RELEASED'
+          AND (l.retest_date <= $1 OR COALESCE(l.expiry_date, vl.expiry_date) <= $1)
+    ),
+    moved AS (
         UPDATE lots
         SET status = 'RETEST',
-            qc_notes = 'Tới ngày kiểm lại ' || to_char(retest_date, 'DD/MM/YYYY')
-        WHERE status = 'RELEASED' AND retest_date <= $1
-        RETURNING id, qc_notes
+            qc_notes = CASE
+                WHEN due.expiry <= $1 THEN 'Tới hạn dùng ' || to_char(due.expiry, 'DD/MM/YYYY')
+                ELSE 'Tới ngày kiểm lại ' || to_char(due.retest_date, 'DD/MM/YYYY')
+            END
+        FROM due
+        WHERE lots.id = due.id AND lots.status = 'RELEASED'
+        RETURNING lots.id, lots.qc_notes
     )
     INSERT INTO lot_status_events (lot_id, from_status, to_status, notes, created_by)
     SELECT id, 'RELEASED', 'RETEST', qc_notes, NULL FROM moved ORDER BY id
