@@ -27,8 +27,6 @@ pub const INVALID_RATIO: &str =
     "Tỉ lệ phải lớn hơn 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân";
 pub const UOM_REFERENCED: &str = "Đơn vị tính đã được sử dụng; hãy tắt thay vì xoá";
 
-/// Đơn vị tính. Đơn vị chuẩn (`is_system`) do `erp-seeder system` tạo, chỉ đổi được tên và
-/// bật/tắt. Không đổi nhóm / tỉ lệ của bất kỳ đơn vị nào sau khi tạo.
 pub struct UomService<R: UomRepo> {
     repo: R,
 }
@@ -87,7 +85,6 @@ impl<R: UomRepo> UomService<R> {
         Ok(record.into())
     }
 
-    /// Đổi mã đơn vị chuẩn → 409 (trigger DB chặn).
     pub async fn update(
         &self,
         _granted: Granted<ItemUpdate>,

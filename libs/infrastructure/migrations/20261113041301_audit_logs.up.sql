@@ -1,25 +1,15 @@
--- ==========================================================
--- audit_logs: lịch sử thay đổi dữ liệu của mọi bảng (trừ bảng trong audit_excluded_tables)
---
--- QUY ƯỚC cho mọi migration có tạo bảng (đặt ở CUỐI file):
---     SELECT sync_updated_at_triggers();
---     SELECT sync_audit_triggers();
--- Bảng không muốn audit:
---     INSERT INTO audit_excluded_tables (table_name, reason) VALUES ('<bảng>', '<lý do>');
--- `erp-seeder migrate` cảnh báo nếu có bảng thiếu trigger.
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     audit_logs (
         id UUID NOT NULL DEFAULT uuidv7 (),
         table_name VARCHAR(100) NOT NULL,
         record_id TEXT NOT NULL,
-        action VARCHAR(10) NOT NULL, -- INSERT, UPDATE, DELETE
+        action VARCHAR(10) NOT NULL,
         old_data JSONB,
         new_data JSONB,
         changed_by TEXT NOT NULL,
         transaction_id TEXT,
         changed_at TIMESTAMPTZ (3) DEFAULT NOW() NOT NULL,
-        CONSTRAINT pk_audit_logs PRIMARY KEY (id, changed_at) -- Phải bao gồm cột phân mảnh
+        CONSTRAINT pk_audit_logs PRIMARY KEY (id, changed_at)
     )
 PARTITION BY
     RANGE (changed_at);
@@ -28,9 +18,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_table_record ON audit_logs (table_name
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_tx ON audit_logs (transaction_id);
 
--- ==========================================================
--- Danh sách bảng KHÔNG audit (mặc định mọi bảng đều được audit)
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     audit_excluded_tables (
         table_name TEXT NOT NULL,
@@ -51,10 +38,6 @@ VALUES
     )
 ON CONFLICT (table_name) DO NOTHING;
 
--- ==========================================================
--- Hàm trigger ghi audit (dùng chung cho mọi bảng)
--- Tham số trigger (TG_ARGV) = tên các cột khoá chính, do sync_audit_triggers truyền vào.
--- ==========================================================
 CREATE
 OR REPLACE FUNCTION fn_generic_audit_log () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -68,25 +51,21 @@ DECLARE
     v_pk_values TEXT[] := '{}';
     v_row_data  JSONB;
 
-    -- cột nhạy cảm cần che trong audit (mask theo TÊN cột, áp dụng cho mọi bảng)
     v_sensitive TEXT[] := ARRAY['password_hash', 'token_hash', 'refresh_token_hash', 'previous_token_hash', 'password', 'secret', 'refresh_token'];
     v_key       TEXT;
 BEGIN
-    -- 1. Transaction ID (gom các thay đổi cùng 1 transaction)
     v_tx_id := current_setting('ich_app.current_transaction_id', true);
     IF v_tx_id = '' OR v_tx_id IS NULL THEN
         v_tx_id := uuidv7()::TEXT;
         PERFORM set_config('ich_app.current_transaction_id', v_tx_id, true);
     END IF;
 
-    -- 2. User thực hiện (app/seeder đặt bằng set_config('ich_app.current_user_id', ..., true))
     v_user_id := current_setting('ich_app.current_user_id', true);
     IF v_user_id = '' OR v_user_id IS NULL THEN
         v_user_id := 'SYSTEM';
         PERFORM set_config('ich_app.current_user_id', v_user_id, true);
     END IF;
 
-    -- 3. Diff JSONB theo hành động
     IF TG_OP = 'UPDATE' THEN
         SELECT jsonb_object_agg(key, o.value),
                jsonb_object_agg(key, n.value)
@@ -95,7 +74,6 @@ BEGIN
                  JOIN jsonb_each(to_jsonb(NEW)) n USING (key)
         WHERE o.value IS DISTINCT FROM n.value;
 
-        -- UPDATE nhưng dữ liệu không đổi → không ghi rác
         IF v_new_data IS NULL THEN
             RETURN NULL;
         END IF;
@@ -105,7 +83,6 @@ BEGIN
         v_old_data := to_jsonb(OLD);
     END IF;
 
-    -- 4. Che dữ liệu nhạy cảm (giữ key để vẫn biết trường đó có thay đổi)
     FOREACH v_key IN ARRAY v_sensitive LOOP
         IF v_old_data ? v_key AND v_old_data ->> v_key IS NOT NULL THEN
             v_old_data := jsonb_set(v_old_data, ARRAY[v_key], '"***REDACTED***"');
@@ -115,7 +92,6 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- 5. Khoá chính của bản ghi (NEW cho INSERT/UPDATE, OLD cho DELETE)
     v_row_data := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
 
     IF TG_NARGS = 0 THEN
@@ -127,7 +103,6 @@ BEGIN
     END LOOP;
     v_record_id := array_to_string(v_pk_values, ':');
 
-    -- 6. Ghi log
     INSERT INTO audit_logs (transaction_id, table_name, record_id, action, old_data, new_data, changed_by)
     VALUES (v_tx_id, TG_TABLE_NAME, v_record_id, TG_OP, v_old_data, v_new_data, v_user_id);
 
@@ -135,12 +110,6 @@ BEGIN
 END;
 $$;
 
--- ==========================================================
--- sync_audit_triggers: gắn trigger audit cho mọi bảng public chưa có và không bị loại trừ;
--- gỡ trigger khỏi bảng vừa bị đưa vào audit_excluded_tables.
--- p_force = true → gắn lại cho mọi bảng (vd sau khi đổi khoá chính của một bảng).
--- Trả về số bảng đã thay đổi.
--- ==========================================================
 CREATE
 OR REPLACE FUNCTION sync_audit_triggers (p_force BOOLEAN DEFAULT FALSE) RETURNS INTEGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -158,11 +127,10 @@ BEGIN
         FROM pg_class c
                  JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public'
-          AND c.relkind IN ('r', 'p')   -- bảng thường + bảng cha phân vùng
-          AND NOT c.relispartition       -- partition tự thừa hưởng trigger của bảng cha
+          AND c.relkind IN ('r', 'p')
+          AND NOT c.relispartition
         ORDER BY c.relname
         LOOP
-            -- Postgres cắt tên định danh ở 63 byte → tính đúng tên thật
             v_trg_insdel := left('trg_audit_ins_del_' || r.relname, 63);
             v_trg_upd := left('trg_audit_upd_' || r.relname, 63);
 
@@ -172,7 +140,6 @@ BEGIN
             WHERE t.tgrelid = r.oid
               AND t.tgname IN (v_trg_insdel, v_trg_upd);
 
-            -- Bảng bị loại trừ: gỡ trigger nếu còn
             IF r.excluded THEN
                 IF v_trg_count > 0 THEN
                     EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I', v_trg_insdel, r.relname);
@@ -182,10 +149,8 @@ BEGIN
                 CONTINUE;
             END IF;
 
-            -- Đã đủ trigger → bỏ qua (không khoá lại bảng)
             CONTINUE WHEN v_trg_count = 2 AND NOT p_force;
 
-            -- Cột khoá chính, giữ đúng thứ tự trong index
             SELECT string_agg(quote_literal(a.attname), ', ' ORDER BY array_position(i.indkey::int2[], a.attnum))
             INTO v_pk_args
             FROM pg_index i
@@ -220,15 +185,10 @@ BEGIN
 END;
 $$;
 
--- ==========================================================
--- Phân vùng theo tháng bằng pg_partman
--- ==========================================================
 CREATE SCHEMA IF NOT EXISTS partman;
 
--- Cần quyền superuser hoặc owner DB. Ở production nên cài extension trước bằng tài khoản quản trị.
 CREATE EXTENSION IF NOT EXISTS pg_partman SCHEMA partman;
 
--- Bọc idempotent: an toàn khi chạy lại, hoặc khi cài partman SAU.
 DO $$
     BEGIN
         IF NOT EXISTS (SELECT 1
@@ -238,24 +198,19 @@ DO $$
                     p_parent_table := 'public.audit_logs',
                     p_control := 'changed_at',
                     p_interval := '1 month',
-                    p_premake := 3 -- số partition tương lai tạo sẵn
+                    p_premake := 3
                     );
         END IF;
     END
 $$;
 
--- Retention: giữ 1 năm, hết hạn DROP hẳn partition.
--- pg_partman_bgw (bật trong docker-compose) tự chạy maintenance — không cần cron riêng.
 UPDATE partman.part_config
 SET
     retention = '1 year',
-    retention_keep_table = false -- false = DROP partition cũ; true = chỉ detach (vẫn giữ disk)
+    retention_keep_table = false
 WHERE
     parent_table = 'public.audit_logs';
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

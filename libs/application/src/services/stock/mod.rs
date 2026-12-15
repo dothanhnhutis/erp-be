@@ -1,6 +1,3 @@
-//! Kho: tra cứu tồn / sổ kho / thẻ kho / nhập – xuất – tồn, lô nội bộ (kèm QC), lô NCC + COA,
-//! chứng từ kho (tồn đầu kỳ, phiếu nhập, chuyển kho, xuất kho, điều chỉnh, kiểm kê).
-
 pub mod adjustment;
 pub mod alert;
 pub mod count;
@@ -25,10 +22,8 @@ pub const LOT_NOT_FOUND: &str = "Không tìm thấy lô";
 pub const VENDOR_LOT_NOT_FOUND: &str = "Không tìm thấy lô NCC";
 pub const CANCEL_REASON_REQUIRED: &str = "Vui lòng nhập lý do huỷ (tối đa 500 ký tự)";
 
-/// Số chỗ thiếu tồn / vị trí liệt kê tối đa trong một thông báo lỗi.
 const MAX_LISTED: usize = 10;
 
-/// `from` ≤ `to` (khi có cả hai).
 pub(crate) fn check_date_range(
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
@@ -39,7 +34,6 @@ pub(crate) fn check_date_range(
     }
 }
 
-/// Hôm nay theo giờ Việt Nam (UTC+7, không có giờ mùa hè).
 pub(crate) fn today_vn() -> NaiveDate {
     let vn = FixedOffset::east_opt(7 * 3600).expect("UTC+7 hợp lệ");
     Utc::now().with_timezone(&vn).date_naive()
@@ -53,7 +47,6 @@ pub(crate) fn doc_status_label(status: StockDocStatus) -> &'static str {
     }
 }
 
-/// `"a, b, c và 3 chỗ khác"` (tối đa [`MAX_LISTED`] mục).
 pub(crate) fn listed(items: Vec<String>) -> String {
     let more = items.len().saturating_sub(MAX_LISTED);
     let mut text = items
@@ -67,7 +60,6 @@ pub(crate) fn listed(items: Vec<String>) -> String {
     text
 }
 
-/// `"GLY lô L1 tại K1/NL/A01: cần 100, còn 80; …"`.
 fn shortfall_list(short: &[StockShortfall]) -> String {
     listed(
         short
@@ -82,7 +74,6 @@ fn shortfall_list(short: &[StockShortfall]) -> String {
     )
 }
 
-/// 409: hàng đã xuất / chuyển bớt nên không đảo được bút toán.
 pub(crate) fn shortfall_error(action: &str, short: &[StockShortfall]) -> AppError {
     AppError::Conflict(format!(
         "Không {action} được vì hàng đã xuất / chuyển bớt — {}",
@@ -90,7 +81,6 @@ pub(crate) fn shortfall_error(action: &str, short: &[StockShortfall]) -> AppErro
     ))
 }
 
-/// 409: ghi sổ chứng từ xuất / chuyển mà vị trí không đủ tồn.
 pub(crate) fn not_enough_stock_error(short: &[StockShortfall]) -> AppError {
     AppError::Conflict(format!(
         "Không đủ tồn để ghi sổ — {}",
@@ -98,7 +88,6 @@ pub(crate) fn not_enough_stock_error(short: &[StockShortfall]) -> AppError {
     ))
 }
 
-/// 409: vị trí nằm trong phiếu kiểm kê đang đếm.
 pub(crate) fn bins_counting_error(action: &str, bins: Vec<String>) -> AppError {
     AppError::Conflict(format!(
         "Không {action} được vì vị trí đang kiểm kê: {}",

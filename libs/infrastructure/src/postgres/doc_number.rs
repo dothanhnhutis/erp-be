@@ -1,12 +1,5 @@
-//! Số chứng từ theo tháng: `{loại}{YYMM}-{seq}`, vd `PO2611-0001` (seq tối thiểu 4 chữ số).
-
 use sqlx::{Postgres, Transaction};
 
-/// Tăng bộ đếm `(doc_type, tháng hiện tại theo giờ Việt Nam)` và trả số chứng từ mới.
-///
-/// Gọi trong transaction tạo chứng từ: dòng bộ đếm bị khoá tới khi commit (các chứng từ cùng
-/// loại trong tháng tạo tuần tự), rollback thì số được trả lại — không có khoảng trống do lỗi.
-/// `doc_type` khớp CHECK `chk_document_number_counters_doc_type` (2–10 chữ hoa).
 pub async fn next_document_number(
     tx: &mut Transaction<'_, Postgres>,
     doc_type: &str,

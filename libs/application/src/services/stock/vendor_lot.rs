@@ -1,8 +1,3 @@
-//! Lô NCC (theo COA) + file COA (bucket private).
-//!
-//! Upload COA: nhận dạng nội dung (PDF giữ nguyên, ảnh mã hoá lại JPEG) → đưa object lên storage
-//! → ghi DB (COA cũ bị xoá mềm + hẹn xoá object). Ghi DB thất bại → xoá ngay object vừa upload.
-
 use domain::{
     permissions::{LotUpdate, StockView},
     repositories::{
@@ -68,7 +63,6 @@ where
         Self { repo, storage }
     }
 
-    /// `GET /vendor-lots`
     pub async fn list(
         &self,
         _granted: Granted<StockView>,
@@ -83,7 +77,6 @@ where
         ))
     }
 
-    /// `GET /vendor-lots/{id}`
     pub async fn get(
         &self,
         _granted: Granted<StockView>,
@@ -96,7 +89,6 @@ where
             .ok_or_else(|| AppError::NotFound(VENDOR_LOT_NOT_FOUND.into()))
     }
 
-    /// `POST /vendor-lots`. `req` đã qua `validate()` (độ dài).
     pub async fn create(
         &self,
         _granted: Granted<LotUpdate>,
@@ -130,7 +122,6 @@ where
         Ok(record)
     }
 
-    /// `PATCH /vendor-lots/{id}`. `req` đã qua `validate()` (độ dài).
     pub async fn update(
         &self,
         _granted: Granted<LotUpdate>,
@@ -144,7 +135,6 @@ where
                 .as_deref()
                 .map(|c| normalize_name(c, VENDOR_LOT_CODE_MAX_CHARS, VENDOR_LOT_CODE_REQUIRED))
                 .transpose()?,
-            // "" → xoá.
             manufacturer: req.manufacturer.as_deref().map(normalize_optional_text),
             mfg: req.mfg_date,
             expiry: req.expiry_date,
@@ -159,7 +149,6 @@ where
         Ok(record)
     }
 
-    /// `DELETE /vendor-lots/{id}`: chỉ khi chưa được dùng.
     pub async fn delete(
         &self,
         _granted: Granted<LotUpdate>,
@@ -171,7 +160,6 @@ where
         Ok(())
     }
 
-    /// `PUT /vendor-lots/{id}/coa`: gắn COA mới (thay COA cũ).
     pub async fn upload_coa(
         &self,
         _granted: Granted<LotUpdate>,
@@ -227,7 +215,6 @@ where
         }
     }
 
-    /// `DELETE /vendor-lots/{id}/coa`
     pub async fn remove_coa(
         &self,
         _granted: Granted<LotUpdate>,
@@ -240,7 +227,6 @@ where
         Ok(record)
     }
 
-    /// `GET /vendor-lots/{id}/coa`: URL ký sống [`DOWNLOAD_TTL`], mở ngay trên trình duyệt.
     pub async fn download_coa(
         &self,
         _granted: Granted<StockView>,
@@ -268,7 +254,6 @@ where
         Ok(url.into())
     }
 
-    /// Xoá object vừa upload nhưng không dùng được (best-effort; lỗi chỉ ghi log).
     async fn discard(&self, key: &str) {
         if let Err(e) = self.storage.delete_private(&[key.to_owned()]).await {
             tracing::warn!(%key, "không xoá được COA mồ côi: {e}");
@@ -285,7 +270,6 @@ fn coa_error(e: CoaError) -> AppError {
     }
 }
 
-/// Dịch kết quả repo. Hàng hoá / NCC nằm trong dữ liệu gửi lên → 422; đang tắt → 409.
 fn write<T>(outcome: Result<VendorLotWrite<T>, RepoError>) -> Result<T, AppError> {
     match outcome? {
         VendorLotWrite::Done(v) => Ok(v),

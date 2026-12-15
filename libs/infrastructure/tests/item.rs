@@ -1,7 +1,3 @@
-//! Đơn vị tính + hàng hoá: seed đơn vị chuẩn, trigger bảo vệ đơn vị hệ thống, CHECK của bảng,
-//! luật quy đổi theo nhóm, danh sách đơn vị dùng được, xoá khi chưa dùng, audit.
-//! Chạy: cargo test -p infrastructure --test item  (cần DATABASE_URL)
-
 use std::{str::FromStr, time::Duration};
 
 use domain::{
@@ -138,7 +134,6 @@ fn item_filter() -> ItemFilter {
     }
 }
 
-/// Lỗi ràng buộc của một câu SQL thô (tên constraint).
 async fn sql_violation(pool: &PgPool, sql: &'static str) -> RepoError {
     map_sqlx_error(sqlx::query(sql).execute(pool).await.unwrap_err())
 }
@@ -146,7 +141,6 @@ async fn sql_violation(pool: &PgPool, sql: &'static str) -> RepoError {
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn standard_uoms_seed_is_idempotent_and_never_overwrites(pool: PgPool) {
     let r = repos(&pool);
-    // Ai đó tạo tay `T` trước lần seed đầu → không bị chiếm thành đơn vị hệ thống.
     r.uom("T", UomDimension::Mass, Some("1000000")).await;
 
     let first = sync_system(&pool).await.unwrap();
@@ -169,7 +163,6 @@ async fn standard_uoms_seed_is_idempotent_and_never_overwrites(pool: PgPool) {
     .unwrap();
     assert_eq!(seeded_by, ["SEEDER"]);
 
-    // Admin đổi tên KG, tắt G → lần seed sau giữ nguyên.
     let patch = UomPatch {
         name: Some("Ký".into()),
         ..Default::default()
@@ -177,7 +170,6 @@ async fn standard_uoms_seed_is_idempotent_and_never_overwrites(pool: PgPool) {
     r.uoms.update(kg.id, patch, "TEST").await.unwrap().unwrap();
     let g = r.uom_by_code("G").await;
     r.set_uom_active(g.id, false).await;
-    // Đơn vị hệ thống không còn trong code.
     sqlx::query(
         "INSERT INTO uoms (code, name, dimension, ratio_to_anchor, is_system) \
          VALUES ('OZ', 'Ounce', 'MASS', 28.349523, TRUE)",
@@ -226,7 +218,6 @@ async fn system_uoms_are_protected_by_trigger(pool: PgPool) {
         UomDeletion::System
     );
 
-    // Đổi tên, tắt / bật được; gửi lại đúng mã cũ không bị chặn.
     let patch = UomPatch {
         code: Some("KG".into()),
         name: Some("Ki-lô-gam".into()),
@@ -239,7 +230,6 @@ async fn system_uoms_are_protected_by_trigger(pool: PgPool) {
     );
     r.set_uom_active(kg.id, true).await;
 
-    // Đơn vị người dùng tạo không tự nâng thành đơn vị hệ thống được.
     r.uom("THUNG", UomDimension::Pack, None).await;
     let err = sql_violation(
         &pool,
@@ -393,7 +383,6 @@ async fn conversions_follow_dimension_rules_and_units_list(pool: PgPool) {
         ConversionWrite::Done { created: true, .. }
     ));
 
-    // Đơn vị đang tắt: không thêm mới được, nhưng sửa dòng đã có thì được.
     r.set_uom_active(chai.id, false).await;
     assert_eq!(
         r.put(item.id, chai.id, "1").await,
@@ -413,7 +402,6 @@ async fn conversions_follow_dimension_rules_and_units_list(pool: PgPool) {
         ConversionWrite::UomNotFound
     );
 
-    // Đơn vị dùng được: chính → cùng nhóm (theo hệ số) → quy đổi; đơn vị tắt bị loại.
     r.set_uom_active(r.uom_by_code("MG").await.id, false).await;
     let detail = r.items.find(item.id).await.unwrap().unwrap();
     let units: Vec<(String, String, UnitSource)> = detail
@@ -439,7 +427,6 @@ async fn conversions_follow_dimension_rules_and_units_list(pool: PgPool) {
         "MG và THUNG đang tắt"
     );
 
-    // Đơn vị chính là PACK: không có đơn vị cùng nhóm tự quy đổi; PACK → PACK khai báo được.
     r.set_uom_active(chai.id, true).await;
     r.set_uom_active(thung.id, true).await;
     let serum = done_item(r.item("TP-SERUM", chai.id).await);
@@ -505,7 +492,6 @@ async fn delete_only_when_unused(pool: PgPool) {
         "nằm trong bảng quy đổi cũng tính là đang dùng"
     );
 
-    // Giả lập bảng tồn kho sau này: khoá ngoại RESTRICT trỏ tới hàng hoá.
     sqlx::query(
         "CREATE TABLE demo_stock (id uuid PRIMARY KEY DEFAULT uuidv7(), \
          item_id uuid NOT NULL REFERENCES items (id) ON DELETE RESTRICT)",
@@ -735,7 +721,6 @@ async fn untracked_items_have_no_lot_or_qc(pool: PgPool) {
     assert!(!ro.is_stock_tracked && !ro.is_lot_managed && !ro.requires_qc);
     done_item(r.item("NL-GLY", kg.id).await);
 
-    // Lớp chặn cuối ở DB: không quản lý tồn kho thì không theo lô, không kiểm nhập.
     let check = |err: RepoError| {
         assert!(
             matches!(&err, RepoError::CheckViolation(c) if c == CHK_ITEMS_UNTRACKED_NO_LOT_QC),

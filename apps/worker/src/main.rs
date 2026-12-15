@@ -1,14 +1,3 @@
-//! erp-worker: chuyển `outbox_events` lên RabbitMQ (relay) và xử lý job (email kích hoạt,
-//! đặt lại mật khẩu, báo đã đổi mật khẩu, tạo thông báo trong app + publish lên Redis...).
-//!
-//! ```text
-//! Postgres outbox ──relay──▶ RabbitMQ erp.jobs ──consumer──▶ jobs::dispatch ──▶ SMTP
-//! ```
-//! - Mất kết nối RabbitMQ → kết nối lại với backoff 1s..30s; job vẫn nằm an toàn trong outbox/queue.
-//! - SIGTERM / Ctrl-C → ngừng nhận job mới, chờ job đang chạy ack/nack xong rồi thoát.
-//! - Chạy nhiều replica được: relay dùng `SKIP LOCKED`, queue chia đều message cho consumer.
-//! - Lịch chạy hằng ngày (cảnh báo kho, dọn thông báo cũ) chạy riêng, không phụ thuộc RabbitMQ.
-
 mod consumer;
 mod jobs;
 mod relay;
@@ -50,7 +39,6 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // .env là tuỳ chọn: ở production biến môi trường đến từ secret store / orchestrator.
     let _ = dotenvy::dotenv();
 
     let config = WorkerConfig::from_env().context("đọc cấu hình worker")?;
@@ -62,9 +50,7 @@ async fn main() -> Result<()> {
     let pool = create_db_pool(&config.database_url)
         .await
         .context("kết nối database")?;
-    // Cấu hình mail sai → dừng ngay lúc khởi động, không đợi tới lúc gửi.
     let mailer = build_mailer(&config.mail).context("cấu hình gửi mail")?;
-    // Publish thông báo trong app; `ConnectionManager` tự kết nối lại khi Redis tạm mất.
     let redis = init_redis(&config.redis_url)
         .await
         .context("kết nối Redis")?;
@@ -116,15 +102,12 @@ async fn main() -> Result<()> {
         }
     }
 
-    // Vòng lặp chỉ thoát khi có tín hiệu dừng → lịch chạy cũng đang dừng.
     let _ = scheduler.await;
     pool.close().await;
     tracing::info!("erp-worker đã dừng");
     Ok(())
 }
 
-/// Một phiên kết nối RabbitMQ: relay + một consumer cho mỗi topic.
-/// `Ok` = dừng theo tín hiệu; `Err` = có task lỗi (thường là mất kết nối) → caller kết nối lại.
 async fn run_session(
     url: &str,
     pool: &PgPool,
@@ -164,7 +147,6 @@ async fn run_session(
             Ok(Err(e)) => e,
             Err(join) => anyhow!(join),
         };
-        // Huỷ các task còn lại: message đang xử lý dở chưa ack sẽ được RabbitMQ giao lại.
         tasks.abort_all();
         let _ = conn.close(320, "worker restart".into()).await;
         return Err(failure);
@@ -174,7 +156,6 @@ async fn run_session(
     Ok(())
 }
 
-/// Channel bật publisher confirm (relay publish + consumer publish vào queue retry).
 async fn confirm_channel(conn: &Connection) -> Result<lapin::Channel> {
     let channel = conn.create_channel().await?;
     channel

@@ -1,7 +1,3 @@
-//! Cảnh báo kho: `/stock/alerts/expiring`, `/retest-due`, `/low-stock`, `/summary`.
-//!
-//! Số lượng theo đơn vị chính của hàng (`item.base_uom_code`); giá trị bằng VND.
-
 use chrono::NaiveDate;
 use domain::{
     entities::{
@@ -23,23 +19,18 @@ use crate::dto::{
     stock::{LotBalanceResponse, LotSummaryResponse},
 };
 
-/// `GET /stock/alerts/expiring?within_days=&location_id=&item_type=&item_id=&status=&expired=&page=&page_size=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct ExpiringAlertQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Hạn dùng trong vòng bao nhiêu ngày (gồm lô đã hết hạn). Vắng = ngưỡng riêng của từng
-    /// hàng, không có thì mặc định cấu hình.
     #[validate(range(min = 0, max = 3650, message = "Số ngày phải từ 0 đến 3650"))]
     pub within_days: Option<i32>,
-    /// Chỉ tính tồn ở kho này.
     pub location_id: Option<Uuid>,
     pub item_type: Option<ItemType>,
     pub item_id: Option<Uuid>,
     pub status: Option<LotStatus>,
-    /// `true` = chỉ lô đã hết hạn, `false` = chỉ lô chưa hết hạn.
     pub expired: Option<bool>,
 }
 
@@ -59,14 +50,12 @@ impl ExpiringAlertQuery {
     }
 }
 
-/// `GET /stock/alerts/retest-due?within_days=&location_id=&item_type=&item_id=&page=&page_size=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct RetestAlertQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Ngày kiểm lại trong vòng bao nhiêu ngày (gồm lô đã quá ngày). Vắng = mặc định cấu hình.
     #[validate(range(min = 0, max = 3650, message = "Số ngày phải từ 0 đến 3650"))]
     pub within_days: Option<i32>,
     pub location_id: Option<Uuid>,
@@ -88,14 +77,12 @@ impl RetestAlertQuery {
     }
 }
 
-/// `GET /stock/alerts/low-stock?location_id=&item_type=&page=&page_size=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct LowStockAlertQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Chỉ lọc phần tồn; PO đang về tính chung mọi kho (PO chưa gắn kho).
     pub location_id: Option<Uuid>,
     pub item_type: Option<ItemType>,
 }
@@ -112,18 +99,14 @@ impl LowStockAlertQuery {
     }
 }
 
-/// Lô sắp / đã hết hạn còn tồn.
 #[derive(Debug, Serialize)]
 pub struct ExpiringLotResponse {
     pub item: ItemRefResponse,
     pub lot: LotSummaryResponse,
-    /// Số ngày tới hạn dùng; ≤ 0 = đã hết hạn.
     pub days_left: i32,
-    /// Ngưỡng đã áp cho lô này.
     pub warning_days: i32,
     pub qty_base: Decimal,
     pub value_vnd: Decimal,
-    /// Vị trí còn tồn (trong kho đang lọc).
     pub balances: Vec<LotBalanceResponse>,
 }
 
@@ -141,13 +124,11 @@ impl From<ExpiringLot> for ExpiringLotResponse {
     }
 }
 
-/// Lô đã duyệt còn tồn, đến / sắp đến ngày kiểm lại.
 #[derive(Debug, Serialize)]
 pub struct RetestDueLotResponse {
     pub item: ItemRefResponse,
     pub lot: LotSummaryResponse,
     pub retest_date: NaiveDate,
-    /// Số ngày tới ngày kiểm lại; ≤ 0 = đã đến / quá ngày.
     pub days_left: i32,
     pub qty_base: Decimal,
     pub value_vnd: Decimal,
@@ -168,22 +149,16 @@ impl From<RetestDueLot> for RetestDueLotResponse {
     }
 }
 
-/// Hàng dưới tồn tối thiểu.
 #[derive(Debug, Serialize)]
 pub struct LowStockItemResponse {
     pub item: ItemRefResponse,
     pub min_stock_qty_base: Decimal,
     pub reorder_qty_base: Option<Decimal>,
-    /// Lô đã duyệt, chưa hết hạn.
     pub released_qty_base: Decimal,
-    /// Lô chờ QC, chưa hết hạn.
     pub quarantine_qty_base: Decimal,
-    /// PO đã xác nhận còn chưa nhận đủ.
     pub on_order_qty_base: Decimal,
-    /// = đã duyệt + chờ QC + PO đang về.
     pub available_qty_base: Decimal,
     pub shortage_qty_base: Decimal,
-    /// Lượng thiếu, nhưng không ít hơn lượng đặt gợi ý.
     pub suggested_order_qty_base: Decimal,
 }
 
@@ -203,14 +178,12 @@ impl From<LowStockItem> for LowStockItemResponse {
     }
 }
 
-/// `GET /stock/alerts/summary`: số đếm cho huy hiệu (mọi kho, ngưỡng mặc định của từng hàng).
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct AlertSummaryResponse {
     pub expired: u64,
     pub expiring: u64,
     pub retest_due: u64,
     pub low_stock: u64,
-    /// Ngưỡng mặc định đang áp (hàng không đặt ngưỡng riêng).
     pub expiry_warning_days: i32,
     pub retest_warning_days: i32,
 }

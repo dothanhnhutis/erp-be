@@ -1,29 +1,16 @@
-//! Kho 3 cấp: kho (`locations`) → khu vực (`warehouse_zones`) → vị trí (`storage_bins`).
-//!
-//! "Dùng được" (`is_usable`) = chính nó và mọi cấp trên đều đang bật. Tắt cấp cha không sửa
-//! cờ của con: bật lại cha thì mọi con trở về như cũ. Giá trị do repo tính trong câu SELECT.
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::errors::DomainError;
 
-/// Loại khu vực (khớp CHECK `chk_warehouse_zones_zone_type`). Cùng bộ giá trị với
-/// [`ItemType`](crate::entities::item::ItemType): hàng loại nào lưu ở khu vực loại đó
-/// ([`ItemType::zone_type`](crate::entities::item::ItemType::zone_type)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ZoneType {
-    /// Nguyên liệu.
     RawMaterial,
-    /// Bao bì.
     Packaging,
-    /// Thành phẩm.
     FinishedGood,
-    /// Bán thành phẩm.
     SemiFinished,
-    /// Dung môi.
     Solvent,
 }
 
@@ -53,17 +40,12 @@ impl std::str::FromStr for ZoneType {
     }
 }
 
-/// Loại vị trí (khớp CHECK `chk_storage_bins_bin_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BinType {
-    /// Tạm trữ.
     Temporary,
-    /// Bảo quản.
     Preservation,
-    /// Loại bỏ.
     Disposal,
-    /// Hàng trả về.
     Returns,
 }
 
@@ -91,7 +73,6 @@ impl std::str::FromStr for BinType {
     }
 }
 
-/// Cấp cha (kho / khu vực) gắn kèm bản ghi con.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParentRef {
     pub id: Uuid,
@@ -107,7 +88,6 @@ pub struct LocationRecord {
     pub name: String,
     pub address: Option<String>,
     pub is_active: bool,
-    /// Kho không có cấp trên → bằng `is_active`.
     pub is_usable: bool,
     pub zone_count: u64,
     pub bin_count: u64,
@@ -123,7 +103,6 @@ pub struct ZoneRecord {
     pub name: String,
     pub zone_type: ZoneType,
     pub is_active: bool,
-    /// Khu vực và kho đều đang bật.
     pub is_usable: bool,
     pub bin_count: u64,
     pub created_at: DateTime<Utc>,
@@ -139,7 +118,6 @@ pub struct BinRecord {
     pub name: String,
     pub bin_type: BinType,
     pub is_active: bool,
-    /// Vị trí, khu vực và kho đều đang bật.
     pub is_usable: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

@@ -1,8 +1,3 @@
-//! Truy vết lô: nguyên liệu (tồn đầu kỳ + phiếu nhập mua) → bán thành phẩm (pha chế, có trả vật
-//! tư + phiếu xuất đã huỷ) → 3 lệnh chiết rót (2 hoàn thành, 1 đang chạy) → xuất bán (1 phiếu
-//! huỷ). Kiểm hai chiều, lượng tiêu hao ròng, nguồn gốc, phân phối, tồn còn lại, lịch sử lô.
-//! Chạy: cargo test -p infrastructure --test lot_trace  (cần DATABASE_URL)
-
 use chrono::{Duration, NaiveDate};
 use domain::{
     entities::{
@@ -21,7 +16,8 @@ use domain::{
             OrderWrite, ProductionOrderRepo, ReservationRequest,
         },
         stock::{
-            LotEditWrite, LotRepo, MarketLotFilter, StockCardQuery, StockQueryRepo, StockScope,
+            LotEditWrite, LotRepo, MarketLotFilter, MovementFilter, StockCardQuery, StockQueryRepo,
+            StockScope,
         },
         stock_issue::{IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo},
         stock_opening::{NewOpeningLine, NewStockOpening, OpeningWrite, StockOpeningRepo},
@@ -51,7 +47,6 @@ struct Fx {
     orders: PgProductionOrderRepo,
     issues: PgStockIssueRepo,
     lots: PgLotRepo,
-    /// Người lập lệnh / kiểm cân, thủ kho, người duyệt công thức.
     maker: Uuid,
     keeper: Uuid,
     checker: Uuid,
@@ -75,8 +70,6 @@ async fn scalar_id(pool: &PgPool, sql: &'static str, bind: &str) -> Uuid {
 }
 
 impl Fx {
-    /// Kho K1: mỗi loại hàng một khu `R/S/P/F`, mỗi khu có vị trí bảo quản `{X}P`. Hàng không cần
-    /// QC (lô ra được duyệt ngay, nhập thẳng vị trí bảo quản).
     async fn new(pool: PgPool) -> Self {
         sync_system(&pool).await.unwrap();
         let mut users = Vec::new();
@@ -183,7 +176,6 @@ impl Fx {
         scalar_id(&self.pool, "SELECT id FROM lots WHERE lot_code = $1", code).await
     }
 
-    /// Tồn đầu đã duyệt: (hàng, đơn vị, vị trí, lượng, mã lô, giá vốn).
     async fn opening(&self, lines: &[(Uuid, Uuid, &str, &str, &str, &str)]) {
         let mut new_lines = Vec::new();
         for (item, uom, bin, qty, lot_code, cost) in lines {
@@ -223,7 +215,6 @@ impl Fx {
         };
     }
 
-    /// Phiếu nhập mua trực tiếp (không NCC) đã ghi sổ → id lô.
     async fn direct_receipt(&self, item: Uuid, uom: Uuid, qty: &str, bin: &str) -> Uuid {
         let repo = PgGoodsReceiptRepo::new(self.pool.clone(), 0);
         let actor = Self::actor(self.keeper);
@@ -331,7 +322,6 @@ impl Fx {
         }
     }
 
-    /// Tạo + phát lệnh (giữ các lô `reserve`: (lô, vị trí, lượng)) → id lệnh.
     async fn released_order(
         &self,
         item: Uuid,
@@ -394,7 +384,6 @@ impl Fx {
         }
     }
 
-    /// Phiếu xuất đã ghi sổ (lệnh pha chế: cân đúng số rồi xác nhận từng dòng trước) → id phiếu.
     async fn posted_issue(
         &self,
         issue_type: IssueType,
@@ -489,7 +478,6 @@ impl Fx {
         };
     }
 
-    /// Đối chiếu bao bì: dùng hết lượng đã xuất, không hỏng.
     async fn bottle_usage(&self, order: Uuid, used: &str) -> Vec<MaterialUsage> {
         let materials = self.orders.find(order).await.unwrap().unwrap().materials;
         let bot = materials.iter().find(|m| m.item.id == self.bottle).unwrap();
@@ -529,7 +517,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     let rp = fx.bin("RP").await;
     let sp = fx.bin("SP").await;
 
-    // Bán thành phẩm 100 kg: pha A = NIA 10 + GLY 90. Thành phẩm 1 chai = 0,05 kg + 1 chai.
     fx.active_bom(
         fx.semi,
         ProductionType::Compounding,
@@ -557,7 +544,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     )
     .await;
 
-    // ---- pha chế: xuất NIA 10 + GLY 90; phiếu xuất thêm NIA 1 rồi huỷ; trả GLY 5.
     let mo1 = fx
         .released_order(fx.semi, "100", "BTP-1", vec![(n1, rp, "10")])
         .await;
@@ -616,7 +602,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     fx.complete(mo1, "95", "SP", vec![]).await;
     let btp = fx.lot("BTP-1").await;
 
-    // ---- chiết rót: TP-1 (100 chai), TP-2 (50 chai) hoàn thành; TP-3 (20 chai) đang chạy.
     let mut packaging = Vec::new();
     for (qty, batch, semi_qty) in [
         ("100", "TP-1", "5"),
@@ -646,7 +631,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     let (mo2, mo3, mo4) = (packaging[0], packaging[1], packaging[2]);
     let tp1 = fx.lot("TP-1").await;
     let tp2 = fx.lot("TP-2").await;
-    // Hai mẻ dùng chung một số lô thị trường.
     for lot in [tp1, tp2] {
         let LotEditWrite::Done(_) = fx
             .lots
@@ -658,7 +642,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         };
     }
 
-    // ---- bán TP-1: 30 chai cho Đại lý A; phiếu bán 10 chai đã huỷ không tính.
     let sale = fx
         .posted_issue(
             IssueType::Sale,
@@ -686,7 +669,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         panic!("huỷ phiếu bán");
     };
 
-    // ================================================================ xuôi từ NIA
     let fwd = fx.trace(n1, TraceDirection::Forward).await;
     assert_eq!(fwd.direction, TraceDirection::Forward);
     assert!(!fwd.truncated);
@@ -704,7 +686,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         .iter()
         .map(|l| (l.input_lot_id, l.order_id, l.output_lot_id, l.qty_base))
         .collect();
-    // NIA: 10 (phiếu thêm 1 kg đã huỷ). Lệnh TP-3 đang chạy: chưa có lô ra.
     assert_eq!(
         links,
         [
@@ -734,15 +715,12 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         .map(|b| (b.bin.code.clone(), b.qty_base))
         .collect();
     assert_eq!(bal, [("FP".to_owned(), dec("70"))]);
-    // BTP-1: 95 − 5 − 2,5 − 1; không còn giữ cho lệnh nào. Xuất cho sản xuất không phải phân phối.
     let btp_fwd = lot(&fwd, btp);
     assert!(btp_fwd.distributions.is_empty());
     assert_eq!(btp_fwd.balances[0].qty_base, dec("86.5"));
     assert_eq!(btp_fwd.balances[0].reserved_qty_base, Decimal::ZERO);
-    // NIA còn 10 kg ở RP.
     assert_eq!(lot(&fwd, n1).balances[0].qty_base, dec("10"));
 
-    // ================================================================ ngược từ TP-1
     let back = fx.trace(tp1, TraceDirection::Backward).await;
     assert!(!back.truncated);
     let g1_code: String = sqlx::query_scalar("SELECT lot_code FROM lots WHERE id = $1")
@@ -769,7 +747,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     let mut expected = vec![
         (btp, mo2, Some(tp1), dec("5")),
         (b1, mo2, Some(tp1), dec("100")),
-        // GLY: 90 − trả 5.
         (g1, mo1, Some(btp), dec("85")),
         (n1, mo1, Some(btp), dec("10")),
     ];
@@ -777,12 +754,12 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     assert_eq!(links, expected);
     let ids: Vec<Uuid> = back.orders.iter().map(|o| o.id).collect();
     assert_eq!(ids, [mo1, mo2]);
-    // Nguồn gốc: phiếu nhập mua (người bán, hoá đơn), tồn đầu kỳ, nhập thành phẩm.
     let g1_back = lot(&back, g1);
     assert_eq!(
         g1_back.lot.source.as_ref().unwrap().kind,
         StockDocKind::GoodsReceipt
     );
+    let g1_source_order = g1_back.lot.source.as_ref().unwrap().production_order_id;
     let origin = g1_back.receipt.unwrap();
     assert_eq!(origin.seller_name.as_deref(), Some("Chợ Kim Biên"));
     assert_eq!(origin.invoice_no.as_deref(), Some("HD-9"));
@@ -794,18 +771,34 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         n1_back.lot.source.as_ref().unwrap().kind,
         StockDocKind::Opening
     );
+    let made = lot(&back, btp).lot.source.unwrap();
     assert_eq!(
-        lot(&back, btp).lot.source.as_ref().unwrap().kind,
-        StockDocKind::ProductionReceipt
+        (made.kind, made.production_order_id),
+        (StockDocKind::ProductionReceipt, Some(mo1))
     );
-    // Chiều ngược không có phân phối / tồn.
+    assert_eq!(g1_source_order, None);
+    let returned: Vec<Option<Uuid>> = PgStockQueryRepo::new(fx.pool.clone())
+        .movements(
+            &MovementFilter::default(),
+            PageRequest {
+                page: 1,
+                page_size: 200,
+            },
+        )
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|m| m.document.kind == StockDocKind::ProductionReturn)
+        .map(|m| m.document.production_order_id)
+        .collect();
+    assert_eq!(returned, [Some(mo1)]);
     assert!(
         back.lots
             .iter()
             .all(|l| l.distributions.is_empty() && l.balances.is_empty())
     );
 
-    // ================================================================ số lô thị trường
     let page = PageRequest {
         page: 1,
         page_size: 20,
@@ -872,7 +865,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     );
     let ids: Vec<Uuid> = t.orders.iter().map(|o| o.id).collect();
     assert_eq!(ids, [mo1, mo2, mo3]);
-    // Các mẻ (lô gốc) có nơi đã bán + tồn; lô nguồn thì không.
     let tp1_m = lot(t, tp1);
     assert_eq!(tp1_m.distributions.len(), 1);
     assert_eq!(
@@ -904,7 +896,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
             .is_none()
     );
 
-    // ---- lô không qua sản xuất: chỉ có chính nó; lô không tồn tại → None.
     let c1 = fx.lot("C1").await;
     for direction in [TraceDirection::Forward, TraceDirection::Backward] {
         let alone = fx.trace(c1, direction).await;
@@ -919,7 +910,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
             .is_none()
     );
 
-    // ================================================================ lịch sử lô TP-1
     let query = PgStockQueryRepo::new(fx.pool.clone());
     let span = query.lot_span(tp1).await.unwrap().unwrap();
     assert_eq!(span.item_id, fx.fg);
@@ -944,7 +934,6 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
-    // Nhập thành phẩm, bán 30, bán 10 + bút toán đảo.
     assert_eq!(card.entry_count, 4);
     assert_eq!(card.totals.opening_qty, Decimal::ZERO);
     assert_eq!(card.totals.closing_qty, dec("70"));

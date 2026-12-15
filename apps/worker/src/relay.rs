@@ -1,7 +1,3 @@
-//! Relay: `outbox_events` → RabbitMQ.
-//! Thức dậy ngay khi có `NOTIFY outbox_events`, và poll dự phòng mỗi 5s (lỡ notification,
-//! event đang chờ backoff tới hạn).
-
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -28,9 +24,8 @@ pub async fn run(
 
     let mut last_purge: Option<Instant> = None;
     loop {
-        // Xả hết các event đã đến hạn.
         while relay_batch(&pool, &channel).await? == BATCH as usize {
-            let stopping = *shutdown.borrow(); // không giữ `Ref` (khoá đọc) qua `.await`
+            let stopping = *shutdown.borrow();
             if stopping {
                 let _ = channel.close(200, "shutdown".into()).await;
                 return Ok(());
@@ -52,7 +47,6 @@ pub async fn run(
             _ = tokio::time::sleep(POLL_EVERY) => false,
         };
         if stopping {
-            // Đóng channel trước connection, tránh lapin tự đóng muộn và log lỗi giả.
             let _ = channel.close(200, "shutdown".into()).await;
             tracing::info!("relay outbox dừng");
             return Ok(());
@@ -60,8 +54,6 @@ pub async fn run(
     }
 }
 
-/// Publish một lô event đến hạn. Trả số event đã lấy ra.
-/// Publish lỗi → ghi `mark_failed` (backoff), commit phần đã xong, rồi trả `Err` để kết nối lại.
 async fn relay_batch(pool: &PgPool, channel: &Channel) -> Result<usize> {
     let mut tx = pool.begin().await?;
     let rows = outbox::fetch_due(&mut tx, BATCH).await?;

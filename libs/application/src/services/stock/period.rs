@@ -1,9 +1,3 @@
-//! Khoá sổ kho theo tháng: xem kỳ (`STOCK_VIEW`), khoá / mở lại (`INVENTORY_PERIOD_CLOSE`).
-//!
-//! - Khoá tuần tự từ tháng có phát sinh đầu tiên; chỉ khoá tháng đã kết thúc; còn phiếu kiểm kê
-//!   đang đếm từ trước khi kỳ kết thúc thì chặn. Phiếu nháp có ngày trong kỳ chỉ cảnh báo.
-//! - Chỉ mở lại kỳ khoá gần nhất, bắt buộc lý do; mở lại báo người có quyền khoá sổ.
-
 use domain::{
     entities::inventory_period::{CloseBlocker, PeriodMonth, ReopenBlocker},
     permissions::{InventoryPeriodClose, StockView},
@@ -24,7 +18,6 @@ pub const REOPEN_REASON_REQUIRED: &str = "Vui lòng nhập lý do mở lại k�
 pub const PERIOD_USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới khoá / mở lại kỳ kho";
 pub const NO_MOVEMENTS: &str = "Sổ kho chưa có bút toán nào, chưa có kỳ để khoá";
 
-/// Số phiếu kiểm kê liệt kê tối đa trong thông báo lỗi.
 const MAX_LISTED_COUNTS: usize = 10;
 
 fn parse_period(period: &str) -> Result<PeriodMonth, AppError> {
@@ -33,7 +26,6 @@ fn parse_period(period: &str) -> Result<PeriodMonth, AppError> {
         .map_err(|_| AppError::Validation(PERIOD_INVALID.into()))
 }
 
-/// Thông báo cho lý do không khoá được kỳ `period`.
 pub(crate) fn close_blocker_message(period: PeriodMonth, blocker: &CloseBlocker) -> String {
     let p = period.label();
     match blocker {
@@ -80,7 +72,6 @@ impl<R: InventoryPeriodRepo> InventoryPeriodService<R> {
         Self { repo }
     }
 
-    /// `GET /inventory-periods`
     pub async fn list(
         &self,
         _granted: Granted<StockView>,
@@ -88,7 +79,6 @@ impl<R: InventoryPeriodRepo> InventoryPeriodService<R> {
         Ok(self.repo.list().await?.into())
     }
 
-    /// `GET /inventory-periods/{yyyy-mm}`: kỳ + kiểm tra trước khi khoá.
     pub async fn get(
         &self,
         _granted: Granted<StockView>,
@@ -102,7 +92,6 @@ impl<R: InventoryPeriodRepo> InventoryPeriodService<R> {
         Ok(InventoryPeriodDetailResponse::new(detail, blocked))
     }
 
-    /// `POST /inventory-periods/{yyyy-mm}/close`
     pub async fn close(
         &self,
         _granted: Granted<InventoryPeriodClose>,
@@ -130,7 +119,6 @@ impl<R: InventoryPeriodRepo> InventoryPeriodService<R> {
         ))
     }
 
-    /// `POST /inventory-periods/{yyyy-mm}/reopen`
     pub async fn reopen(
         &self,
         _granted: Granted<InventoryPeriodClose>,
@@ -361,7 +349,6 @@ mod tests {
             ReopenWrite::Blocked(ReopenBlocker::NotClosed),
         );
         let g = Actor::System.require::<StockView>().unwrap();
-        // Kỳ khoá gần nhất 10/2026 (fake): 11 khoá được, 12 chưa kết thúc, 09 đã khoá.
         let next = svc.get(g, "2026-11").await.unwrap();
         assert!(next.can_close && next.close_blocked_reason.is_none());
         let current = svc.get(g, "2026-12").await.unwrap();

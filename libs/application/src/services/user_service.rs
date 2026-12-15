@@ -41,29 +41,17 @@ pub const PENDING_CANNOT_CHANGE_STATUS: &str =
     "Tài khoản chưa kích hoạt nên không đổi trạng thái được; hãy xoá nếu không dùng";
 pub const ALREADY_IN_STATUS: &str = "Tài khoản đã ở trạng thái này";
 
-/// Admin gửi lại email kích hoạt: chỉ chống double-click (60 giây giữa 2 lần, tính cả lúc
-/// tạo user), KHÔNG giới hạn số lần trong ngày.
 pub const ADMIN_EMAIL_THROTTLE: EmailThrottle = EmailThrottle {
     min_interval_secs: 60,
     max_per_day: None,
 };
 
-/// Kết quả đổi trạng thái: user sau khi đổi + phiên vừa bị thu hồi (tầng gọi xoá cache phiên).
 #[derive(Debug)]
 pub struct UserStatusChanged {
     pub user: UserDetailResponse,
     pub revoked_sessions: Vec<Uuid>,
 }
 
-/// Quản trị người dùng.
-///
-/// Luật chung cho sửa / đổi trạng thái / xoá (ngoài quyền thô `Granted<P>` ở tầng gọi):
-/// - không tự đổi vai trò, tự đổi trạng thái, tự xoá chính mình → 403;
-/// - chỉ thao tác trên user mà mọi vai trò họ giữ đều là vai trò actor gán được ([`GrantScope`]:
-///   Super Admin, hoặc danh sách "vai trò được gán" bắc cầu) → 403;
-/// - đổi vai trò cần `USER_ROLE_ASSIGN`; vai trò thêm mới phải còn gán được (422) và actor gán được
-///   (403) — không còn so quyền của vai trò với quyền của actor;
-/// - repo bảo đảm luôn còn ít nhất 1 Super Admin đang hoạt động → 409.
 pub struct UserService<UR, RR, PC>
 where
     UR: UserRepo + UserAdminRepo,
@@ -73,7 +61,6 @@ where
     user_repo: UR,
     role_repo: RR,
     perm_cache: PC,
-    /// URL ảnh đại diện trong response.
     urls: PublicUrls,
 }
 
@@ -96,10 +83,6 @@ where
         UserDetailResponse::new(user, &self.urls)
     }
 
-    /// Tạo user PENDING_PASSWORD + gán role, và xếp job gửi email kích hoạt (outbox, cùng transaction).
-    ///
-    /// `Granted<UserCreate>`: tầng gọi đã kiểm tra quyền thô. Kèm vai trò thì cần thêm
-    /// `USER_ROLE_ASSIGN` (403); vai trò phải còn gán được (422) và actor gán được (403).
     pub async fn create_user(
         &self,
         _granted: Granted<UserCreate>,
@@ -134,11 +117,6 @@ where
         Ok(user.into())
     }
 
-    /// Xếp lịch gửi lại email kích hoạt (outbox → erp-worker sinh token mới và gửi).
-    ///
-    /// Không cần chống leo thang quyền: token đi tới hộp mail của chính user đó, người gửi
-    /// lại không nhận được token. Link cũ vẫn dùng được tới khi hết hạn; kích hoạt bằng link
-    /// nào cũng vô hiệu mọi link còn lại.
     pub async fn resend_activation_email(
         &self,
         _granted: Granted<UserCreate>,
@@ -158,7 +136,6 @@ where
             .await?
         {
             UserEmailEnqueue::Enqueued => {
-                // outbox_events không được audit → ghi log ai đã yêu cầu gửi lại.
                 tracing::info!(actor = %actor.audit_id(), %user_id, "xếp lịch gửi lại email kích hoạt");
                 Ok(())
             }
@@ -175,7 +152,6 @@ where
         }
     }
 
-    /// Danh sách user chưa xoá, phân trang + lọc + sắp xếp.
     pub async fn list(
         &self,
         _granted: Granted<UserView>,
@@ -202,8 +178,6 @@ where
             .ok_or_else(|| AppError::NotFound(USER_NOT_FOUND.into()))
     }
 
-    /// Sửa tên hiển thị (`USER_UPDATE`) và/hoặc thay toàn bộ vai trò (`USER_ROLE_ASSIGN`).
-    /// Tầng gọi chỉ cần chặn sớm actor không có quyền nào trong hai.
     pub async fn update(
         &self,
         actor: &Actor,
@@ -232,7 +206,6 @@ where
         let scope = GrantScope::of(&self.role_repo, actor).await?;
         scope.ensure_can_manage(&self.role_repo, actor, id).await?;
         if let Some(ids) = &role_ids {
-            // Chỉ kiểm vai trò thêm mới: bỏ vai trò luôn được, vai trò giữ nguyên không kiểm lại.
             let held: HashSet<Uuid> = self
                 .role_repo
                 .find_role_ids_for_user(id)
@@ -257,7 +230,6 @@ where
         Ok(self.detail(user))
     }
 
-    /// Vô hiệu hoá (thu hồi mọi phiên + token) hoặc kích hoạt lại.
     pub async fn set_status(
         &self,
         _granted: Granted<UserDeactivate>,
@@ -291,7 +263,6 @@ where
         }
     }
 
-    /// Xoá mềm (thu hồi mọi phiên + token). Trả id các phiên vừa thu hồi.
     pub async fn delete(
         &self,
         _granted: Granted<UserDelete>,
@@ -311,8 +282,6 @@ where
         }
     }
 
-    /// Vai trò ACTIVE mà actor gán được — cho ô chọn vai trò khi tạo / sửa user (không cần
-    /// `ROLE_VIEW`, không lộ quyền chi tiết của vai trò).
     pub async fn assignable_roles(
         &self,
         _granted: Granted<UserRoleAssign>,
@@ -328,7 +297,6 @@ where
         Ok(roles.into_iter().map(Into::into).collect())
     }
 
-    /// Vai trò phải còn gán được (422) và nằm trong phạm vi actor gán được (403).
     async fn ensure_assignable(
         &self,
         actor: &Actor,
@@ -397,8 +365,6 @@ mod tests {
     use super::*;
     use crate::{dto::user::TargetUserStatus, jobs::topics, test_support::FakePermCache};
 
-    /// `roles`: vai trò còn gán được (ACTIVE); `scope`: vai trò actor gán được (danh sách bắc
-    /// cầu); `super_admin`: actor là Super Admin; `target_roles`: vai trò user bị thao tác giữ.
     #[derive(Default)]
     struct FakeRoles {
         roles: Vec<AssignableRole>,
@@ -407,7 +373,6 @@ mod tests {
         target_roles: Vec<Uuid>,
     }
 
-    /// Các vai trò này còn gán được và nằm trong phạm vi của actor.
     fn roles(roles: Vec<AssignableRole>) -> FakeRoles {
         FakeRoles {
             scope: roles.iter().map(|r| r.id).collect(),
@@ -460,19 +425,14 @@ mod tests {
         }
     }
 
-    /// (user_id, expected, actor, outbox, throttle) của một lần gọi `enqueue_user_email`.
     type EnqueueCall = (Uuid, UserStatus, String, OutboxMessage, EmailThrottle);
 
     #[derive(Default)]
     struct FakeUsers {
         created: Mutex<Vec<(NewPendingUser, String, OutboxMessage)>>,
-        /// Kết quả `enqueue_user_email` trả về; None = Enqueued.
         resend_outcome: Option<UserEmailEnqueue>,
-        /// Các lần gọi `enqueue_user_email`.
         resent: Mutex<Vec<EnqueueCall>>,
-        /// Kết quả các thao tác quản trị; None = Done với user mẫu.
         change_outcome: Option<UserChange<()>>,
-        /// Tên các thao tác quản trị đã gọi (để kiểm tra bị chặn trước khi tới repo).
         admin_calls: Mutex<Vec<&'static str>>,
         patches: Mutex<Vec<UserPatch>>,
     }
@@ -653,15 +613,12 @@ mod tests {
         matches!(err, AppError::Forbidden(m) if m == msg)
     }
 
-    // ---------------------------------------------------------------- tạo user
-
     #[tokio::test]
     async fn creates_pending_user_and_queues_activation_email() {
         let viewer = role(&[codes::USER_VIEW]);
         let service = service(FakeUsers::default(), roles(vec![viewer.clone()]));
         let actor = actor(&[codes::USER_CREATE, codes::USER_ROLE_ASSIGN]);
 
-        // gửi trùng role → được loại trùng
         let res = service
             .create_user(grant(&actor), &actor, request(vec![viewer.id, viewer.id]))
             .await
@@ -679,8 +636,6 @@ mod tests {
         assert_eq!(job.user_id, user.id);
     }
 
-    /// Không còn so quyền: Nhân sự không có quyền nào của vai trò vẫn gán được nếu vai trò nằm
-    /// trong phạm vi; ngoài phạm vi → 403 dù actor có đủ quyền của vai trò.
     #[tokio::test]
     async fn create_assigns_only_roles_in_scope() {
         let accountant = role(&[codes::STOCK_VIEW, codes::INVENTORY_PERIOD_CLOSE]);
@@ -773,8 +728,6 @@ mod tests {
         assert!(matches!(err, AppError::Validation(_)), "{err:?}");
     }
 
-    // ---------------------------------------------------------------- gửi lại email kích hoạt
-
     fn resend_service(outcome: Option<UserEmailEnqueue>) -> Service {
         service(
             FakeUsers {
@@ -801,7 +754,6 @@ mod tests {
         assert_eq!(*user_id, target);
         assert_eq!(*expected, UserStatus::PendingPassword);
         assert_eq!(audit_actor, &actor.audit_id());
-        // Admin: chỉ cooldown, không giới hạn theo ngày.
         assert_eq!(*throttle, ADMIN_EMAIL_THROTTLE);
         assert_eq!(throttle.max_per_day, None);
         assert_eq!(outbox.topic, topics::EMAIL_ACTIVATION);
@@ -833,8 +785,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------- danh sách / chi tiết
-
     #[tokio::test]
     async fn list_wraps_page_with_pagination_meta() {
         let service = service(FakeUsers::default(), FakeRoles::default());
@@ -863,8 +813,6 @@ mod tests {
         let err = service.get(grant(&actor), Uuid::now_v7()).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)), "{err:?}");
     }
-
-    // ---------------------------------------------------------------- sửa
 
     fn update_req(username: Option<&str>, role_ids: Option<Vec<Uuid>>) -> UpdateUserRequest {
         UpdateUserRequest {
@@ -918,7 +866,6 @@ mod tests {
         assert!(patches[0].role_ids.is_none());
     }
 
-    /// User giữ vai trò ngoài phạm vi actor (vd cùng vai trò Nhân sự, Super Admin) → 403.
     #[tokio::test]
     async fn target_holding_role_outside_scope_cannot_be_managed() {
         let (production, hr_role) = (Uuid::now_v7(), Uuid::now_v7());
@@ -954,7 +901,6 @@ mod tests {
         assert!(service.user_repo.calls().is_empty());
     }
 
-    /// Nhân sự (không có quyền nghiệp vụ nào) quản lý được nhân viên có vai trò trong phạm vi.
     #[tokio::test]
     async fn target_with_roles_in_scope_can_be_managed() {
         let production = Uuid::now_v7();
@@ -995,7 +941,6 @@ mod tests {
         assert_eq!(service.user_repo.calls().len(), 4);
     }
 
-    /// Super Admin không cần khai báo: quản lý mọi user, gán mọi vai trò (kể cả vai trò mới).
     #[tokio::test]
     async fn super_admin_manages_anyone_and_assigns_any_role() {
         let fresh = role(&[codes::STOCK_VIEW]);
@@ -1074,8 +1019,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Chỉ vai trò thêm mới phải còn gán được: vai trò đã ngưng mà user vẫn giữ không chặn việc
-    /// thêm vai trò khác.
     #[tokio::test]
     async fn kept_inactive_role_does_not_block_adding_another() {
         let (old, production) = (Uuid::now_v7(), role(&[]));
@@ -1143,8 +1086,6 @@ mod tests {
             "{err:?}"
         );
     }
-
-    // ---------------------------------------------------------------- trạng thái / xoá
 
     fn deactivate() -> UpdateUserStatusRequest {
         UpdateUserStatusRequest {

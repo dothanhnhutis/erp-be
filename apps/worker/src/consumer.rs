@@ -1,9 +1,3 @@
-//! Vòng consume chung cho một queue: ack thủ công, thử lại qua queue `.retry`, hết lượt → DLQ.
-//!
-//! - Ok                                   → ack
-//! - Lỗi tạm thời & còn lượt (< 5 lần)    → publish vào `<queue>.retry` (x-attempt + 1, chờ 30s) rồi ack
-//! - Lỗi vĩnh viễn / hết lượt / payload hỏng → nack(requeue=false) → `<queue>.dlq`
-
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -21,9 +15,7 @@ use tokio::{sync::watch, task::JoinSet};
 
 use crate::jobs::{self, JobContext, JobError};
 
-/// Số message tối đa đang xử lý đồng thời trên một queue.
 const PREFETCH: u16 = 8;
-/// Tổng số lần xử lý một message (lần đầu + 4 lần thử lại).
 pub const MAX_ATTEMPTS: u32 = 5;
 
 pub async fn run(
@@ -61,7 +53,6 @@ pub async fn run(
         }
     }
 
-    // Dừng nhận message mới; chờ các message đang xử lý ack/nack xong rồi mới thoát.
     if let Err(e) = channel
         .basic_cancel(tag, BasicCancelOptions::default())
         .await
@@ -71,7 +62,6 @@ pub async fn run(
     while let Some(done) = in_flight.join_next().await {
         log_done(queue, done);
     }
-    // Đóng channel trước connection, tránh lapin tự đóng muộn và log lỗi giả.
     drop(consumer);
     let _ = channel.close(200, "shutdown".into()).await;
     tracing::info!(queue, "đã dừng consume");
@@ -114,7 +104,7 @@ async fn handle(
             let retry = rabbitmq::retry_queue(queue);
             match rabbitmq::publish_confirmed(
                 &channel,
-                "", // default exchange: routing key = tên queue
+                "",
                 &retry,
                 &delivery.data,
                 &message_id,
@@ -126,7 +116,6 @@ async fn handle(
                     delivery.ack(BasicAckOptions::default()).await?;
                 }
                 Err(e) => {
-                    // Không đưa được vào retry → trả lại queue gốc, không làm mất message.
                     tracing::warn!(queue, %message_id, "publish retry lỗi, requeue: {e}");
                     delivery
                         .nack(BasicNackOptions {

@@ -30,14 +30,6 @@ pub const GRANTABLE_SELF: &str = "Vai trò không thể được phép gán chí
 pub const ROLE_TOO_POWERFUL: &str =
     "Không thể thao tác trên vai trò có quyền vượt quá quyền của bạn";
 
-/// Quản trị vai trò.
-///
-/// - Chống leo thang: chỉ tạo / sửa / xoá vai trò có tập quyền (cũ và mới) ⊆ quyền của actor.
-/// - Danh sách "vai trò được gán": chỉ thêm vai trò mà chính actor gán được ([`GrantScope`]);
-///   DB chặn vòng, trỏ chính nó, trỏ vai trò hệ thống.
-/// - Vai trò hệ thống (`code` có giá trị): chỉ đổi tên + mô tả.
-/// - Đổi quyền / trạng thái → `bump_version` cache quyền: mọi user có vai trò này nhận quyền mới ngay.
-/// - Xoá thật (lịch sử còn trong audit_logs): chặn khi còn user (chưa xoá) đang được gán.
 pub struct RoleService<RR, PC>
 where
     RR: RoleAdminRepo + RoleRepo,
@@ -138,7 +130,6 @@ where
             ensure_grantable(actor, codes)?;
         }
         if let Some(ids) = &grantable_role_ids {
-            // Chỉ kiểm vai trò thêm mới vào danh sách; bỏ bớt luôn được.
             let added: Vec<Uuid> = ids
                 .iter()
                 .filter(|y| !current.grantable_roles.iter().any(|g| g.id == **y))
@@ -194,7 +185,6 @@ where
         }
     }
 
-    /// Danh mục quyền để frontend dựng ô chọn.
     pub async fn permissions(
         &self,
         _granted: Granted<RoleView>,
@@ -208,9 +198,6 @@ where
             .collect())
     }
 
-    /// Thêm `added` vào danh sách "vai trò được gán" của vai trò `role` (None = đang tạo):
-    /// không chính nó (422), còn tồn tại + ACTIVE (422), actor tự gán được (403).
-    /// Vòng / vai trò hệ thống do trigger DB chặn (422).
     async fn ensure_may_allow(
         &self,
         actor: &Actor,
@@ -256,7 +243,6 @@ fn normalize_name(name: String) -> Result<String, AppError> {
     Ok(name)
 }
 
-/// Trim, loại trùng, sắp xếp; mã không có trong danh mục của code → 422.
 fn normalize_codes(codes: Vec<String>) -> Result<Vec<String>, AppError> {
     let mut codes: Vec<String> = codes.into_iter().map(|c| c.trim().to_owned()).collect();
     codes.sort_unstable();
@@ -270,7 +256,6 @@ fn normalize_codes(codes: Vec<String>) -> Result<Vec<String>, AppError> {
     Ok(codes)
 }
 
-/// Loại trùng, giữ thứ tự gặp đầu tiên.
 fn dedup(ids: Vec<Uuid>) -> Vec<Uuid> {
     let mut seen = std::collections::HashSet::new();
     ids.into_iter().filter(|id| seen.insert(*id)).collect()
@@ -308,9 +293,6 @@ mod tests {
     use super::*;
     use crate::test_support::FakePermCache;
 
-    /// `role`: vai trò mà `find` trả về (None = không tồn tại); `deletion`: kết quả xoá;
-    /// `active`: vai trò còn tồn tại + ACTIVE; `scope`: vai trò actor gán được;
-    /// `super_admin`: actor là Super Admin.
     #[derive(Default)]
     struct FakeRoles {
         role: Option<RoleRecord>,
@@ -500,7 +482,6 @@ mod tests {
         });
         let actor = actor(&[codes::ROLE_UPDATE]);
 
-        // `kept` nằm ngoài phạm vi actor nhưng đã có sẵn → giữ được; bỏ thì luôn được.
         svc.update(grant(&actor), &actor, hr_id, grants(&[kept, added]))
             .await
             .unwrap();

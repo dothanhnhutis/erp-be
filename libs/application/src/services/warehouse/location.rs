@@ -26,8 +26,6 @@ const DELETION: DeletionMessages = DeletionMessages {
     referenced: "Kho đang được sử dụng; hãy tắt kho thay vì xoá",
 };
 
-/// Kho (cấp cao nhất). Tắt kho không sửa cờ của khu vực / vị trí bên trong, nhưng chúng
-/// thành "không dùng được" cho tới khi bật lại kho.
 pub struct LocationService<R: LocationRepo> {
     repo: R,
 }
@@ -93,7 +91,6 @@ impl<R: LocationRepo> LocationService<R> {
                 .as_deref()
                 .map(|n| normalize_name(n, LOCATION_NAME_REQUIRED))
                 .transpose()?,
-            // "" → xoá địa chỉ.
             address: req.address.as_deref().map(normalize_optional_text),
             is_active: req.is_active,
         };

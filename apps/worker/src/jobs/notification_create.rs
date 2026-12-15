@@ -3,8 +3,6 @@ use domain::outbox::CreateNotificationJob;
 
 use super::{JobContext, JobError};
 
-/// Dựng nội dung, chốt người nhận, xếp email rồi publish lên Redis cho các instance API.
-/// Chạy lại an toàn: thông báo đã có thì chỉ publish lại (API / erp-web bỏ trùng theo id).
 pub async fn handle(ctx: &JobContext, job: CreateNotificationJob) -> Result<(), JobError> {
     let outcome = ctx.notifications.create(&job).await?;
     match outcome {

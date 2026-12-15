@@ -1,6 +1,3 @@
-//! Lệnh sản xuất: nháp → phát lệnh (giữ hàng) → xuất NVL (phiếu xuất PRODUCTION) → trả vật tư
-//! thừa → hoàn thành (nhập lô ra) | huỷ.
-
 use chrono::{DateTime, Duration, Utc};
 use domain::{
     entities::{
@@ -68,7 +65,6 @@ pub const TOO_MANY_USAGES: &str = "Tối đa 500 dòng khai lượng dùng";
 pub const TIME_IN_FUTURE: &str = "Thời điểm không được sau hiện tại";
 pub const MFG_DATE_IN_FUTURE: &str = "NSX không được sau hôm nay";
 
-/// Đồng hồ máy người dùng có thể nhanh hơn server một chút.
 const CLOCK_SKEW_MINUTES: i64 = 5;
 
 pub(crate) fn status_label(s: ProductionOrderStatus) -> &'static str {
@@ -230,7 +226,6 @@ fn problem_message(p: &OrderProblem) -> String {
     }
 }
 
-/// Lỗi do trạng thái dữ liệu (409) chứ không phải dữ liệu gửi lên sai (422).
 fn is_conflict(p: &OrderProblem) -> bool {
     matches!(
         p,
@@ -355,7 +350,6 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
             .ok_or_else(|| AppError::NotFound(ORDER_NOT_FOUND.into()))
     }
 
-    /// Tình hình nguyên vật liệu theo hàng (cần, đã xuất, đang giữ, tồn còn dùng được, thiếu).
     pub async fn materials(
         &self,
         _granted: Granted<ProductionOrderView>,
@@ -455,7 +449,6 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
         Ok(())
     }
 
-    /// DRAFT → RELEASED: chụp định mức, giữ hàng. Thiếu hàng vẫn phát (trả danh sách thiếu).
     pub async fn release(
         &self,
         _granted: Granted<ProductionOrderRelease>,
@@ -578,7 +571,6 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
         Ok(detail.into())
     }
 
-    /// Giá trị điền sẵn cho hộp thoại hoàn thành (HSD tính theo NSX, HSD bán thành phẩm…).
     pub async fn completion_defaults(
         &self,
         _granted: Granted<ProductionOrderComplete>,
@@ -592,7 +584,6 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
             .ok_or_else(|| AppError::NotFound(ORDER_NOT_FOUND.into()))
     }
 
-    /// IN_PROGRESS → COMPLETED: nhập lô ra, nhả phần còn giữ.
     pub async fn complete(
         &self,
         _granted: Granted<ProductionOrderComplete>,

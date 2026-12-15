@@ -26,7 +26,6 @@ DROP INDEX IF EXISTS idx_stock_issues_issued_at;
 
 DROP INDEX IF EXISTS idx_stock_issues_status;
 
--- Thông báo / tuỳ chọn của loại mới không còn hợp CHECK cũ → xoá trước (người nhận xoá theo).
 DELETE FROM notifications
 WHERE
     type = 'STOCK_COUNT_COUNTED'

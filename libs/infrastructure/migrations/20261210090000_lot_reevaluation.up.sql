@@ -1,33 +1,19 @@
--- ==========================================================
--- ĐÁNH GIÁ LẠI LÔ (gia hạn hạn dùng / kết luận kiểm nghiệm lại)
---
--- - Tới hạn dùng: worker `lot.retest` chuyển lô đã duyệt sang RETEST (như khi tới ngày kiểm
---   lại). Không có cột mới cho việc này.
--- - lot_reevaluations: mỗi lần QC chốt kết quả đánh giá lại một lô = một dòng, chỉ ghi thêm.
---   Bằng chứng bắt buộc: COA mới / thư gia hạn của NCC, kết quả tự kiểm, hoặc phiếu kết quả của
---   nơi kiểm nghiệm (file PDF / ảnh, bucket private). Một file dùng chung khi áp cho nhiều lô
---   nội bộ của cùng lô NCC.
--- - Đạt + có HSD mới: HSD mới ghi vào lots.expiry_date. Lô mua về (có lô NCC) vốn không có HSD
---   riêng → bật lots.expiry_extended để CHECK cho phép; HSD gốc vẫn nằm ở vendor_lots. Mọi chỗ
---   đọc hạn dùng đã lấy COALESCE(l.expiry_date, vl.expiry_date) nên HSD mới có hiệu lực ngay.
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     lot_reevaluations (
         id UUID NOT NULL DEFAULT uuidv7 (),
         lot_id UUID NOT NULL,
-        method VARCHAR(20) NOT NULL, -- VENDOR_COA | IN_HOUSE | EXTERNAL_LAB
-        lab_name VARCHAR(255), -- nơi kiểm nghiệm (bắt buộc khi EXTERNAL_LAB)
-        report_no VARCHAR(100), -- số COA / số phiếu kết quả
+        method VARCHAR(20) NOT NULL,
+        lab_name VARCHAR(255),
+        report_no VARCHAR(100),
         tested_on DATE NOT NULL,
-        result VARCHAR(10) NOT NULL, -- PASS | FAIL
-        old_expiry_date DATE, -- HSD hiệu lực trước khi đánh giá lại
-        new_expiry_date DATE, -- chỉ khi PASS; NULL = giữ HSD cũ
-        new_retest_date DATE, -- chỉ khi PASS
-        file_id UUID NOT NULL, -- files (visibility PRIVATE)
+        result VARCHAR(10) NOT NULL,
+        old_expiry_date DATE,
+        new_expiry_date DATE,
+        new_retest_date DATE,
+        file_id UUID NOT NULL,
         notes VARCHAR(1000),
         created_by UUID NOT NULL,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
-        -- CỐ Ý KHÔNG CÓ updated_at: bảng bất biến.
         CONSTRAINT pk_lot_reevaluations PRIMARY KEY (id),
         CONSTRAINT chk_lot_reevaluations_method CHECK (
             method IN ('VENDOR_COA', 'IN_HOUSE', 'EXTERNAL_LAB')
@@ -91,9 +77,6 @@ VALUES
     )
 ON CONFLICT (table_name) DO NOTHING;
 
--- ==========================================================
--- Lô mua về được gia hạn: có HSD riêng
--- ==========================================================
 ALTER TABLE lots
 ADD COLUMN IF NOT EXISTS expiry_extended BOOLEAN NOT NULL DEFAULT FALSE;
 
@@ -103,7 +86,6 @@ ALTER TABLE lots
 DROP CONSTRAINT IF EXISTS chk_lots_own_dates;
 
 ALTER TABLE lots
--- Lô gắn lô NCC lấy NSX / HSD từ lô NCC; riêng HSD được gia hạn qua đánh giá lại thì nằm trên lô.
 ADD CONSTRAINT chk_lots_own_dates CHECK (
     vendor_lot_id IS NULL
     OR (
@@ -115,9 +97,6 @@ ADD CONSTRAINT chk_lots_own_dates CHECK (
     )
 );
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

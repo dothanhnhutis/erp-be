@@ -1,13 +1,3 @@
-//! Một kết nối SSE: gửi bù (nếu có `Last-Event-ID`) + số chưa đọc, rồi sự kiện trực tiếp từ hub.
-//!
-//! Sự kiện:
-//! - `notification` (`id` = id thông báo, `data` = thông báo như `GET /notifications`);
-//! - `unread_count` (`{"count": n}`);
-//! - `resync` (`id` = thời điểm hiện tại dạng uuidv7): có thể đã lỡ thông báo → erp-web tải lại
-//!   danh sách; lần nối lại sau chỉ cần bù từ đây.
-//!
-//! Đóng khi phiên đăng nhập bị thu hồi / hết hạn (kiểm lại mỗi 60 giây) hoặc API tắt.
-
 use std::{collections::VecDeque, convert::Infallible, sync::Arc, time::Duration};
 
 use application::{
@@ -29,11 +19,9 @@ pub const KEEP_ALIVE: Duration = Duration::from_secs(25);
 const SESSION_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 pub struct StreamContext {
-    /// Gửi trước sự kiện trực tiếp: gửi bù + số chưa đọc.
     pub initial: VecDeque<HubEvent>,
     pub subscription: Subscription,
     pub auth: Arc<AppAuthService>,
-    /// Chỉ `sub` + `sid` được dùng để kiểm lại phiên.
     pub claims: Claims,
     pub shutdown: watch::Receiver<bool>,
 }
@@ -54,7 +42,6 @@ pub fn sse(ctx: StreamContext) -> Sse<impl Stream<Item = Result<Event, Infallibl
             tokio::select! {
                 event = st.ctx.subscription.events.recv() => match event {
                     Some(event) => st.ctx.initial.push_back(event),
-                    // Hub bỏ kết nối (đọc chậm) → đóng để erp-web nối lại.
                     None => return None,
                 },
                 _ = st.ticker.tick() => {
@@ -69,7 +56,6 @@ pub fn sse(ctx: StreamContext) -> Sse<impl Stream<Item = Result<Event, Infallibl
     Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
 }
 
-/// Phiên còn dùng được không. Lỗi tạm thời (DB / Redis) không đóng stream.
 async fn session_alive(ctx: &StreamContext) -> bool {
     match ctx.auth.authentication(&ctx.claims).await {
         Ok(_) => true,

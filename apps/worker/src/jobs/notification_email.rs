@@ -3,8 +3,6 @@ use domain::{mail::Mailer, outbox::NotificationEmailJob};
 
 use super::{JobContext, JobError};
 
-/// Gửi email thông báo cho từng người nhận còn chờ (user ACTIVE, đang bật email cho loại này).
-/// Gửi xong ai đánh dấu người đó → lỗi SMTP giữa chừng, lần chạy lại chỉ gửi người còn lại.
 pub async fn handle(ctx: &JobContext, job: NotificationEmailJob) -> Result<(), JobError> {
     let Some(pending) = ctx
         .notifications

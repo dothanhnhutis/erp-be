@@ -44,7 +44,6 @@ use crate::{
     },
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "PO";
 
 #[derive(Clone)]
@@ -58,7 +57,6 @@ impl PgPurchaseOrderRepo {
     }
 }
 
-/// Phần đầu phiếu + NCC + người tạo / duyệt / huỷ. Ghép thêm WHERE / ORDER BY.
 const SELECT_PO: &str = "SELECT p.id, p.po_number, p.status, p.order_date, \
      p.expected_delivery_date, p.currency, p.exchange_rate, p.subtotal, p.shipping_fee, \
      p.tax_amount, p.discount_amount, p.total_amount, p.total_amount_vnd, p.notes, \
@@ -90,7 +88,6 @@ const SELECT_LINES: &str = r#"
     ORDER BY l.line_no
 "#;
 
-/// Phiếu nhập có dòng trỏ vào PO (mọi trạng thái).
 const SELECT_RECEIPTS: &str = r#"
     SELECT gr.id, gr.gr_number, gr.status, gr.received_at, gr.posted_at
     FROM goods_receipts gr
@@ -100,7 +97,6 @@ const SELECT_RECEIPTS: &str = r#"
     ORDER BY gr.received_at, gr.gr_number
 "#;
 
-/// `(id, gr_number, status, received_at, posted_at)` của [`SELECT_RECEIPTS`].
 type ReceiptRow = (Uuid, String, String, DateTime<Utc>, Option<DateTime<Utc>>);
 
 const INSERT_LINE: &str = r#"
@@ -110,8 +106,6 @@ const INSERT_LINE: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 "#;
 
-/// `$4` = có đổi ngày giao không (`$5` NULL = xoá); `$10` / `$11` tương tự cho ghi chú.
-/// Tiền VND: tỉ giá về 1 khi không gửi; gửi khác 1 → CHECK `chk_purchase_orders_vnd_rate`.
 const UPDATE_PO: &str = r#"
     UPDATE purchase_orders
     SET vendor_id = COALESCE($2::UUID, vendor_id),
@@ -128,7 +122,6 @@ const UPDATE_PO: &str = r#"
     WHERE id = $1
 "#;
 
-/// Đổi đơn vị thì đổi cả bản chụp (`$4`–`$6` cùng có hoặc cùng NULL).
 const UPDATE_LINE: &str = r#"
     UPDATE purchase_order_lines
     SET uom_id = COALESCE($3::UUID, uom_id),
@@ -330,7 +323,6 @@ fn po_order_by(f: &PurchaseOrderFilter) -> String {
             PurchaseOrderSort::PoNumber => ("p.po_number", ""),
             PurchaseOrderSort::OrderDate => ("p.order_date", ""),
             PurchaseOrderSort::ExpectedDeliveryDate => ("p.expected_delivery_date", " NULLS LAST"),
-            // Thứ tự nghiệp vụ, không theo chữ cái.
             PurchaseOrderSort::Status => (
                 "CASE p.status WHEN 'DRAFT' THEN 0 WHEN 'CONFIRMED' THEN 1 \
                  WHEN 'PARTIALLY_RECEIVED' THEN 2 WHEN 'RECEIVED' THEN 3 ELSE 4 END",
@@ -390,12 +382,10 @@ async fn fetch_detail(
     }))
 }
 
-/// Đọc lại chi tiết sau khi ghi trong cùng transaction (phải còn tồn tại).
 async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<PurchaseOrderDetail, RepoError> {
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
 
-/// Khoá phần đầu phiếu (`FOR UPDATE`): mọi thao tác ghi trên phiếu chạy tuần tự.
 async fn lock_order(
     conn: &mut PgConnection,
     id: Uuid,
@@ -410,7 +400,6 @@ async fn lock_order(
         .transpose()
 }
 
-/// `None` nếu không tồn tại. `FOR SHARE`: NCC không bị tắt / xoá xen giữa lúc kiểm tra và lúc ghi.
 async fn vendor_active(conn: &mut PgConnection, id: Uuid) -> Result<Option<bool>, RepoError> {
     sqlx::query_scalar("SELECT is_active FROM vendors WHERE id = $1 FOR SHARE")
         .bind(id)
@@ -419,7 +408,6 @@ async fn vendor_active(conn: &mut PgConnection, id: Uuid) -> Result<Option<bool>
         .map_err(map_sqlx_error)
 }
 
-/// Kiểm tra hàng của dòng: tồn tại, đang bật (khoá `FOR SHARE`), nằm trong danh sách của NCC.
 async fn check_item(
     conn: &mut PgConnection,
     vendor_id: Uuid,
@@ -443,7 +431,6 @@ async fn check_item(
     })
 }
 
-/// Đơn vị đặt mua: đơn vị dùng được của hàng, hệ số vừa `NUMERIC(18, 6)`.
 async fn resolve_unit(
     conn: &mut PgConnection,
     item_id: Uuid,
@@ -549,7 +536,6 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
             Some(true) => {}
         }
 
-        // Kiểm tra hết các dòng trước khi lấy số phiếu, báo mọi dòng sai một lần.
         let mut units = Vec::with_capacity(order.lines.len());
         let mut rejected = Vec::new();
         for (line_no, line) in (1..).zip(&order.lines) {
@@ -679,7 +665,6 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
             return Ok(PoWrite::WrongStatus(status));
         }
 
-        // Phiếu đã khoá → không có dòng nào chen vào giữa lúc tính và lúc ghi.
         let line_no: i32 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(line_no), 0) + 1 FROM purchase_order_lines WHERE po_id = $1",
         )
@@ -794,7 +779,6 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
             return Ok(PoWrite::WrongStatus(status));
         }
 
-        // FOR SHARE OF i: hàng không bị tắt xen giữa lúc kiểm tra và lúc xác nhận.
         let lines: Vec<(i32, bool, bool)> = sqlx::query_as(
             "SELECT l.line_no, i.is_active, EXISTS (SELECT 1 FROM vendor_items vi \
              WHERE vi.vendor_id = $2 AND vi.item_id = l.item_id) \
@@ -842,7 +826,6 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        // Kho chuẩn bị nhận hàng.
         notification::enqueue(
             &mut tx,
             &CreateNotificationJob::new(
@@ -894,6 +877,7 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        notification::enqueue_recall(&mut tx, NotificationEntity::PurchaseOrder, id).await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;

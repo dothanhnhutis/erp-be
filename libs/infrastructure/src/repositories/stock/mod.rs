@@ -1,10 +1,3 @@
-//! Repo kho: tra cứu tồn / sổ kho / thẻ kho / nhập – xuất – tồn, lô nội bộ, lô NCC + COA,
-//! chứng từ kho (tồn đầu kỳ, phiếu nhập). Ghi sổ chung qua [`ledger`].
-//!
-//! Alias cố định trong mọi câu SQL: `m` = inventory_movements, `sbal` = stock_balances,
-//! `l` = lots, `vl` = vendor_lots, `lv` = vendors (NCC của lô NCC), `i` = items,
-//! `bu` = uoms (đơn vị chính), `sb` = storage_bins, `z` = warehouse_zones, `lo` = locations.
-
 pub mod adjustment;
 pub mod alert;
 pub mod count;
@@ -47,23 +40,17 @@ use sqlx::{
 use super::purchasing::item_ref;
 use crate::persistence::error::map_sqlx_error;
 
-/// Hôm nay theo giờ Việt Nam (hạn dùng, ngày nghiệp vụ).
 pub(crate) const TODAY_VN: &str = "(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE";
 
-/// Cột hàng hoá: cần `JOIN items i` + `JOIN uoms bu ON bu.id = i.base_uom_id`.
 pub(crate) const ITEM_COLUMNS: &str = "i.id AS item_id, i.code AS item_code, i.name AS item_name, \
      i.item_type, i.is_active AS item_is_active, bu.code AS base_uom_code";
 
-/// Cột vị trí: cần `JOIN storage_bins sb` + `JOIN warehouse_zones z ON z.id = sb.zone_id` +
-/// `JOIN locations lo ON lo.id = z.location_id`.
 pub(crate) const BIN_COLUMNS: &str = "sb.id AS bin_id, sb.code AS bin_code, sb.name AS bin_name, \
      sb.bin_type, sb.is_active AS bin_is_active, \
      z.id AS zone_id, z.code AS zone_code, z.name AS zone_name, z.is_active AS zone_is_active, \
      lo.id AS location_id, lo.code AS location_code, lo.name AS location_name, \
      lo.is_active AS location_is_active";
 
-/// Cột lô rút gọn: cần `JOIN lots l` + `LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id`.
-/// Hạn dùng: của lô tự sản xuất (theo ngày), không thì của lô NCC; hết hạn TỪ ngày đó.
 pub(crate) const LOT_SUMMARY_COLUMNS: &str = "l.id AS lot_id, l.lot_code, l.status AS lot_status, \
      l.received_at AS lot_received_at, vl.vendor_lot_code, \
      COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
@@ -147,7 +134,6 @@ static SELECT_BINS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Vị trí (kèm khu + kho) theo id — cho dòng chứng từ có hơn một vị trí (chuyển kho).
 pub(crate) async fn fetch_bins(
     conn: &mut PgConnection,
     ids: &[Uuid],
@@ -193,7 +179,6 @@ impl TryFrom<LotSummaryCols> for LotSummary {
     }
 }
 
-/// Ngày + độ chính xác đọc từ DB (CHECK bảo đảm cùng có / cùng trống).
 pub(crate) fn partial_date(
     date: Option<NaiveDate>,
     precision: Option<&str>,
@@ -205,7 +190,6 @@ pub(crate) fn partial_date(
     }
 }
 
-/// Người dùng từ 3 cột LEFT JOIN (cùng có / cùng trống).
 pub(crate) fn user_ref(
     id: Option<Uuid>,
     username: Option<String>,
@@ -221,7 +205,6 @@ pub(crate) fn user_ref(
     }
 }
 
-/// NCC từ 4 cột LEFT JOIN.
 pub(crate) fn vendor_ref(
     id: Option<Uuid>,
     code: Option<String>,

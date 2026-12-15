@@ -31,7 +31,6 @@ use crate::{
 
 pub const PO_NOT_FOUND: &str = "Không tìm thấy phiếu mua hàng";
 pub const PO_LINE_NOT_FOUND: &str = "Không tìm thấy dòng trong phiếu mua hàng";
-/// `vendor_id` trong body không tồn tại → lỗi dữ liệu gửi lên.
 pub const VENDOR_NOT_FOUND: &str = "Nhà cung cấp không tồn tại";
 pub const VENDOR_INACTIVE: &str = "Nhà cung cấp đang tắt; hãy bật lại hoặc chọn nhà cung cấp khác";
 pub const USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới tạo, duyệt hoặc huỷ phiếu mua hàng";
@@ -60,8 +59,6 @@ pub const OPEN_ORDER_EDITABLE_FIELDS: &str =
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã xác nhận hãy huỷ";
 pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của phiếu nháp";
 
-/// Khớp cột: `ordered_qty NUMERIC(15, 3)`, `unit_price NUMERIC(15, 4)`, `vat_rate_pct
-/// NUMERIC(5, 2)`, tiền `NUMERIC(15, 2)`, `exchange_rate NUMERIC(15, 6)`.
 pub(crate) const QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 3,
     int_digits: 12,
@@ -87,10 +84,8 @@ pub(crate) const RATE_LIMIT: DecimalLimit = DecimalLimit {
     int_digits: 9,
     allow_zero: false,
 };
-/// Thành tiền dòng `NUMERIC(15, 2)` → tối đa 13 chữ số phần nguyên.
 const LINE_AMOUNT_INT_DIGITS: u32 = 13;
 
-/// Thao tác đang làm — chọn thông báo khi trạng thái phiếu không cho phép.
 #[derive(Debug, Clone, Copy)]
 enum Op {
     Update,
@@ -139,7 +134,6 @@ fn rejection_reason(r: LineRejection) -> &'static str {
     }
 }
 
-/// `"Dòng 1: …; Dòng 3: …"`.
 fn lines_message(rejected: &[(i32, LineRejection)]) -> String {
     rejected
         .iter()
@@ -177,7 +171,6 @@ pub(crate) fn check_vat(vat: Decimal) -> Result<Decimal, AppError> {
     Ok(vat)
 }
 
-/// Thành tiền có VAT phải vừa `NUMERIC(15, 2)`. Nhân tràn `Decimal` cũng là quá lớn.
 pub(crate) fn check_line_amount(
     qty: Decimal,
     price: Decimal,
@@ -207,7 +200,6 @@ fn new_line(req: PoLineRequest) -> Result<NewPoLine, AppError> {
     })
 }
 
-/// Tỉ giá theo loại tiền: VND luôn 1 (gửi khác 1 → 422); USD bắt buộc có tỉ giá.
 fn exchange_rate(currency: Currency, rate: Option<Decimal>) -> Result<Decimal, AppError> {
     match (currency, rate) {
         (Currency::Vnd, None) => Ok(Decimal::ONE),
@@ -224,7 +216,6 @@ fn money(value: Option<Decimal>, message: &str) -> Result<Option<Decimal>, AppEr
         .transpose()
 }
 
-/// Phiếu mua hàng: nháp → xác nhận → (module nhập kho) nhận hàng; nháp / đã xác nhận → huỷ.
 pub struct PurchaseOrderService<R: PurchaseOrderRepo> {
     repo: R,
 }
@@ -292,7 +283,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
                 .map(new_line)
                 .collect::<Result<_, _>>()?,
         };
-        // Phiếu mới không có trạng thái cũ → không bao giờ `WrongStatus`.
         let detail = map_write(
             self.repo.create(order, &actor.audit_id()).await?,
             Op::Update,
@@ -304,7 +294,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         Ok(detail.into())
     }
 
-    /// Nháp: mọi trường. Đã xác nhận / nhận một phần: chỉ ngày giao dự kiến và ghi chú.
     pub async fn update(
         &self,
         _granted: Granted<PurchaseOrderUpdate>,
@@ -312,7 +301,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         id: Uuid,
         req: UpdatePurchaseOrderRequest,
     ) -> Result<PurchaseOrderDetailResponse, AppError> {
-        // Đổi loại tiền: VND → tỉ giá về 1 (repo đặt khi không gửi); USD → bắt buộc gửi tỉ giá.
         let exchange_rate = match req.currency {
             Some(currency) if currency == Currency::Usd || req.exchange_rate.is_some() => {
                 Some(exchange_rate(currency, req.exchange_rate)?)
@@ -344,7 +332,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp; xoá kèm các dòng.
     pub async fn delete(
         &self,
         _granted: Granted<PurchaseOrderDelete>,
@@ -372,7 +359,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         Ok(detail.into())
     }
 
-    /// Không đổi được hàng của dòng; đổi đơn vị → lấy lại hệ số.
     pub async fn update_line(
         &self,
         _granted: Granted<PurchaseOrderUpdate>,
@@ -397,8 +383,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         if patch.is_empty() {
             return Err(AppError::Validation(NOTHING_TO_UPDATE.into()));
         }
-        // Đủ số lượng và đơn giá thì kiểm tra trước (VAT không gửi → chỉ kiểm tra tiền hàng);
-        // phần còn lại DB chặn tràn số (422).
         if let (Some(qty), Some(price)) = (patch.ordered_qty, patch.unit_price) {
             check_line_amount(qty, price, patch.vat_rate_pct.unwrap_or_default())?;
         }
@@ -435,7 +419,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         Ok(())
     }
 
-    /// DRAFT → CONFIRMED.
     pub async fn confirm(
         &self,
         _granted: Granted<PurchaseOrderConfirm>,
@@ -451,7 +434,6 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         Ok(detail.into())
     }
 
-    /// DRAFT / CONFIRMED (chưa nhận hàng) → CANCELLED.
     pub async fn cancel(
         &self,
         _granted: Granted<PurchaseOrderConfirm>,
@@ -486,7 +468,6 @@ mod tests {
 
     use super::*;
 
-    /// Ghi lại dữ liệu nhận được; mọi thao tác trả `result` (mặc định `NotFound`).
     #[derive(Default)]
     struct FakeOrders {
         created: Mutex<Vec<NewPurchaseOrder>>,
@@ -633,7 +614,6 @@ mod tests {
     async fn create_fills_defaults_and_checks_exchange_rate() {
         let svc = PurchaseOrderService::new(FakeOrders::default());
         let actor = user();
-        // Repo giả trả NotFound → 404, nhưng dữ liệu đã chuẩn hoá được ghi lại.
         let err = svc
             .create(
                 grant(),
@@ -675,7 +655,6 @@ mod tests {
                 .unwrap_err();
             assert_eq!(validation(err), message, "{body}");
         }
-        // VND gửi đúng 1 (kể cả "1.00") vẫn được.
         let _ = svc
             .create(
                 grant(),
@@ -697,9 +676,7 @@ mod tests {
             (line("1", "1.12345", None), INVALID_UNIT_PRICE),
             (line("1", "1", Some("100.01")), INVALID_VAT),
             (line("1", "1", Some("-5")), INVALID_VAT),
-            // 10^12 × 10^4 = 10^16 > 13 chữ số.
             (line("999999999999", "10000", None), LINE_AMOUNT_TOO_LARGE),
-            // Tiền hàng vừa, cộng VAT 10% thì tràn.
             (
                 line("1000000000", "9500", Some("10")),
                 LINE_AMOUNT_TOO_LARGE,
@@ -711,7 +688,6 @@ mod tests {
                 .unwrap_err();
             assert_eq!(validation(err), message, "{l}");
         }
-        // Giá 0 (hàng tặng) và VAT 100% vẫn hợp lệ.
         let _ = svc
             .create(
                 grant(),
@@ -742,7 +718,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(validation(err), USD_RATE_REQUIRED);
 
-        // Sang VND không gửi tỉ giá → repo tự về 1; ngày giao null → xoá; ghi chú "" → xoá.
         let _ = svc
             .update(
                 grant(),
@@ -751,7 +726,6 @@ mod tests {
                 patch(json!({"currency": "VND", "expected_delivery_date": null, "notes": ""})),
             )
             .await;
-        // Chỉ đổi tỉ giá: kiểm tra giới hạn, DB chặn nếu phiếu đang là VND.
         let _ = svc
             .update(
                 grant(),

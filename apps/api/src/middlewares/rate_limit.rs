@@ -1,17 +1,3 @@
-//! Giới hạn tần suất cho toàn `/api` (đếm trong Redis, dùng chung mọi instance API).
-//!
-//! - Có access token hợp lệ (Bearer hoặc cookie) → đếm theo user: `rl:req:u:{user_id}`,
-//!   `RATE_LIMIT_USER_PER_MIN`. Cả văn phòng dùng chung IP không chặn lẫn nhau.
-//! - Không có token / token sai / hết hạn → đếm theo IP: `rl:req:ip:{ip}`,
-//!   `RATE_LIMIT_ANON_PER_MIN`.
-//!
-//! Chỉ verify chữ ký JWT (không gọi DB). Chạy TRƯỚC `require_auth` và trước giới hạn riêng
-//! của route ([`super::route_limit`]) → request bị chặn không tốn query DB. Redis lỗi → cho qua.
-//!
-//! Header `X-RateLimit-Limit / -Remaining / -Reset` (Reset = số giây còn lại) được ghi ở ĐÂY,
-//! một chỗ duy nhất: bucket chặt nhất giữa bucket chung và [`RateInfo`] mà giới hạn route
-//! để lại trong extensions của response.
-
 use std::net::SocketAddr;
 
 use application::{errors::AppError, security::tokens::verify_access};
@@ -39,12 +25,10 @@ pub const LIMIT_HEADER: HeaderName = HeaderName::from_static("x-ratelimit-limit"
 pub const REMAINING_HEADER: HeaderName = HeaderName::from_static("x-ratelimit-remaining");
 pub const RESET_HEADER: HeaderName = HeaderName::from_static("x-ratelimit-reset");
 
-/// Trạng thái một bucket sau khi đếm request hiện tại — nguồn cho header `X-RateLimit-*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateInfo {
     pub limit: u64,
     pub remaining: u64,
-    /// Số giây tới khi cửa sổ hết (cùng đơn vị với `Retry-After`).
     pub reset_secs: u64,
 }
 
@@ -57,7 +41,6 @@ impl RateInfo {
         }
     }
 
-    /// Bucket chặt hơn: còn ít lượt hơn; bằng nhau → bucket hết hạn muộn hơn.
     pub fn tighter(self, other: Self) -> Self {
         if (other.remaining, std::cmp::Reverse(other.reset_secs))
             < (self.remaining, std::cmp::Reverse(self.reset_secs))
@@ -69,8 +52,6 @@ impl RateInfo {
     }
 }
 
-/// Từ các bucket vừa đếm `(ngưỡng, bộ đếm)`: bucket nào vượt ngưỡng → `retry_after`
-/// (TTL lớn nhất trong các bucket đang chặn); kèm bucket chặt nhất để ghi header.
 pub fn decide(buckets: &[(u64, RateCount)]) -> (Option<u64>, Option<RateInfo>) {
     let retry_after = buckets
         .iter()
@@ -90,7 +71,6 @@ pub fn apply_headers(headers: &mut HeaderMap, info: &RateInfo) {
     headers.insert(RESET_HEADER, HeaderValue::from(info.reset_secs));
 }
 
-/// "N giây" khi dưới 2 phút, ngược lại "N phút" (làm tròn lên).
 pub fn human_wait(secs: u64) -> String {
     if secs < 120 {
         format!("{secs} giây")
@@ -99,7 +79,6 @@ pub fn human_wait(secs: u64) -> String {
     }
 }
 
-/// 429 + `Retry-After`; `info` đi kèm trong extensions để middleware chung ghi header.
 pub fn too_many(message: String, retry_after_secs: u64, info: Option<RateInfo>) -> Response {
     let mut res = ApiError::Domain(AppError::TooManyRequests {
         message,
@@ -112,7 +91,6 @@ pub fn too_many(message: String, retry_after_secs: u64, info: Option<RateInfo>) 
     res
 }
 
-/// Gộp `info` vào `RateInfo` đã có trong extensions của response (giữ bucket chặt hơn).
 pub fn merge_into(res: &mut Response, info: RateInfo) {
     let merged = match res.extensions().get::<RateInfo>() {
         Some(existing) => existing.tighter(info),
@@ -218,14 +196,12 @@ mod tests {
 
     #[test]
     fn decide_blocks_with_largest_ttl_of_exceeded_buckets() {
-        // Bucket 15 phút vượt (6 > 5), bucket ngày vượt (21 > 20), bucket thứ ba chưa vượt.
         let (retry, info) = decide(&[
             (5, count(6, 800)),
             (20, count(21, 86_000)),
             (100, count(3, 59)),
         ]);
         assert_eq!(retry, Some(86_000));
-        // Header: remaining không âm; hai bucket cùng 0 lượt → bucket hết hạn muộn hơn.
         assert_eq!(
             info,
             Some(RateInfo {

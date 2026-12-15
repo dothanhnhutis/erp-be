@@ -1,7 +1,3 @@
--- ==========================================================
--- 1. SỐ LÔ THỊ TRƯỜNG: in trên sản phẩm; một số lô thị trường gồm nhiều mẻ (nhiều lô nội bộ)
---    → không unique. Đặt trên lệnh (sửa được tới khi hoàn thành), chép sang lô làm ra.
--- ==========================================================
 ALTER TABLE production_orders
 ADD COLUMN market_lot_code VARCHAR(50),
 ADD CONSTRAINT chk_production_orders_market_lot_code CHECK (market_lot_code ~ '^[A-Z0-9][A-Z0-9._/-]*$');
@@ -14,10 +10,6 @@ CREATE INDEX IF NOT EXISTS idx_lots_market_lot_code ON lots (market_lot_code, it
 WHERE
     market_lot_code IS NOT NULL;
 
--- ==========================================================
--- 2. CÂN XUẤT: kho lập dòng với SL theo công thức (planned_qty); người cân nhập số cân thực tế
---    (thay qty — số được ghi sổ); người khác người cân xác nhận (verified_*).
--- ==========================================================
 ALTER TABLE stock_issue_lines
 ADD COLUMN planned_qty NUMERIC(15, 3),
 ADD COLUMN weighed_by UUID,
@@ -27,7 +19,6 @@ UPDATE stock_issue_lines
 SET
     planned_qty = qty;
 
--- Dòng cũ đã kiểm cân: coi người lập phiếu là người cân (đúng quy ước cũ).
 UPDATE stock_issue_lines l
 SET
     weighed_by = i.created_by,
@@ -49,9 +40,6 @@ ADD CONSTRAINT chk_stock_issue_lines_verified_after_weighed CHECK (
 ),
 ADD CONSTRAINT fk_stock_issue_lines_weighed_by FOREIGN KEY (weighed_by) REFERENCES users (id) ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- ==========================================================
--- 3. PHIẾU NHẬP: SL theo hoá đơn (tiền, PO, hoá đơn NCC) ≠ SL thực nhận khi kiểm lại (tồn, lô).
--- ==========================================================
 ALTER TABLE goods_receipt_lines
 ADD COLUMN invoice_qty NUMERIC(15, 3);
 

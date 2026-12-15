@@ -1,16 +1,3 @@
--- ==========================================================
--- Tách quyền "dùng" vai trò khỏi quyền "gán" vai trò (ý tưởng `bind` của Kubernetes):
--- - role_grantable_roles: người giữ vai trò role_id được gán vai trò grantable_role_id cho người
---   khác (bắc cầu theo cạnh), kể cả khi không có các quyền của vai trò đó. Super Admin bao trùm
---   mọi vai trò trong code nên không cần dòng nào. Không có vòng, không trỏ chính nó, không trỏ
---   vai trò hệ thống (trigger) → hai người cùng vai trò không quản lý được nhau.
--- - user_roles.granted_by: ai gán (gán lúc nào = created_at).
--- - Quyền USER_ROLE_ASSIGN tách khỏi USER_UPDATE (chỉ còn sửa thông tin); vai trò đang có
---   USER_UPDATE được cấp thêm, và được điền sẵn cạnh tới các vai trò có tập quyền là tập con
---   thực sự (giữ gần đúng hành vi của luật cũ "chỉ gán vai trò có quyền ⊆ quyền của mình").
--- ==========================================================
-
--- 1. Người gán vai trò. NULL = gán trước khi có cột, hoặc do hệ thống (seeder).
 ALTER TABLE user_roles
 ADD COLUMN IF NOT EXISTS granted_by UUID;
 
@@ -23,11 +10,10 @@ COMMENT ON COLUMN user_roles.granted_by IS 'Người gán vai trò; NULL = trư�
 
 COMMENT ON COLUMN user_roles.created_at IS 'Gán vai trò lúc nào';
 
--- 2. Vai trò nào được gán vai trò nào
 CREATE TABLE IF NOT EXISTS
     role_grantable_roles (
-        role_id UUID NOT NULL, -- vai trò của người gán
-        grantable_role_id UUID NOT NULL, -- vai trò được phép gán cho người khác
+        role_id UUID NOT NULL,
+        grantable_role_id UUID NOT NULL,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         CONSTRAINT pk_role_grantable_roles PRIMARY KEY (role_id, grantable_role_id),
         CONSTRAINT chk_role_grantable_roles_not_self CHECK (role_id <> grantable_role_id),
@@ -37,12 +23,9 @@ CREATE TABLE IF NOT EXISTS
 
 CREATE INDEX IF NOT EXISTS idx_role_grantable_roles_grantable ON role_grantable_roles (grantable_role_id);
 
--- 3. Không trỏ vai trò hệ thống, không tạo vòng. Khoá advisory theo transaction: hai transaction
--- cùng thêm cạnh (A→B và B→A) chạy tuần tự → cái sau thấy cạnh của cái trước và bị chặn.
 CREATE
 OR REPLACE FUNCTION check_role_grantable_roles () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
-    -- Cạnh cũ (khi UPDATE) không được tính là đường đi.
     v_old_role UUID;
     v_old_grantable UUID;
 BEGIN
@@ -51,7 +34,6 @@ BEGIN
         v_old_grantable := OLD.grantable_role_id;
     END IF;
 
-    -- Trỏ chính nó: để CHECK chk_role_grantable_roles_not_self báo lỗi đúng tên.
     IF NEW.role_id = NEW.grantable_role_id THEN
         RETURN NEW;
     END IF;
@@ -63,7 +45,6 @@ BEGIN
             USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_role_grantable_roles_not_system';
     END IF;
 
-    -- Từ vai trò được gán đi theo các cạnh hiện có mà tới được vai trò người gán → vòng.
     IF EXISTS (
         WITH RECURSIVE reach (id) AS (
             SELECT NEW.grantable_role_id
@@ -88,7 +69,6 @@ OR
 UPDATE ON role_grantable_roles FOR EACH ROW
 EXECUTE FUNCTION check_role_grantable_roles ();
 
--- 4. Quyền gán vai trò (seeder `system` đồng bộ lại mô tả từ code)
 INSERT INTO
     permissions (code, description)
 VALUES
@@ -112,8 +92,6 @@ WHERE
     ra.code = 'USER_ROLE_ASSIGN'
 ON CONFLICT DO NOTHING;
 
--- 5. Điền sẵn cạnh: vai trò X (không phải hệ thống) có USER_ROLE_ASSIGN → mọi vai trò Y không phải
--- hệ thống có tập quyền ⊊ tập quyền của X. Tập con thực sự là thứ tự chặt → không có vòng.
 WITH
     perms AS (
         SELECT

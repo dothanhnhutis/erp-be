@@ -1,9 +1,4 @@
-//! Adapter gửi mail. Worker/application chỉ biết port `domain::mail::Mailer`;
-//! [`build_mailer`] là chỗ DUY NHẤT chọn adapter theo `MailConfig`.
-//!
-//! Thêm nhà cung cấp (vd Gmail API, SendGrid qua HTTP): thêm variant `MailTransport` ở
-//! `shared::config`, một module adapter ở đây và một nhánh `AnyMailer`.
-
+pub mod oauth2;
 pub mod smtp;
 
 use domain::mail::{EmailMessage, MailError, Mailer};
@@ -17,7 +12,6 @@ pub enum MailSetupError {
     Smtp(String),
 }
 
-/// Enum dispatch: `Mailer` dùng `impl Future` nên không dùng được `dyn Mailer`.
 pub enum AnyMailer {
     Smtp(smtp::SmtpMailer),
 }

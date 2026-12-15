@@ -32,18 +32,14 @@ impl std::str::FromStr for RoleStatus {
     }
 }
 
-/// Vai trò kèm tập quyền và số user (chưa xoá) đang được gán — read model cho màn quản trị.
 #[derive(Debug, Clone)]
 pub struct RoleRecord {
     pub id: Uuid,
-    /// Có giá trị = vai trò hệ thống (vd `SUPER_ADMIN`): chỉ được đổi tên và mô tả.
     pub code: Option<String>,
     pub name: String,
     pub description: String,
     pub status: RoleStatus,
-    /// Sắp theo mã.
     pub permission_codes: Vec<String>,
-    /// Vai trò mà người giữ vai trò này được gán cho người khác (cạnh trực tiếp), theo tên.
     pub grantable_roles: Vec<RoleRef>,
     pub user_count: u64,
     pub created_at: DateTime<Utc>,

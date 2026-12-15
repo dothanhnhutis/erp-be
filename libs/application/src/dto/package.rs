@@ -1,9 +1,3 @@
-//! Thùng (`/lots/{id}/packages`, `/packages/{code}`) + in nhãn (`/labels/print`).
-//!
-//! - Mã vạch / QR trên nhãn = trường `barcode`: mã thùng (nhãn thùng), mã lô (nhãn trạng thái
-//!   QC), `kho/khu/vị trí` (nhãn vị trí). Không chứa URL; mọi thông tin khác tra qua API.
-//! - Ngày sản xuất / hạn dùng giữ đúng độ chính xác của COA (`YYYY-MM-DD` hoặc `YYYY-MM`).
-
 use chrono::{DateTime, Utc};
 use domain::entities::{
     package::{
@@ -24,11 +18,6 @@ use crate::dto::{
     stock::{LotDetailResponse, StockBinResponse},
 };
 
-// ---------------------------------------------------------------- request
-
-/// `PUT /lots/{id}/packages`: gửi đúng MỘT trong hai — `count` (chia đều lượng đã nhận của lô)
-/// hoặc `quantities` (lượng từng thùng theo đơn vị chính, tổng = lượng đã nhận). Chỉ làm được
-/// trước lần in nhãn thùng đầu tiên.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReplacePackagesRequest {
@@ -36,19 +25,15 @@ pub struct ReplacePackagesRequest {
     pub quantities: Option<Vec<Decimal>>,
 }
 
-/// `POST /labels/print`. `copies` vắng → 1. `reason` bắt buộc khi có nhãn đã in trước đó.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct PrintLabelsRequest {
     pub kind: LabelKind,
-    /// Id thùng / lô / vị trí theo `kind`; nhãn trả về đúng thứ tự này.
     pub ids: Vec<Uuid>,
     pub copies: Option<i32>,
     #[validate(length(max = 500, message = "Lý do in lại tối đa 500 ký tự"))]
     pub reason: Option<String>,
 }
-
-// ---------------------------------------------------------------- response
 
 #[derive(Debug, Serialize)]
 pub struct PackageResponse {
@@ -56,10 +41,8 @@ pub struct PackageResponse {
     pub package_code: String,
     pub lot_id: Uuid,
     pub seq_no: i32,
-    /// Lượng danh nghĩa (đơn vị chính).
     pub qty_base: Decimal,
     pub status: PackageStatus,
-    /// Số lần đã in nhãn thùng.
     pub print_count: u64,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub last_printed_at: Option<DateTime<Utc>>,
@@ -93,7 +76,6 @@ impl From<PackageRecord> for PackageResponse {
     }
 }
 
-/// `GET /packages/{code}`: thùng + lô (hàng, lô NCC, hạn, QC, tồn theo vị trí, hồ sơ QC).
 #[derive(Debug, Serialize)]
 pub struct PackageScanResponse {
     #[serde(flatten)]
@@ -110,8 +92,6 @@ impl From<PackageScan> for PackageScanResponse {
     }
 }
 
-/// `GET /scan/{code}`: `kind` = `PACKAGE` | `LOT` | `BIN` | `ITEM`; `code` = mã đã chuẩn hoá.
-/// Lô (kể cả lô của thùng) kèm tồn theo vị trí.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ScanResponse {
@@ -164,7 +144,6 @@ impl ScanResponse {
 #[derive(Debug, Serialize)]
 pub struct PackageLabelResponse {
     pub package_code: String,
-    /// Thùng thứ `package_index` / `package_total` (các thùng còn hiệu lực của lô).
     pub package_index: u64,
     pub package_total: u64,
     pub qty_base: Decimal,
@@ -174,12 +153,10 @@ pub struct PackageLabelResponse {
     pub lot_code: String,
     pub lot_status: LotStatus,
     pub vendor_lot_code: Option<String>,
-    /// Số lô thị trường (lô tự sản xuất).
     pub market_lot_code: Option<String>,
     pub manufacturer: Option<String>,
     pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
-    /// Số phiếu nhập / tồn đầu kỳ.
     pub source_number: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub received_at: DateTime<Utc>,
@@ -214,7 +191,6 @@ pub struct LotStatusLabelResponse {
     pub item_code: String,
     pub item_name: String,
     pub status: LotStatus,
-    /// Lần đổi sang trạng thái hiện tại.
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub status_at: Option<DateTime<Utc>>,
     pub status_by: Option<UserRefResponse>,
@@ -239,15 +215,11 @@ impl From<LotStatusLabel> for LotStatusLabelResponse {
     }
 }
 
-/// Một nhãn: đúng một trong `package` / `lot_status` / `bin` theo loại nhãn.
 #[derive(Debug, Serialize)]
 pub struct LabelResponse {
-    /// Id dòng nhật ký in.
     pub print_id: Uuid,
-    /// Id thùng / lô / vị trí.
     pub target_id: Uuid,
     pub is_reprint: bool,
-    /// Nội dung mã vạch / QR.
     pub barcode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<PackageLabelResponse>,
@@ -289,7 +261,6 @@ impl From<PrintedLabel> for LabelResponse {
 #[derive(Debug, Serialize)]
 pub struct PrintLabelsResponse {
     pub kind: LabelKind,
-    /// Số bản in của mỗi nhãn.
     pub copies: i32,
     pub labels: Vec<LabelResponse>,
 }

@@ -38,7 +38,6 @@ use crate::{
     state::AppState,
 };
 
-/// `/vendors`: nhà cung cấp + danh sách hàng được cung cấp.
 pub fn create_vendor_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -59,7 +58,6 @@ where
         )
 }
 
-/// `/purchase-orders`: phiếu mua hàng + dòng + xác nhận / huỷ.
 pub fn create_purchase_order_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -85,8 +83,6 @@ where
         .route("/{id}/cancel", post(cancel_purchase_order_handler))
 }
 
-/// `/vendor-invoices`: hoá đơn NCC + dòng + gửi ghi sổ / duyệt / trả lại / huỷ + đối chiếu + file
-/// PDF / ảnh và XML.
 pub fn create_vendor_invoice_routes<S>(state: AppState) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -121,7 +117,6 @@ where
         .route("/{id}/cancel", post(cancel_vendor_invoice_handler))
         .route(
             "/{id}/invoice-file",
-            // `.layer` chỉ bọc các method đã thêm trước nó → GET / DELETE không bị tính lượt.
             put(upload_vendor_invoice_file_handler)
                 .layer(DefaultBodyLimit::max(MAX_COA_BYTES + MULTIPART_OVERHEAD))
                 .layer(limit())
@@ -138,7 +133,6 @@ where
         )
 }
 
-/// `/cost-adjustments`: điều chỉnh giá vốn lô do hoá đơn NCC (chỉ đọc).
 pub fn create_cost_adjustment_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,

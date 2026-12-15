@@ -1,6 +1,3 @@
-//! Cảnh báo kho (quyền `STOCK_VIEW`): lô sắp / đã hết hạn, lô đến ngày kiểm lại, hàng dưới tồn
-//! tối thiểu, số đếm cho huy hiệu. Ngưỡng mặc định lấy từ cấu hình.
-
 use domain::{
     entities::stock_alert::AlertSettings, permissions::StockView,
     repositories::stock_alert::StockAlertRepo,
@@ -19,7 +16,6 @@ use crate::{
     errors::AppError,
 };
 
-/// Ngưỡng từ cấu hình (đã kiểm 1–3650 ngày lúc đọc env).
 pub fn alert_settings(config: &StockAlertConfig) -> AlertSettings {
     let days = |d: u32| i32::try_from(d).unwrap_or(i32::MAX);
     AlertSettings {
@@ -38,7 +34,6 @@ impl<R: StockAlertRepo> StockAlertService<R> {
         Self { repo, settings }
     }
 
-    /// `GET /stock/alerts/expiring`
     pub async fn expiring(
         &self,
         _granted: Granted<StockView>,
@@ -53,7 +48,6 @@ impl<R: StockAlertRepo> StockAlertService<R> {
         ))
     }
 
-    /// `GET /stock/alerts/retest-due`
     pub async fn retest_due(
         &self,
         _granted: Granted<StockView>,
@@ -68,7 +62,6 @@ impl<R: StockAlertRepo> StockAlertService<R> {
         ))
     }
 
-    /// `GET /stock/alerts/low-stock`
     pub async fn low_stock(
         &self,
         _granted: Granted<StockView>,
@@ -83,7 +76,6 @@ impl<R: StockAlertRepo> StockAlertService<R> {
         ))
     }
 
-    /// `GET /stock/alerts/summary`
     pub async fn summary(
         &self,
         _granted: Granted<StockView>,

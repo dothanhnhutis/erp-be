@@ -1,5 +1,3 @@
-//! Adapter `ObjectStorage` qua API S3: Cloudflare R2 (production) hoặc emulator (Floci) khi dev.
-
 use std::time::{Duration, SystemTime};
 
 use aws_sdk_s3::{
@@ -41,9 +39,7 @@ impl S3Storage {
             .endpoint_url(&cfg.endpoint)
             .region(Region::new(cfg.region.clone()))
             .credentials_provider(credentials)
-            // Path-style (`endpoint/bucket/key`): emulator không có DNS cho virtual-host; R2 hỗ trợ cả hai.
             .force_path_style(true)
-            // SDK mới mặc định gửi checksum CRC cho mọi request; R2/emulator có thể chưa hỗ trợ đủ.
             .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
             .response_checksum_validation(ResponseChecksumValidation::WhenRequired)
             .build();
@@ -54,8 +50,6 @@ impl S3Storage {
         }
     }
 
-    /// Tạo bucket public và private nếu chưa có (dev / emulator). Trả tên các bucket vừa tạo.
-    /// Production (R2): bucket tạo trên dashboard, token chỉ có quyền đọc/ghi object.
     pub async fn ensure_buckets(&self) -> Result<Vec<String>, StorageError> {
         let mut created = Vec::new();
         for bucket in [&self.public_bucket, &self.private_bucket] {
@@ -66,7 +60,6 @@ impl S3Storage {
         Ok(created)
     }
 
-    /// `true` = vừa tạo.
     async fn ensure_bucket(&self, bucket: &str) -> Result<bool, StorageError> {
         match self.client.head_bucket().bucket(bucket).send().await {
             Ok(_) => Ok(false),
@@ -83,8 +76,6 @@ impl S3Storage {
         }
     }
 
-    /// Xoá từng object (DeleteObject) thay vì DeleteObjects: mỗi lần chỉ vài key, và DeleteObjects
-    /// bắt buộc checksum — điểm R2 và các emulator hay khác nhau. Key không tồn tại → S3 vẫn 204.
     async fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<(), StorageError> {
         for key in keys {
             self.client
@@ -146,7 +137,6 @@ impl ObjectStorage for S3Storage {
         self.delete_objects(&self.private_bucket, keys).await
     }
 
-    /// Ký tại máy (HMAC), không gọi mạng. `response-content-*` ghi đè header lúc tải.
     async fn presign_private_get(
         &self,
         key: &str,

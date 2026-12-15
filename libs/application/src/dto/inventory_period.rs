@@ -1,5 +1,3 @@
-//! Khoá sổ kho theo tháng (`/inventory-periods`). Kỳ ghi trên đường dẫn dạng `YYYY-MM`.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::entities::{
     inventory_period::{
@@ -17,7 +15,6 @@ use crate::dto::{
     purchasing::UserRefResponse,
 };
 
-/// `POST /inventory-periods/{yyyy-mm}/reopen`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReopenPeriodRequest {
@@ -27,7 +24,6 @@ pub struct ReopenPeriodRequest {
 
 #[derive(Debug, Serialize)]
 pub struct InventoryPeriodResponse {
-    /// `YYYY-MM`.
     pub period: PeriodMonth,
     pub status: PeriodStatus,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -37,7 +33,6 @@ pub struct InventoryPeriodResponse {
     pub reopened_at: Option<DateTime<Utc>>,
     pub reopened_by: Option<UserRefResponse>,
     pub reopen_reason: Option<String>,
-    /// Số dòng tồn cuối kỳ (lô × vị trí) đã chụp lúc khoá.
     pub balance_count: u64,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub updated_at: DateTime<Utc>,
@@ -59,16 +54,11 @@ impl From<InventoryPeriodRecord> for InventoryPeriodResponse {
     }
 }
 
-/// `GET /inventory-periods`.
 #[derive(Debug, Serialize)]
 pub struct InventoryPeriodListResponse {
-    /// Kỳ khoá gần nhất; bút toán có ngày tới hết kỳ này bị từ chối.
     pub latest_closed: Option<PeriodMonth>,
-    /// Kỳ phải khoá tiếp theo (`null` = sổ kho chưa có bút toán nào).
     pub next_to_close: Option<PeriodMonth>,
-    /// Tháng hiện tại (giờ Việt Nam): chỉ khoá được kỳ trước tháng này.
     pub current_period: PeriodMonth,
-    /// Các kỳ đã từng khoá, mới nhất trước.
     pub items: Vec<InventoryPeriodResponse>,
 }
 
@@ -125,11 +115,9 @@ impl From<CountingCount> for CountingCountResponse {
 
 #[derive(Debug, Serialize)]
 pub struct DraftDocumentResponse {
-    /// `OPENING` | `GOODS_RECEIPT` | `TRANSFER` | `ISSUE` | `ADJUSTMENT`.
     pub kind: StockDocKind,
     pub id: Uuid,
     pub number: String,
-    /// Ngày chứng từ (giờ Việt Nam).
     pub doc_date: NaiveDate,
 }
 
@@ -144,30 +132,21 @@ impl From<DraftDocument> for DraftDocumentResponse {
     }
 }
 
-/// `GET /inventory-periods/{yyyy-mm}`; cũng là kết quả của khoá / mở lại.
 #[derive(Debug, Serialize)]
 pub struct InventoryPeriodDetailResponse {
     pub period: PeriodMonth,
-    /// CLOSED cả với tháng trước kỳ khoá đầu tiên (không ghi bút toán vào đó được).
     pub status: PeriodStatus,
-    /// `null` = kỳ chưa từng khoá.
     pub record: Option<InventoryPeriodResponse>,
-    /// Lịch sử khoá / mở lại, cũ nhất trước.
     pub events: Vec<PeriodEventResponse>,
     pub can_close: bool,
-    /// Lý do không khoá được (`null` khi khoá được).
     pub close_blocked_reason: Option<String>,
     pub can_reopen: bool,
-    /// Phiếu kiểm kê bắt đầu đếm trước khi kỳ kết thúc, đang đếm (chặn khoá).
     pub counting_counts: Vec<CountingCountResponse>,
-    /// Phiếu nháp có ngày chứng từ tới hết kỳ (cảnh báo: khoá rồi thì không ghi sổ được nếu
-    /// không đổi ngày). Tối đa 100 phiếu, theo ngày.
     pub draft_documents: Vec<DraftDocumentResponse>,
     pub draft_document_count: u64,
 }
 
 impl InventoryPeriodDetailResponse {
-    /// `close_blocked_reason` = thông báo của lý do chặn (service dịch).
     pub fn new(d: InventoryPeriodDetail, close_blocked_reason: Option<String>) -> Self {
         Self {
             period: d.period,

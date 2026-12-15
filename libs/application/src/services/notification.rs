@@ -1,11 +1,3 @@
-//! Thông báo trong app.
-//!
-//! - [`NotificationDispatcher`] (worker): job `notification.create` → đọc chứng từ → dựng nội
-//!   dung ([`render`]) → tạo + chốt người nhận + xếp email (một transaction) → publish id lên
-//!   Redis SAU commit. Publish lỗi → lỗi tạm thời để job chạy lại (tạo lại không ghi gì thêm).
-//! - [`NotificationService`] (API): hộp thư của chính user, gửi bù cho SSE, tuỳ chọn email.
-//!   Chỉ cần đăng nhập, mỗi người chỉ thấy thông báo của mình.
-
 use std::collections::HashSet;
 
 use domain::{
@@ -15,7 +7,7 @@ use domain::{
         stock_alert::AlertDigest,
         warehouse::BinType,
     },
-    outbox::CreateNotificationJob,
+    outbox::{CreateNotificationJob, RecallNotificationsJob},
     repositories::notification::{
         NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
         NotificationPublisher, NotificationRepo, OrderSummary, PendingEmails, PendingLot,
@@ -42,9 +34,7 @@ pub const NOTIFICATION_NOT_FOUND: &str = "Thông báo không tồn tại";
 pub const DUPLICATE_PREFERENCE: &str = "Mỗi loại thông báo chỉ được gửi một lần";
 pub const NOT_A_USER: &str = "Chỉ người dùng đăng nhập mới có hộp thư thông báo";
 
-/// Gửi bù tối đa khi SSE nối lại; nhiều hơn → báo erp-web tải lại.
 pub const BACKLOG_LIMIT: usize = 50;
-/// Số lô liệt kê tối đa trong nội dung `LOT_QC_PENDING`.
 const MAX_LISTED_LOTS: usize = 20;
 const TITLE_MAX_CHARS: usize = 200;
 const BODY_MAX_CHARS: usize = 1000;
@@ -73,7 +63,6 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
     }
 }
 
-/// Dòng đầu nội dung của lệnh SX: hàng, lượng, số lô ra, ngày kế hoạch.
 fn order_lines(o: &OrderSummary) -> String {
     format!(
         "Lệnh {} ({}): {} – {}\nLượng: {} {}, số lô ra {}\nKế hoạch: {} – {}",
@@ -89,10 +78,8 @@ fn order_lines(o: &OrderSummary) -> String {
     )
 }
 
-/// Số hàng thiếu liệt kê tối đa trong nội dung `PRODUCTION_SHORTAGE`.
 const MAX_LISTED_SHORTAGES: usize = 15;
 
-/// Ngày đúng độ chính xác: `15/06/2027` hoặc `06/2027`.
 fn partial_date_vn(d: PartialDate) -> String {
     match d.precision() {
         DatePrecision::Day => d.date().format("%d/%m/%Y").to_string(),
@@ -100,7 +87,6 @@ fn partial_date_vn(d: PartialDate) -> String {
     }
 }
 
-/// "còn 12 ngày" / "hôm nay" / "quá 3 ngày".
 fn days_left_vn(days: i32) -> String {
     match days {
         0 => "hôm nay".to_owned(),
@@ -109,10 +95,8 @@ fn days_left_vn(days: i32) -> String {
     }
 }
 
-/// Mỗi nhóm của cảnh báo kho được tối đa ~1/4 nội dung.
 const DIGEST_GROUP_MAX_CHARS: usize = 240;
 
-/// Một nhóm: tiêu đề + các dòng còn vừa ngân sách, rồi "… và N {unit} khác".
 fn digest_group(out: &mut String, header: String, lines: Vec<String>, total: u64, unit: &str) {
     if total == 0 {
         return;
@@ -120,7 +104,6 @@ fn digest_group(out: &mut String, header: String, lines: Vec<String>, total: u64
     let mut group = header;
     let mut listed = 0u64;
     for line in lines {
-        // Chừa chỗ cho dòng "… và N lô khác."
         if group.chars().count() + line.chars().count() + 1 > DIGEST_GROUP_MAX_CHARS - 25 {
             break;
         }
@@ -137,7 +120,6 @@ fn digest_group(out: &mut String, header: String, lines: Vec<String>, total: u64
     out.push_str(&group);
 }
 
-/// Tiêu đề + nội dung cảnh báo kho hằng ngày.
 fn alert_digest(d: &AlertDigest) -> (String, String) {
     let c = d.counts;
     let parts: Vec<String> = [
@@ -240,11 +222,8 @@ fn alert_digest(d: &AlertDigest) -> (String, String) {
     (title, body)
 }
 
-/// Dòng "- LOT2611-0001 · GLY – Glycerin" cho tới khi đủ [`MAX_LISTED_LOTS`] lô hoặc gần chạm
-/// giới hạn độ dài, rồi "… và N lô khác.".
 fn lot_lines(lots: &[PendingLot]) -> String {
     const HEADER: &str = "Các lô đang ở khu tạm trữ, chờ QC duyệt:";
-    // Chừa chỗ cho dòng "… và N lô khác."
     const RESERVE: usize = 40;
     let mut body = HEADER.to_owned();
     let mut listed = 0;
@@ -265,12 +244,9 @@ fn lot_lines(lots: &[PendingLot]) -> String {
     body
 }
 
-/// Thông báo gộp lô tới ngày kiểm lại: danh sách lô (trong giới hạn độ dài) + việc cần làm.
-/// Trả nội dung + số lô đã liệt kê.
 fn retest_lot_lines(lots: &[RetestLot]) -> (String, usize) {
     const FOOTER: &str = "\nCác lô bị khoá xuất sản xuất / bán cho tới khi QC kết luận; giữ \
                           nguyên vị trí, lấy mẫu bằng phiếu xuất mẫu QC.";
-    // Chừa chỗ cho dòng "… và N lô khác." + dòng việc cần làm.
     let reserve = 40 + FOOTER.chars().count();
     let mut body = if lots.iter().any(|l| l.expired) {
         "Đã tới ngày kiểm lại / hết hạn dùng, chuyển sang chờ kiểm nghiệm lại (đánh giá lại lô \
@@ -306,11 +282,8 @@ fn retest_lot_lines(lots: &[RetestLot]) -> (String, usize) {
     (body, listed)
 }
 
-/// Số vị trí liệt kê tối đa trong nội dung thông báo về lô.
 const MAX_LISTED_BINS: usize = 10;
 
-/// Nội dung thông báo lô vừa duyệt / loại / tạm giữ: hàng, tồn, vị trí, việc cần làm tiếp
-/// (theo loại vị trí đang chứa lô), chứng từ nhập, NCC, ghi chú QC.
 #[allow(clippy::too_many_arguments)]
 fn lot_qc_body(
     kind: NotificationType,
@@ -346,7 +319,6 @@ fn lot_qc_body(
         NotificationType::LotQcPending if needs(|t| t == BinType::Temporary) => {
             Some("Cần chuyển về khu tạm trữ, không xuất dùng cho tới khi QC kết luận.")
         }
-        // Khoá bằng trạng thái: không phải chuyển khu.
         NotificationType::LotRetestDue => Some(
             "Lô bị khoá xuất sản xuất / bán cho tới khi QC kết luận; giữ nguyên vị trí, lấy mẫu \
              bằng phiếu xuất mẫu QC.",
@@ -372,7 +344,6 @@ fn lot_qc_body(
     body
 }
 
-/// Nội dung thông báo từ dữ kiện chứng từ (hàm thuần).
 pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNotification {
     let (title, body, data) = match facts {
         NotificationFacts::LotQcPending { doc_number, lots } => (
@@ -508,7 +479,6 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
             json!({ "order_number": o.order_number, "batch_no": o.batch_no }),
         ),
         NotificationFacts::ProductionShortage { order, shortages } => {
-            // Chừa chỗ cho dòng "… và N hàng khác." (tên hàng dài thì dừng sớm hơn 15 dòng).
             const RESERVE: usize = 40;
             let mut body = format!("{}\nCòn thiếu:", order_lines(order));
             let mut listed = 0;
@@ -556,7 +526,6 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
             if !f.lines.is_empty() {
                 body.push_str("\nDòng lệch:");
             }
-            // Chừa chỗ cho dòng "… và N dòng khác."
             const RESERVE: usize = 40;
             let mut listed = 0;
             for l in f.lines.iter().take(MAX_LISTED_SHORTAGES) {
@@ -638,7 +607,6 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
             )
         }
     };
-    // Có lô đã hết hạn còn tồn → mức cao nhất.
     let severity = match facts {
         NotificationFacts::StockAlertDigest(d) if d.counts.expired > 0 => Severity::Critical,
         _ => job.kind.severity(),
@@ -655,17 +623,11 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
     }
 }
 
-/// Kết quả xử lý một job `notification.create`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dispatched {
-    Created {
-        recipients: u64,
-        email_queued: bool,
-    },
-    /// Job chạy lại: đã có, chỉ publish lại.
+    Created { recipients: u64, email_queued: bool },
     AlreadyExists,
     NoRecipients,
-    /// Chứng từ không còn cần báo (đã huỷ, lô đã qua QC...).
     Skipped,
 }
 
@@ -705,7 +667,20 @@ impl<R: NotificationDispatchRepo, P: NotificationPublisher> NotificationDispatch
         Ok(outcome)
     }
 
-    /// `None` nếu thông báo không tồn tại.
+    pub async fn recall(&self, job: &RecallNotificationsJob) -> Result<usize, AppError> {
+        let users = self.repo.recall(job.entity_type, job.entity_id).await?;
+        for &user_id in &users {
+            if let Err(e) = self
+                .publisher
+                .publish(NotificationEvent::Read { user_id })
+                .await
+            {
+                tracing::warn!(%user_id, "không publish được sự kiện thu hồi thông báo: {e}");
+            }
+        }
+        Ok(users.len())
+    }
+
     pub async fn pending_emails(&self, id: Uuid) -> Result<Option<PendingEmails>, AppError> {
         Ok(self.repo.pending_emails(id).await?)
     }
@@ -715,12 +690,9 @@ impl<R: NotificationDispatchRepo, P: NotificationPublisher> NotificationDispatch
     }
 }
 
-/// Gửi bù cho SSE nối lại.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Backlog {
-    /// Cũ nhất trước.
     Items(Vec<NotificationResponse>),
-    /// Lỡ quá [`BACKLOG_LIMIT`] thông báo → erp-web tải lại danh sách.
     TooMany,
 }
 
@@ -740,7 +712,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
         Self { repo, publisher }
     }
 
-    /// Báo các tab khác của user cập nhật số chưa đọc. Lỗi chỉ log: dữ liệu đã ghi xong.
     async fn publish_read(&self, user_id: Uuid) {
         if let Err(e) = self
             .publisher
@@ -751,7 +722,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
         }
     }
 
-    /// `GET /notifications`
     pub async fn list(
         &self,
         actor: &Actor,
@@ -767,13 +737,11 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
         ))
     }
 
-    /// `GET /notifications/unread-count`
     pub async fn unread_count(&self, actor: &Actor) -> Result<UnreadCountResponse, AppError> {
         let count = self.repo.unread_count(user_id(actor)?).await?;
         Ok(UnreadCountResponse { count })
     }
 
-    /// `POST /notifications/{id}/read` — đã đọc từ trước vẫn thành công.
     pub async fn mark_read(&self, actor: &Actor, id: Uuid) -> Result<(), AppError> {
         let user_id = user_id(actor)?;
         match self.repo.mark_read(user_id, id).await? {
@@ -787,7 +755,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
         }
     }
 
-    /// `POST /notifications/read-all`
     pub async fn mark_all_read(&self, actor: &Actor) -> Result<MarkAllReadResponse, AppError> {
         let user_id = user_id(actor)?;
         let updated = self.repo.mark_all_read(user_id).await?;
@@ -797,7 +764,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
         Ok(MarkAllReadResponse { updated })
     }
 
-    /// Thông báo mới hơn `after` (id của sự kiện SSE cuối cùng client đã nhận).
     pub async fn backlog(&self, user_id: Uuid, after: Uuid) -> Result<Backlog, AppError> {
         let limit = i64::try_from(BACKLOG_LIMIT + 1).unwrap_or(i64::MAX);
         let items = self.repo.since(user_id, after, limit).await?;
@@ -815,7 +781,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
         Ok(self.repo.unread_counts(user_ids).await?)
     }
 
-    /// Thông báo vừa tạo + những user trong `among` (đang mở SSE ở instance này) nhận nó.
     pub async fn for_push(
         &self,
         id: Uuid,
@@ -831,7 +796,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
             .map(|(record, users)| (record.into(), users)))
     }
 
-    /// Các loại user nhận được (theo quyền hiện tại) + bật / tắt email.
     async fn preference_list(
         &self,
         actor: &Actor,
@@ -854,7 +818,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
             .collect())
     }
 
-    /// `GET /notifications/preferences`
     pub async fn preferences(
         &self,
         actor: &Actor,
@@ -863,7 +826,6 @@ impl<R: NotificationRepo, P: NotificationPublisher> NotificationService<R, P> {
         self.preference_list(actor, user_id).await
     }
 
-    /// `PUT /notifications/preferences` — chỉ đổi các loại gửi lên; loại không nhận được → 422.
     pub async fn set_preferences(
         &self,
         actor: &Actor,
@@ -944,7 +906,6 @@ mod tests {
         assert_eq!(n.data["lot_count"], 2);
         assert_eq!(n.actor_id, job.actor_id);
 
-        // 30 lô → liệt kê 20, báo phần còn lại; tên hàng rất dài vẫn không vượt 1000 ký tự.
         let many: Vec<PendingLot> = (1..=30)
             .map(|i| PendingLot {
                 item_name: "X".repeat(255),
@@ -1134,7 +1095,6 @@ mod tests {
             json!({"order_number": "MO2612-0001", "item_codes": ["BB-CHAI30"], "shortage_count": 1})
         );
 
-        // 20 hàng tên dài: dừng trước giới hạn 1.000 ký tự, vẫn giữ câu tổng kết.
         let long = |i: usize| MaterialShortage {
             item: ItemRef {
                 code: format!("NL-{i:02}"),
@@ -1206,7 +1166,6 @@ mod tests {
                 .contains("- LOT2612-0000 · GLY – Glycerin 99,5%: hạn 01/2027, tồn 12.5 KG")
         );
         assert!(n.body.contains("(còn 30 ngày)"));
-        // 40 lô sắp hết hạn: chỉ liệt kê vài lô đầu.
         assert!(n.body.contains("lô khác."), "{}", n.body);
         assert!(
             n.body
@@ -1220,7 +1179,6 @@ mod tests {
         );
         assert_eq!(n.actor_id, None);
 
-        // Không có lô hết hạn → mức mặc định của loại.
         let n = render(&job, &alert_digest_facts(0, 1, 0));
         assert_eq!(n.severity, Severity::Warning);
         assert_eq!(n.title, "Cảnh báo kho 02/12/2026: 1 lô sắp hết hạn");
@@ -1274,11 +1232,9 @@ mod tests {
         assert!(n.body.contains(
             "- Dòng 1: GLY – Glycerin (GR2612-0001); giá phiếu nhập 25000 → hoá đơn 26000 /kg"
         ));
-        // Giá khớp → chỉ báo lệch lượng.
         assert!(n.body.contains(
             "- Dòng 2: GLY – Glycerin (GR2612-0001); đã lập hoá đơn 140 / đặt 100 (đơn vị chính)"
         ));
-        // Hết chỗ trước 15 dòng → vẫn còn câu tổng kết, không bị cắt cụt.
         assert!(n.body.chars().count() <= BODY_MAX_CHARS);
         assert!(!n.body.contains("- Dòng 16:"));
         let listed = n.body.matches("\n- Dòng ").count();
@@ -1349,7 +1305,6 @@ mod tests {
         );
         assert_eq!(n.entity.unwrap().0, NotificationEntity::Lot);
 
-        // Đã cất hàng rồi → không nhắc chuyển.
         let kept = [("K1/NL/A01", BinType::Preservation)];
         let n = render(&job(NotificationType::LotReleased), &facts(&kept, None));
         assert!(!n.body.contains("Cần chuyển"), "{}", n.body);
@@ -1369,7 +1324,6 @@ mod tests {
         assert_eq!(n.title, "Lô LOT2611-0007 (GLY) được đưa về chờ kiểm nghiệm");
         assert!(n.body.contains("Cần chuyển về khu tạm trữ"), "{}", n.body);
 
-        // Nhiều vị trí: liệt kê 10 rồi "và N vị trí khác"; hết tồn → không có dòng vị trí.
         let many: Vec<(String, BinType)> = (1..=12)
             .map(|i| (format!("K1/NL/A{i:02}"), BinType::Preservation))
             .collect();
@@ -1383,7 +1337,6 @@ mod tests {
         assert!(!n.body.contains("Đang ở"), "{}", n.body);
         assert!(!n.body.contains("Cần chuyển"), "{}", n.body);
 
-        // QC bấm kiểm lại: khoá bằng trạng thái, không bảo chuyển khu.
         let n = render(
             &job(NotificationType::LotRetestDue),
             &facts(&[("K1/NL/A01", BinType::Preservation)], None),
@@ -1468,7 +1421,6 @@ mod tests {
             Some((NotificationEntity::StockAlert, job.entity_id))
         );
 
-        // Tên dài: dừng sớm, vẫn còn dòng tổng kết + việc cần làm, mã lô khớp nội dung.
         let long = "Chiết xuất rau má hữu cơ tiêu chuẩn mỹ phẩm ".repeat(3);
         let many: Vec<RetestLot> = (1..=40).map(|i| lot(i, &long)).collect();
         let n = render(&job, &NotificationFacts::LotRetestDue { lots: many });
@@ -1515,6 +1467,9 @@ mod tests {
         }
         async fn create(&self, _: &NewNotification) -> Result<NotificationCreated, RepoError> {
             Ok(self.created)
+        }
+        async fn recall(&self, _: NotificationEntity, _: Uuid) -> Result<Vec<Uuid>, RepoError> {
+            Ok(vec![Uuid::from_u128(1), Uuid::from_u128(2)])
         }
         async fn pending_emails(&self, _: Uuid) -> Result<Option<PendingEmails>, RepoError> {
             Ok(None)
@@ -1573,7 +1528,6 @@ mod tests {
             NotificationEvent::Created { id: job.id }
         );
 
-        // Redis lỗi → lỗi tạm thời (Internal) để job chạy lại.
         let down = FakeBus(Mutex::default(), true);
         let d = NotificationDispatcher::new(
             FakeDispatch {
@@ -1583,6 +1537,36 @@ mod tests {
             &down,
         );
         assert!(matches!(d.create(&job).await, Err(AppError::Internal(_))));
+    }
+
+    #[tokio::test]
+    async fn recall_tells_affected_users_and_survives_a_bus_outage() {
+        let job = RecallNotificationsJob {
+            entity_type: NotificationEntity::PurchaseOrder,
+            entity_id: Uuid::now_v7(),
+        };
+        for down in [false, true] {
+            let bus = FakeBus(Mutex::default(), down);
+            let d = NotificationDispatcher::new(
+                FakeDispatch {
+                    facts: None,
+                    created: NotificationCreated::NoRecipients,
+                },
+                &bus,
+            );
+            assert_eq!(d.recall(&job).await.unwrap(), 2);
+            let sent = bus.0.lock().unwrap().clone();
+            let expected = if down {
+                vec![]
+            } else {
+                [1, 2]
+                    .map(|n| NotificationEvent::Read {
+                        user_id: Uuid::from_u128(n),
+                    })
+                    .to_vec()
+            };
+            assert_eq!(sent, expected);
+        }
     }
 
     #[derive(Default)]
@@ -1691,10 +1675,8 @@ mod tests {
                 user_id: actor.user_id().unwrap()
             }]
         );
-        // read-all không đổi gì → không publish.
         assert_eq!(svc.mark_all_read(&actor).await.unwrap().updated, 0);
         assert_eq!(bus.0.lock().unwrap().len(), 1);
-        // Tiến trình hệ thống không có hộp thư.
         assert!(matches!(
             svc.unread_count(&Actor::System).await,
             Err(AppError::Unauthorized(_))

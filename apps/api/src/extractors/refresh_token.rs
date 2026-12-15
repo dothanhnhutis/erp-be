@@ -11,7 +11,6 @@ use crate::{
     state::AppState,
 };
 
-/// Web: httpOnly cookie (path /api/v1/auth). Mobile/desktop: header X-Refresh-Token.
 const REFRESH_HEADER: &str = "x-refresh-token";
 
 pub struct RefreshToken {
@@ -30,7 +29,6 @@ where
         let app_state = AppState::from_ref(state);
         let jar = CookieJar::from_headers(&parts.headers);
 
-        // Cookie trước, header riêng sau. KHÔNG đọc Authorization.
         let raw = cookie_token(&jar, &app_state.config.refresh_token_name)
             .or_else(|| header_token(&parts.headers, REFRESH_HEADER))
             .ok_or_else(unauthorized)?;

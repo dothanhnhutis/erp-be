@@ -23,24 +23,17 @@ use crate::{
     services::IssuedPasswordToken,
 };
 
-/// Email do người lạ kích hoạt (quên mật khẩu): 60 giây giữa 2 lần và tối đa 5 lần / 24 giờ
-/// cho mỗi user, tính riêng theo topic → không dùng được endpoint để spam hộp mail người khác.
 pub const SELF_SERVICE_EMAIL_THROTTLE: EmailThrottle = EmailThrottle {
     min_interval_secs: 60,
     max_per_day: Some(5),
 };
 
-/// Đặt lại mật khẩu thành công: các phiên vừa bị thu hồi trong DB, để tầng gọi xoá cache.
 #[derive(Debug)]
 pub struct PasswordResetDone {
     pub user_id: Uuid,
     pub revoked_session_ids: Vec<Uuid>,
 }
 
-/// Quên mật khẩu / đặt lại mật khẩu.
-///
-/// Không phụ thuộc cache phiên (worker không có Redis): `reset` trả id phiên đã thu hồi,
-/// API gọi `AuthService::evict_sessions` để chặn access token đang dùng.
 pub struct PasswordResetService<UR, TR>
 where
     UR: UserRepo,
@@ -62,12 +55,6 @@ where
         }
     }
 
-    /// (api, chạy nền) User quên mật khẩu nhập email.
-    ///
-    /// Kết quả không bao giờ tới client (API luôn trả 202) → không lộ email nào có tài khoản:
-    /// - ACTIVE → xếp email đặt lại mật khẩu;
-    /// - PENDING_PASSWORD → xếp lại email kích hoạt (user chưa biết mình chưa kích hoạt);
-    /// - DEACTIVATED / không tồn tại / bị throttle → không làm gì.
     pub async fn request(&self, email: &str) -> Result<(), AppError> {
         let email = email.trim().to_lowercase();
         let Some(user) = self.user_repo.find_by_email(&email).await? else {
@@ -84,7 +71,6 @@ where
         };
         let topic = outbox.topic;
 
-        // Thao tác tự phục vụ → audit ghi chính user (outbox không được audit, nhưng giữ nhất quán).
         let outcome = self
             .user_repo
             .enqueue_user_email(
@@ -106,8 +92,6 @@ where
         Ok(())
     }
 
-    /// (worker) Sinh token đặt lại mật khẩu cho user ACTIVE.
-    /// `None` nếu user không còn tồn tại / không còn ACTIVE → bỏ qua, không gửi mail.
     pub async fn issue_token(
         &self,
         user_id: Uuid,
@@ -142,12 +126,10 @@ where
         }))
     }
 
-    /// (worker) Người nhận email "đã đổi mật khẩu". `None` nếu user đã bị xoá.
     pub async fn notice_recipient(&self, user_id: Uuid) -> Result<Option<User>, AppError> {
         Ok(self.user_repo.find_by_id(user_id).await?)
     }
 
-    /// (api) Trang đặt lại mật khẩu hỏi trước: link còn dùng được không + email để hiển thị.
     pub async fn inspect(
         &self,
         req: PasswordResetInfoRequest,
@@ -156,12 +138,9 @@ where
         Ok(PasswordResetInfoResponse { email: user.email })
     }
 
-    /// (api) Đặt mật khẩu mới bằng token trong email. Trong một transaction: đổi mật khẩu,
-    /// vô hiệu mọi link đặt lại khác, đăng xuất mọi thiết bị, xếp email báo đã đổi mật khẩu.
     pub async fn reset(&self, req: ResetPasswordRequest) -> Result<PasswordResetDone, AppError> {
         let token_hash = hash_secret(req.token.trim());
 
-        // Kiểm tra rẻ trước: token sai thì không tốn CPU hash argon2.
         let user = self.user_by_token(&token_hash).await?;
 
         let password = req.password;
@@ -175,7 +154,6 @@ where
         }
         .to_outbox()?;
 
-        // Kiểm tra lại trong transaction (token có thể vừa bị dùng bởi request song song).
         let Some(revoked_session_ids) = self
             .token_repo
             .reset_password_with_token(&token_hash, user.id, &password_hash, outbox)
@@ -230,9 +208,6 @@ mod tests {
         }
     }
 
-    /// `existing`: user mà `find_by_email` / `find_by_id` trả về.
-    /// `outcome`: kết quả `enqueue_user_email` (None = Enqueued).
-    /// (user_id, expected, actor, outbox, throttle) của một lần gọi `enqueue_user_email`.
     type EnqueueCall = (Uuid, UserStatus, String, OutboxMessage, EmailThrottle);
 
     #[derive(Default)]
@@ -275,8 +250,6 @@ mod tests {
         }
     }
 
-    /// `holder`: user mà token reset trỏ tới (None = token sai/hết hạn).
-    /// `revoked`: id phiên repo trả về khi đặt lại thành công.
     #[derive(Default)]
     struct Tokens {
         holder: Option<User>,

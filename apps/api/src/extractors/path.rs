@@ -6,8 +6,6 @@ use serde::de::DeserializeOwned;
 
 use crate::errors::ApiError;
 
-/// Như `axum::extract::Path`, nhưng lỗi (vd id không phải UUID) trả JSON qua `ApiError`
-/// giống các lỗi khác, thay vì text thô mặc định của axum.
 #[derive(Debug, Clone, Copy)]
 pub struct ValidPath<T>(pub T);
 

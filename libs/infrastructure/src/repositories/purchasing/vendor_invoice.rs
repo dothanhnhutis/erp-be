@@ -1,12 +1,3 @@
-//! Hoá đơn NCC: nháp + dòng (hàng theo dòng phiếu nhập / phí), đối chiếu 3 bên, gửi ghi sổ (lệch →
-//! chờ duyệt), duyệt / trả lại, ghi sổ (điều chỉnh giá vốn lô), huỷ (điều chỉnh ngược), file.
-//!
-//! Alias riêng: `inv` = vendor_invoices, `il` = vendor_invoice_lines, `gl` = goods_receipt_lines,
-//! `g` = goods_receipts, `pol` = purchase_order_lines, `po` = purchase_orders, `l` = lô của dòng
-//! phiếu nhập, `v` = vendors, `i` = items, `bu` = đơn vị chính.
-//! Thứ tự khoá khi gửi ghi sổ / duyệt / huỷ: hoá đơn → phiếu nhập (theo id, `FOR SHARE`) → dòng
-//! phiếu nhập (theo id, `FOR UPDATE`) → lô (theo id) → tồn của lô.
-
 use std::{
     collections::{BTreeMap, HashMap},
     str::FromStr,
@@ -68,22 +59,17 @@ use crate::{
     },
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "VI";
-/// Trạng thái hoá đơn đã "chiếm" lượng nhận của dòng phiếu nhập.
 const HOLDING: &str = "('PENDING_APPROVAL', 'POSTED')";
 
 #[derive(Clone)]
 pub struct PgVendorInvoiceRepo {
     pool: PgPool,
-    /// Dung sai lệch đơn giá so với phiếu nhập (%).
     price_tolerance_pct: Decimal,
-    /// Dung sai tổng lập hoá đơn vượt lượng đặt của dòng PO (%).
     qty_tolerance_pct: Decimal,
 }
 
 impl PgVendorInvoiceRepo {
-    /// Dung sai theo % nguyên (cấu hình `VENDOR_INVOICE_*_TOLERANCE_PCT`).
     pub fn new(pool: PgPool, price_tolerance_pct: u32, qty_tolerance_pct: u32) -> Self {
         Self {
             pool,
@@ -93,9 +79,6 @@ impl PgVendorInvoiceRepo {
     }
 }
 
-// ---------------------------------------------------------------- đọc
-
-/// Đầu hoá đơn + NCC + người + 2 file + số dòng + các phiếu nhập.
 const SELECT_INVOICE: &str = "SELECT inv.id, inv.invoice_number, inv.series, inv.number, \
      inv.invoice_date, inv.received_date, inv.due_date, inv.currency, inv.exchange_rate, \
      inv.subtotal, inv.tax_amount, inv.total_amount, inv.total_amount_vnd, inv.status, \
@@ -139,7 +122,6 @@ const SELECT_INVOICE: &str = "SELECT inv.id, inv.invoice_number, inv.series, inv
           JOIN goods_receipts g ON g.id = gl.gr_id WHERE x.invoice_id = inv.id) AS gr_numbers \
          FROM vendor_invoice_lines il WHERE il.invoice_id = inv.id) t";
 
-/// Cột dòng phiếu nhập của dòng hàng (đọc kèm các LEFT JOIN `gl`, `g`, `l`, `pol`, `po`).
 const GR_LINE_COLUMNS: &str = "gl.id AS gr_line_id, gl.gr_id, g.gr_number, g.status AS gr_status, \
      gl.line_no AS gr_line_no, gl.invoice_qty AS gr_received_qty, \
      gl.unit_cost AS gr_unit_cost, gl.lot_id AS gr_lot_id, l.lot_code AS gr_lot_code, \
@@ -166,7 +148,6 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Dòng hàng + phiếu nhập + PO + lượng đã lập ở hoá đơn khác (theo dòng phiếu nhập / dòng PO).
 static SELECT_MATCH: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT il.id, il.line_no, il.qty, il.qty_base, il.unit_price, il.uom_code, \
@@ -198,7 +179,6 @@ static SELECT_MATCH: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Dòng phiếu nhập (kiểm tra lúc ghi dòng hàng) + lượng đã lập ở hoá đơn khác `$2`.
 static SELECT_GR_FACTS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gl.id, gl.line_no, gl.invoice_qty AS received_qty, gl.unit_cost, gl.item_id, gl.uom_id, \
@@ -215,8 +195,6 @@ static SELECT_GR_FACTS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Dòng phiếu nhập theo PO còn lượng chưa lập hoá đơn (đã ghi sổ / chờ duyệt). Lượng của dòng
-/// phiếu nhập = SL theo hoá đơn (`invoice_qty`), không phải SL thực nhận.
 static UNINVOICED_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
         " FROM goods_receipt_lines gl \
@@ -246,7 +224,6 @@ static SELECT_UNINVOICED: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Phần chưa lập hoá đơn của các dòng thuộc phiếu nhập `$1`.
 static PREFILL_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gl.id, gl.invoice_qty - COALESCE(x.qty, 0){} AND gl.gr_id = ANY($1) \
@@ -255,7 +232,6 @@ static PREFILL_LINES: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// File đính kèm từ 9 cột LEFT JOIN (cùng có / cùng trống).
 #[allow(clippy::too_many_arguments)]
 fn attached_file(
     id: Option<Uuid>,
@@ -726,7 +702,6 @@ fn invoice_order_by(f: &VendorInvoiceFilter) -> String {
             VendorInvoiceSort::InvoiceNumber => ("inv.invoice_number", ""),
             VendorInvoiceSort::InvoiceDate => ("inv.invoice_date", ""),
             VendorInvoiceSort::DueDate => ("inv.due_date", " NULLS LAST"),
-            // Thứ tự nghiệp vụ, không theo chữ cái.
             VendorInvoiceSort::Status => (
                 "CASE inv.status WHEN 'DRAFT' THEN 0 WHEN 'PENDING_APPROVAL' THEN 1 \
                  WHEN 'POSTED' THEN 2 ELSE 3 END",
@@ -779,8 +754,6 @@ async fn commit_detail(
     Ok(InvoiceWrite::Done(detail))
 }
 
-// ---------------------------------------------------------------- đầu hoá đơn
-
 #[derive(sqlx::FromRow)]
 struct LockedRow {
     status: String,
@@ -793,7 +766,6 @@ struct LockedRow {
     xml_file_id: Option<Uuid>,
 }
 
-/// Đầu hoá đơn đã khoá `FOR UPDATE`.
 struct Locked {
     status: InvoiceStatus,
     number: String,
@@ -804,7 +776,6 @@ struct Locked {
     xml_file_id: Option<Uuid>,
 }
 
-/// Phần đầu hoá đơn mà việc kiểm tra dòng cần.
 #[derive(Debug, Clone, Copy)]
 struct Header {
     id: Option<Uuid>,
@@ -840,7 +811,6 @@ async fn lock_invoice(conn: &mut PgConnection, id: Uuid) -> Result<Option<Locked
     .map_err(RepoError::from)
 }
 
-/// `None` nếu không tồn tại. `FOR SHARE`: NCC không bị tắt / xoá xen giữa.
 async fn vendor_active(conn: &mut PgConnection, id: Uuid) -> Result<Option<bool>, RepoError> {
     sqlx::query_scalar("SELECT is_active FROM vendors WHERE id = $1 FOR SHARE")
         .bind(id)
@@ -848,8 +818,6 @@ async fn vendor_active(conn: &mut PgConnection, id: Uuid) -> Result<Option<bool>
         .await
         .map_err(map_sqlx_error)
 }
-
-// ---------------------------------------------------------------- kiểm tra dòng hàng
 
 #[derive(sqlx::FromRow)]
 struct GrFacts {
@@ -868,7 +836,6 @@ struct GrFacts {
     status: String,
     vendor_id: Option<Uuid>,
     currency: String,
-    /// Đã lập ở hoá đơn khác (đã ghi sổ / chờ duyệt), theo đơn vị nhận.
     invoiced_qty: Decimal,
 }
 
@@ -886,7 +853,6 @@ async fn gr_facts(
     Ok(rows.into_iter().map(|r| (r.id, r)).collect())
 }
 
-/// Luật cứng của một dòng hàng với `qty` (đơn vị nhận) — dùng chung khi ghi dòng.
 fn goods_rejection(
     header: Header,
     f: &GrFacts,
@@ -926,7 +892,6 @@ fn goods_rejection(
     Ok(None)
 }
 
-/// Dòng đã kiểm, sẵn sàng INSERT.
 struct Draft {
     line_type: InvoiceLineType,
     gr: Option<GoodsSnapshot>,
@@ -946,8 +911,6 @@ struct GoodsSnapshot {
     conversion_factor: Decimal,
 }
 
-/// Kiểm các dòng `(thứ tự, dòng)` với đầu hoá đơn; trả dòng hợp lệ + lý do của dòng sai.
-/// `existing`: các dòng phiếu nhập đã có trong hoá đơn (chống trùng).
 async fn to_drafts(
     conn: &mut PgConnection,
     header: Header,
@@ -1062,8 +1025,6 @@ async fn insert_drafts(
     Ok(())
 }
 
-/// Điền sẵn: phần chưa lập hoá đơn của các dòng phiếu nhập (đơn giá phiếu nhập, VAT dòng PO).
-/// Kiểm phiếu nhập: tồn tại, đã ghi sổ, cùng NCC, theo PO, cùng một loại tiền.
 async fn prefill(
     conn: &mut PgConnection,
     vendor_id: Uuid,
@@ -1135,10 +1096,6 @@ async fn prefill(
     )))
 }
 
-// ---------------------------------------------------------------- đối chiếu
-
-/// Bảng đối chiếu với dung sai của repo. Dòng hàng đã lập ở hoá đơn khác tính các hoá đơn đã
-/// ghi sổ / chờ duyệt; lượng của dòng PO cộng thêm mọi dòng của hoá đơn này cùng dòng PO.
 async fn build_match(
     conn: &mut PgConnection,
     id: Uuid,
@@ -1261,15 +1218,12 @@ async fn build_match(
     Ok((InvoiceMatch { lines }, costs))
 }
 
-/// Phần của dòng hàng cần cho điều chỉnh giá vốn.
 struct MatchRowCost {
     lot_id: Option<Uuid>,
     gr_line_id: Uuid,
     line: CostLine,
 }
 
-/// Khoá phiếu nhập (`FOR SHARE`, theo id) rồi dòng phiếu nhập (`FOR UPDATE`, theo id) của các
-/// dòng hàng: huỷ phiếu nhập / hoá đơn khác cùng dòng phiếu nhập chạy nối tiếp.
 async fn lock_receipts(conn: &mut PgConnection, invoice_id: Uuid) -> Result<(), RepoError> {
     sqlx::query(
         "SELECT g.id FROM goods_receipts g WHERE g.id IN (SELECT gl.gr_id \
@@ -1291,8 +1245,6 @@ async fn lock_receipts(conn: &mut PgConnection, invoice_id: Uuid) -> Result<(), 
     Ok(())
 }
 
-/// Ghi sổ: điều chỉnh giá vốn mỗi lô có dòng hàng (kể cả phí vận chuyển phân bổ), rồi đổi trạng
-/// thái. `approved_by` chỉ khi lệch.
 async fn post_invoice(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -1315,7 +1267,6 @@ async fn post_invoice(
         locked.exchange_rate,
         freight,
     );
-    // Lượng nhập của lô = lượng nhận của dòng phiếu nhập (một dòng một lô).
     let gr_line_ids: Vec<Uuid> = costs.iter().map(|c| c.gr_line_id).collect();
     let lot_qty: HashMap<Uuid, Decimal> = sqlx::query_as::<_, (Uuid, Decimal)>(
         "SELECT lot_id, received_qty_base FROM goods_receipt_lines \
@@ -1334,7 +1285,6 @@ async fn post_invoice(
             .ok_or_else(|| RepoError::Unexpected("dòng phiếu nhập đã ghi sổ thiếu lô".into()))?;
         *per_lot.entry(lot_id).or_default() += delta;
     }
-    // Theo id lô: thứ tự khoá lô cố định.
     for (lot_id, amount) in per_lot {
         let qty = lot_qty
             .get(&lot_id)
@@ -1887,7 +1837,6 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
             return Ok(InvoiceWrite::WrongStatus(locked.status));
         }
         lock_receipts(&mut tx, id).await?;
-        // Điều chỉnh gốc chưa đảo, theo id lô (thứ tự khoá lô cố định).
         type Row = (Uuid, Uuid, Decimal, Decimal, Decimal);
         let open: Vec<Row> = sqlx::query_as(
             "SELECT a.id, a.lot_id, a.lot_qty_base, a.amount_vnd, a.unit_cost_delta_vnd \
@@ -1926,6 +1875,7 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        notification::enqueue_recall(&mut tx, NotificationEntity::VendorInvoice, id).await?;
         commit_detail(tx, id).await
     }
 
@@ -2025,7 +1975,6 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
                 qb.push(" AND g.id = ").push_bind(gr_id);
             }
             if let Some(q) = &f.q {
-                // Câu gốc đã có WHERE → đánh dấu `Where` đã bắt đầu để nối bằng AND.
                 let mut cond = Where::default();
                 cond.next(&mut QueryBuilder::<Postgres>::new(""));
                 push_contains_any(

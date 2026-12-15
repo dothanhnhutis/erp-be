@@ -9,7 +9,6 @@ use crate::extractors::jwt::Authentication;
 use crate::extractors::session::UserSession;
 use crate::extractors::user::Me;
 
-/// Middleware bắt buộc đăng nhập: lấy token từ Bearer/cookie, xác thực, gắn AuthContext.
 pub async fn require_auth(
     State(state): State<AppState>,
     Authentication(jwt): Authentication,

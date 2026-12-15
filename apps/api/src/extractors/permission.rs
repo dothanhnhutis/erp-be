@@ -7,7 +7,6 @@ use domain::permissions::Permission;
 
 use crate::errors::ApiError;
 
-/// `Actor` do middleware `require_auth` gắn vào extensions.
 fn actor(parts: &Parts) -> Result<&Actor, ApiError> {
     parts
         .extensions
@@ -15,7 +14,6 @@ fn actor(parts: &Parts) -> Result<&Actor, ApiError> {
         .ok_or_else(|| ApiError::Domain(AppError::Unauthorized("Thiếu thông tin xác thực".into())))
 }
 
-/// Actor hiện tại — truyền xuống service cho các luật theo dữ liệu và audit.
 #[derive(Debug, Clone)]
 pub struct CurrentActor(pub Actor);
 
@@ -30,13 +28,6 @@ where
     }
 }
 
-/// Cổng quyền thô cho một handler: thiếu permission `P` → 403.
-/// Thành công trả [`Granted<P>`] để truyền vào service (service đòi bằng chứng này trong chữ ký).
-///
-/// Đặt TRƯỚC extractor body để user không có quyền nhận 403 thay vì lỗi validate 422:
-/// ```ignore
-/// async fn handler(Require(granted): Require<UserCreate>, ValidatedBodyJson(body): ...) { ... }
-/// ```
 pub struct Require<P: Permission>(pub Granted<P>);
 
 impl<S, P> FromRequestParts<S> for Require<P>
@@ -51,9 +42,6 @@ where
     }
 }
 
-/// Cổng quyền thô "một trong hai": thiếu cả `A` lẫn `B` → 403 (trước khi đọc body).
-/// Dùng khi một endpoint gộp hai thao tác cần quyền khác nhau; service tự kiểm quyền của từng
-/// phần body được gửi.
 pub struct RequireAny<A: Permission, B: Permission>(std::marker::PhantomData<(A, B)>);
 
 impl<S, A, B> FromRequestParts<S> for RequireAny<A, B>

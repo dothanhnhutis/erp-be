@@ -1,5 +1,3 @@
-//! Tra cứu kho (chỉ đọc, quyền `STOCK_VIEW`).
-
 use application::dto::stock::{
     BalanceListQuery, MovementListQuery, StockCardParams, StockSummaryQuery,
 };
@@ -13,7 +11,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /stock/balances` — tồn hiện tại theo (lô, vị trí); mặc định bỏ dòng đã về 0, sắp FEFO.
 pub async fn list_balances_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -24,7 +21,6 @@ pub async fn list_balances_handler(
     ))
 }
 
-/// `GET /stock/movements` — sổ kho, mới nhất trước.
 pub async fn list_movements_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -35,7 +31,6 @@ pub async fn list_movements_handler(
     ))
 }
 
-/// `GET /stock/items/{item_id}/card?from=&to=` — thẻ kho: tồn đầu, nhập, xuất, tồn cuối + dòng.
 pub async fn stock_card_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -50,7 +45,6 @@ pub async fn stock_card_handler(
     ))
 }
 
-/// `GET /stock/summary?from=&to=` — báo cáo nhập – xuất – tồn theo hàng hoá.
 pub async fn stock_summary_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,

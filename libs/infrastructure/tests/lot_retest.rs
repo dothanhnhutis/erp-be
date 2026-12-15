@@ -1,8 +1,3 @@
-//! Lô chờ kiểm nghiệm lại (RETEST): worker tự chuyển lô tới ngày kiểm lại (một lần mỗi ngày, hồ
-//! sơ QC người = hệ thống, thông báo gộp), QC bấm kiểm lại, khoá bằng trạng thái (không xuất bán /
-//! sản xuất, xuất mẫu QC được, nằm nguyên vị trí), chốt theo ngày khi worker chưa chạy.
-//! Chạy: cargo test -p infrastructure --test lot_retest  (cần DATABASE_URL)
-
 use chrono::{Duration, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -136,7 +131,6 @@ impl Fx {
         }
     }
 
-    /// Tồn đầu kỳ (01/11/2026) ETH đã duyệt ở A01, mỗi số lượng một lô; trả id lô theo thứ tự.
     async fn released_lots(&self, codes: &[&str]) -> Vec<Uuid> {
         let repo = PgStockOpeningRepo::new(self.pool.clone());
         let lines = codes
@@ -263,7 +257,6 @@ impl Fx {
         }
     }
 
-    /// Job `notification.create` LOT_RETEST_DUE đã xếp: (loại chứng từ, id).
     async fn retest_jobs(&self) -> Vec<(String, Uuid)> {
         sqlx::query_as(
             "SELECT payload->>'entity_type', (payload->>'entity_id')::UUID FROM outbox_events \
@@ -292,16 +285,13 @@ async fn due_lots_move_to_retest_once_a_day_with_one_digest(pool: PgPool) {
         .await;
     let jobs = PgScheduledJobRepo::new(fx.pool.clone());
 
-    // Lần đầu trong ngày: chuyển mọi lô tới / quá ngày (bù cả ngày worker tắt).
     assert_eq!(jobs.start_due_retests(fx.today).await.unwrap(), Some(2));
     assert_eq!(fx.status(overdue).await, LotStatus::Retest);
     assert_eq!(fx.status(due_today).await, LotStatus::Retest);
     assert_eq!(fx.status(later).await, LotStatus::Released);
     assert_eq!(fx.status(none).await, LotStatus::Released);
-    // Cùng ngày (worker khác / khởi động lại): không chạy lại.
     assert_eq!(jobs.start_due_retests(fx.today).await.unwrap(), None);
 
-    // Hồ sơ QC: người = hệ thống, ghi ngày kiểm lại; ngày kiểm lại giữ nguyên trên lô.
     let detail = fx.lots.find(overdue).await.unwrap().unwrap();
     let last = detail.qc_events.last().unwrap();
     assert_eq!(
@@ -317,7 +307,6 @@ async fn due_lots_move_to_retest_once_a_day_with_one_digest(pool: PgPool) {
     assert_eq!(detail.lot.qc_notes.as_deref(), Some(expected.as_str()));
     assert_eq!(detail.lot.retest_date, Some(fx.today - Duration::days(3)));
 
-    // Một thông báo gộp cho cả lần chạy, liệt kê theo ngày kiểm lại.
     let queued = fx.retest_jobs().await;
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].0, "STOCK_ALERT");
@@ -335,7 +324,6 @@ async fn due_lots_move_to_retest_once_a_day_with_one_digest(pool: PgPool) {
     let codes: Vec<&str> = lots.iter().map(|l| l.lot_code.as_str()).collect();
     assert_eq!(codes, ["L-QUA", "L-NAY"]);
 
-    // Cảnh báo "cần kiểm lại" vẫn nhắc lô đang chờ kiểm nghiệm lại (tới khi QC kết luận).
     let due = PgStockAlertRepo::new(fx.pool.clone())
         .retest_due(
             &RetestFilter::default(),
@@ -361,7 +349,6 @@ async fn due_lots_move_to_retest_once_a_day_with_one_digest(pool: PgPool) {
         ]
     );
 
-    // QC duyệt lại (kèm ngày kiểm lại mới) → lô rời danh sách; hết lô → không báo.
     let next = Some(fx.today + Duration::days(180));
     assert!(matches!(
         fx.qc(overdue, QcAction::Release, next).await,
@@ -383,7 +370,6 @@ async fn due_lots_move_to_retest_once_a_day_with_one_digest(pool: PgPool) {
     ));
     assert_eq!(facts().await.unwrap(), None);
 
-    // Hôm sau: lô `later` tới ngày; không có lô nào → không xếp thông báo.
     let tomorrow = fx.today + Duration::days(1);
     assert_eq!(jobs.start_due_retests(tomorrow).await.unwrap(), Some(1));
     assert_eq!(fx.status(later).await, LotStatus::Retest);
@@ -400,7 +386,6 @@ async fn retest_lot_is_locked_by_status_and_stays_in_place(pool: PgPool) {
         panic!("1 lô");
     };
 
-    // QC bấm kiểm lại (chưa tới ngày): một thông báo cho lô.
     assert!(matches!(
         fx.qc(lot, QcAction::Retest, None).await,
         LotQcWrite::Done(LotStatus::Retest)
@@ -426,7 +411,6 @@ async fn retest_lot_is_locked_by_status_and_stays_in_place(pool: PgPool) {
             .id,
         fx.qc
     );
-    // Đang chờ QC: không tạm giữ / kiểm lại lần nữa.
     for action in [QcAction::Hold, QcAction::Retest] {
         assert!(matches!(
             fx.qc(lot, action, None).await,
@@ -434,7 +418,6 @@ async fn retest_lot_is_locked_by_status_and_stays_in_place(pool: PgPool) {
         ));
     }
 
-    // Không xuất bán; xuất mẫu QC được (từ vị trí bảo quản).
     assert_eq!(
         fx.issue(IssueType::Sale, vec![fx.line(Some(lot), "1")])
             .await,
@@ -457,7 +440,6 @@ async fn retest_lot_is_locked_by_status_and_stays_in_place(pool: PgPool) {
         IssueWrite::Done(_)
     ));
 
-    // Nằm nguyên chỗ; chuyển được sang bảo quản khác hoặc tạm trữ.
     let transfers = PgStockTransferRepo::new(fx.pool.clone());
     for to in [fx.a02, fx.tt] {
         let created = transfers
@@ -483,7 +465,6 @@ async fn retest_lot_is_locked_by_status_and_stays_in_place(pool: PgPool) {
         assert!(matches!(created, TransferWrite::Done(_)), "{created:?}");
     }
 
-    // Duyệt lại → xuất bán được.
     assert!(matches!(
         fx.qc(lot, QcAction::Release, Some(fx.today + Duration::days(90)))
             .await,
@@ -505,14 +486,12 @@ async fn released_lot_past_retest_date_is_blocked_before_the_job_runs(pool: PgPo
     fx.set_retest(due, Some(fx.today)).await;
     fx.set_retest(ok, Some(fx.today + Duration::days(1))).await;
 
-    // Chỉ định lô: bị từ chối dù trạng thái vẫn là đã duyệt.
     assert_eq!(fx.status(due).await, LotStatus::Released);
     assert_eq!(
         fx.issue(IssueType::Sale, vec![fx.line(Some(due), "1")])
             .await,
         IssueWrite::LinesRejected(vec![(1, IssueLineRejection::LotRetestDue)])
     );
-    // FEFO: chỉ lấy lô chưa tới ngày.
     let picks = fx
         .issues
         .suggest(IssueType::Sale, None, Utc::now(), &[fx.line(None, "15")])
@@ -521,14 +500,12 @@ async fn released_lot_past_retest_date_is_blocked_before_the_job_runs(pool: PgPo
     let outcome = picks[0].as_ref().unwrap();
     assert!(outcome.picks.iter().all(|p| p.lot.id == ok), "{outcome:?}");
     assert_eq!(outcome.short_qty_base, dec("5"));
-    // Xuất mẫu QC vẫn lấy được.
     assert!(matches!(
         fx.issue(IssueType::QcSample, vec![fx.line(Some(due), "0.1")])
             .await,
         IssueWrite::Done(_)
     ));
 
-    // Phiếu nháp lập trước khi tới ngày: ghi sổ cũng bị chặn.
     fx.set_retest(due, Some(fx.today + Duration::days(1))).await;
     let IssueWrite::Done(draft) = fx
         .issue(IssueType::Sale, vec![fx.line(Some(due), "1")])

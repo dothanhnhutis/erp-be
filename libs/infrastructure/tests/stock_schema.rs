@@ -1,8 +1,3 @@
-//! Ràng buộc DB của nhập kho + sổ kho (chưa có repo): lô NCC (ngày tuỳ chọn, độ chính xác
-//! tháng), lô nội bộ, phiếu nhập PO / trực tiếp (tiểu ngạch), sổ kho append-only, tồn không âm,
-//! bút toán đảo, hàng không quản lý tồn kho, kiểm kê.
-//! Chạy: cargo test -p infrastructure --test stock_schema  (cần DATABASE_URL)
-
 use infrastructure::seed::system::sync_system;
 use sqlx::{PgPool, postgres::PgArguments, query::Query};
 use uuid::Uuid;
@@ -13,14 +8,10 @@ struct Fx {
     pool: PgPool,
     user: Uuid,
     kg: Uuid,
-    /// Nguyên liệu, cần QC, theo lô.
     gly: Uuid,
-    /// Cồn: chỉ có số lô NCC.
     eth: Uuid,
-    /// Nước RO: không quản lý tồn kho.
     ro: Uuid,
     vendor: Uuid,
-    /// Bin tạm trữ / bảo quản.
     temp: Uuid,
     keep: Uuid,
 }
@@ -29,7 +20,6 @@ async fn id(pool: &PgPool, sql: &'static str) -> Uuid {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-/// Tên ràng buộc (hoặc CONSTRAINT của RAISE trong trigger) của lỗi DB.
 fn constraint(err: sqlx::Error) -> String {
     err.as_database_error()
         .and_then(|e| e.constraint().map(str::to_owned))
@@ -130,7 +120,6 @@ impl Fx {
         .unwrap()
     }
 
-    /// Phiếu nhập trực tiếp đã ghi sổ (có hoá đơn) + 1 dòng → id dòng.
     async fn gr_line(&self, item: Uuid, lot: Uuid, qty: &str) -> Uuid {
         let gr: Uuid = sqlx::query_scalar(
             "INSERT INTO goods_receipts (gr_number, source_type, seller_name, invoice_no, \
@@ -159,7 +148,6 @@ impl Fx {
         .unwrap()
     }
 
-    /// Phiếu xuất (nháp là đủ cho ràng buộc sổ) + 1 dòng → id dòng.
     async fn issue_line(&self, item: Uuid, lot: Uuid, bin: Uuid) -> Uuid {
         let issue: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_issues (issue_number, issue_type, created_by) \
@@ -196,7 +184,6 @@ impl Fx {
     }
 }
 
-/// Bút toán: (loại, lô, bin, số lượng, cột nguồn, id nguồn, dòng bị đảo).
 #[allow(clippy::too_many_arguments)]
 fn movement<'q>(
     fx: &Fx,
@@ -257,12 +244,10 @@ async fn vendor_lots_have_optional_dates_month_precision_and_unique_codes(pool: 
         .bind(exp_p)
     };
 
-    // Cồn: chỉ có số lô, không ngày; tiểu ngạch: không có NCC.
     insert(fx.eth, None, "ETH-2611", None, None, None, None)
         .execute(&fx.pool)
         .await
         .unwrap();
-    // COA chỉ ghi mm/yyyy → ngày 01 + MONTH.
     insert(
         fx.gly,
         Some(fx.vendor),
@@ -334,7 +319,6 @@ async fn vendor_lots_have_optional_dates_month_precision_and_unique_codes(pool: 
     ] {
         assert_eq!(fails(q, &fx.pool).await, expected, "{case}");
     }
-    // Cùng số lô nhưng khác NCC / khác hàng → được.
     insert(fx.eth, Some(fx.vendor), "ETH-2611", None, None, None, None)
         .execute(&fx.pool)
         .await
@@ -344,7 +328,6 @@ async fn vendor_lots_have_optional_dates_month_precision_and_unique_codes(pool: 
         .await
         .unwrap();
 
-    // Lô nội bộ chỉ gắn được lô NCC của chính hàng đó.
     let eth_vendor_lot: Uuid =
         sqlx::query_scalar("SELECT id FROM vendor_lots WHERE item_id = $1 AND vendor_id IS NULL")
             .bind(fx.eth)
@@ -380,7 +363,6 @@ async fn lots_and_goods_receipts_enforce_status_source_and_invoice(pool: PgPool)
     .execute(&fx.pool)
     .await
     .unwrap();
-    // Đã duyệt, kiểm lại không đạt → REJECTED (giữ người duyệt lần trước).
     sqlx::query(
         "UPDATE lots SET status = 'REJECTED', rejected_at = NOW(), rejected_by = $2 WHERE id = $1",
     )
@@ -411,7 +393,6 @@ async fn lots_and_goods_receipts_enforce_status_source_and_invoice(pool: PgPool)
         .bind(fx.user)
         .bind(status)
     };
-    // Tiểu ngạch: không NCC, có tên người bán; nháp chưa cần hoá đơn.
     gr(
         "DIRECT",
         None,
@@ -482,7 +463,6 @@ async fn lots_and_goods_receipts_enforce_status_source_and_invoice(pool: PgPool)
     .bind(fx.user);
     assert_eq!(fails(q, &fx.pool).await, "chk_goods_receipts_vnd_rate");
 
-    // Dòng: số lượng theo đơn vị chính + thành tiền làm tròn 2 chữ số.
     let line = fx.gr_line(fx.gly, lot, "2.5").await;
     let (base, amount): (String, String) = sqlx::query_as(
         "SELECT received_qty_base::TEXT, line_amount::TEXT FROM goods_receipt_lines WHERE id = $1",
@@ -492,7 +472,6 @@ async fn lots_and_goods_receipts_enforce_status_source_and_invoice(pool: PgPool)
     .await
     .unwrap();
     assert_eq!((base.as_str(), amount.as_str()), ("2.500000", "62500.00"));
-    // Lô của hàng khác / một lô cho hai dòng → bị chặn.
     let eth_lot = fx.lot("LOT2611-0002", fx.eth, "1").await;
     let q = sqlx::query("UPDATE goods_receipt_lines SET lot_id = $2 WHERE id = $1")
         .bind(line)
@@ -563,7 +542,6 @@ async fn ledger_is_append_only_and_keeps_balances_non_negative(pool: PgPool) {
     .unwrap();
     assert_eq!(fx.balance(lot, fx.temp).await.as_deref(), Some("70.000000"));
 
-    // Xuất quá tồn / xuất ở bin không có hàng → bị từ chối, tồn không đổi.
     let q = movement(
         &fx,
         "ISSUE",
@@ -591,7 +569,6 @@ async fn ledger_is_append_only_and_keeps_balances_non_negative(pool: PgPool) {
     assert_eq!(fx.balance(lot, fx.temp).await.as_deref(), Some("70.000000"));
     assert_eq!(fx.balance(lot, fx.keep).await, None);
 
-    // Append-only.
     let q = sqlx::query("UPDATE inventory_movements SET qty_base = 1 WHERE id = $1").bind(receipt);
     assert_eq!(
         fails(q, &fx.pool).await,
@@ -603,7 +580,6 @@ async fn ledger_is_append_only_and_keeps_balances_non_negative(pool: PgPool) {
         "chk_inventory_movements_append_only"
     );
 
-    // Chiều số lượng, nguồn chứng từ, lô đúng hàng, hàng không quản lý tồn kho.
     let q = movement(
         &fx,
         "RECEIPT",
@@ -684,7 +660,6 @@ async fn ledger_is_append_only_and_keeps_balances_non_negative(pool: PgPool) {
         "chk_inventory_movements_stock_tracked"
     );
 
-    // Bút toán đảo: khớp dòng gốc, ngược dấu, chỉ một lần.
     let q = movement(
         &fx,
         "ISSUE",
@@ -739,14 +714,12 @@ async fn ledger_is_append_only_and_keeps_balances_non_negative(pool: PgPool) {
         Some(issue),
     );
     assert_eq!(fails(q, &fx.pool).await, "uq_inventory_movements_reverses");
-    // Không đảo một bút toán đảo.
     let reversal: Uuid =
         sqlx::query_scalar("SELECT id FROM inventory_movements WHERE reverses_movement_id = $1")
             .bind(issue)
             .fetch_one(&fx.pool)
             .await
             .unwrap();
-    // Trigger BEFORE INSERT chạy trước CHECK → báo lỗi bút toán đảo (rõ nghĩa hơn lỗi chiều).
     let q = movement(
         &fx,
         "ISSUE",
@@ -782,7 +755,6 @@ async fn concurrent_issues_cannot_overdraw_a_lot(pool: PgPool) {
     .await
     .unwrap();
 
-    // Giao dịch 1 trừ 60 và giữ khoá dòng tồn; giao dịch 2 trừ 60 phải chờ rồi thất bại.
     let mut tx1 = fx.pool.begin().await.unwrap();
     movement(
         &fx,
@@ -838,7 +810,6 @@ async fn stock_documents_check_status_and_compute_differences(pool: PgPool) {
         .await
         .unwrap();
 
-    // Kiểm kê: đang đếm phải có người + giờ bắt đầu; chênh lệch tự tính.
     let q = sqlx::query(
         "INSERT INTO stock_counts (count_number, location_id, status, created_by) \
          VALUES ('SC-1', $1, 'COUNTING', $2)",
@@ -896,7 +867,6 @@ async fn stock_documents_check_status_and_compute_differences(pool: PgPool) {
         "đếm phải có người + giờ"
     );
 
-    // Xuất kho: sản xuất phải gắn lệnh SX; trả hàng cần bên nhận.
     for (issue_type, expected) in [
         ("PRODUCTION", "chk_stock_issues_production_order"),
         ("RETURN_VENDOR", "chk_stock_issues_return_vendor"),
@@ -919,7 +889,6 @@ async fn stock_documents_check_status_and_compute_differences(pool: PgPool) {
     .await
     .unwrap();
 
-    // Chuyển kho: hai bin phải khác nhau. Tồn đầu: mã lô cũ đúng định dạng.
     let transfer: Uuid = sqlx::query_scalar(
         "INSERT INTO stock_transfers (transfer_number, created_by) VALUES ('ST-1', $1) RETURNING id",
     )

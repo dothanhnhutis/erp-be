@@ -79,7 +79,7 @@ pub fn auth_response(
                 state.config.refresh_token_name.clone(),
                 response.refresh_token,
                 CookieOptions {
-                    path: "/api/v1/auth", // chỉ gửi cho các route auth
+                    path: "/api/v1/auth",
                     same_site: SameSite::Strict,
                     secure: state.config.cookie_secure,
                     domain: state.config.cookie_domain.as_deref(),
@@ -87,7 +87,6 @@ pub fn auth_response(
                 },
             );
 
-            // Web: token nằm trong httpOnly cookie, body KHÔNG trả token
             let body = WebLoginResponse {
                 access_token_expires_at: response.access_token_expires_at,
                 refresh_token_expires_at: response.refresh_token_expires_at,
@@ -109,7 +108,7 @@ pub fn clear_auth_cookies(jar: CookieJar, state: &AppState) -> CookieJar {
             .as_deref()
             .filter(|d| !d.trim().is_empty())
         {
-            c = c.domain(d.to_owned()); // phải khớp domain lúc set, nếu không browser không xoá
+            c = c.domain(d.to_owned());
         }
         c
     };

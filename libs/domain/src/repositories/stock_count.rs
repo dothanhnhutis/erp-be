@@ -1,12 +1,3 @@
-//! Phiếu kiểm kê: nháp → bắt đầu đếm (khoá vị trí + chụp tồn sổ) → nhập số đếm → ghi sổ
-//! (`ADJUSTMENT` cho dòng lệch) / huỷ.
-//!
-//! - Bắt đầu đếm khoá mọi vị trí trong phạm vi `FOR UPDATE` (chờ chứng từ đang ghi sổ trên các
-//!   vị trí đó xong), từ chối nếu phạm vi chồng phiếu khác đang đếm, rồi chụp các (lô, vị trí)
-//!   còn tồn thành dòng.
-//! - Ghi sổ đòi mọi dòng đã đếm; bút toán đặt tại lúc ghi sổ.
-//! - Huỷ khi đang đếm = mở khoá vị trí; huỷ sau ghi sổ = đảo bút toán.
-
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -43,7 +34,6 @@ impl SortField for StockCountSort {
     }
 }
 
-/// `q`: số phiếu, ghi chú. Ngày (lúc bắt đầu đếm, chưa đếm thì lúc tạo) theo giờ Việt Nam.
 #[derive(Debug, Clone)]
 pub struct StockCountFilter {
     pub q: Option<String>,
@@ -55,7 +45,6 @@ pub struct StockCountFilter {
     pub sort: Vec<SortKey<StockCountSort>>,
 }
 
-/// Cả kho / một khu vực / một vị trí. Vị trí đòi khu vực.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CountScope {
     pub location_id: Uuid,
@@ -70,7 +59,6 @@ pub struct NewStockCount {
     pub created_by: Uuid,
 }
 
-/// `None` = giữ nguyên; `Some(None)` = xoá giá trị. Chỉ phiếu nháp.
 #[derive(Debug, Clone, Default)]
 pub struct StockCountPatch {
     pub scope: Option<CountScope>,
@@ -83,7 +71,6 @@ impl StockCountPatch {
     }
 }
 
-/// Lô tìm thấy ngoài danh sách (lượng theo đơn vị chính).
 #[derive(Debug, Clone)]
 pub struct NewCountLine {
     pub lot_id: Uuid,
@@ -92,7 +79,6 @@ pub struct NewCountLine {
     pub notes: Option<String>,
 }
 
-/// Nhập / sửa số đếm của một dòng.
 #[derive(Debug, Clone, Default)]
 pub struct CountLinePatch {
     pub counted_qty_base: Option<Decimal>,
@@ -108,9 +94,7 @@ impl CountLinePatch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CountScopeRejection {
     LocationNotFound,
-    /// Khu vực không tồn tại hoặc không thuộc kho.
     ZoneNotInLocation,
-    /// Vị trí không tồn tại hoặc không thuộc khu vực.
     BinNotInZone,
 }
 
@@ -118,9 +102,7 @@ pub enum CountScopeRejection {
 pub enum CountLineRejection {
     LotNotFound,
     BinNotFound,
-    /// Vị trí ngoài phạm vi phiếu.
     BinOutOfScope,
-    /// (Lô, vị trí) đã có ở dòng này — nhập số đếm vào dòng đó.
     Duplicate(i32),
 }
 
@@ -132,14 +114,9 @@ pub enum CountWrite<T> {
     WrongStatus(CountStatus),
     ScopeRejected(CountScopeRejection),
     LineRejected(CountLineRejection),
-    /// Bắt đầu đếm: phạm vi không có vị trí nào.
     NoBins,
-    /// Bắt đầu đếm: vị trí đã thuộc phiếu khác đang đếm. Huỷ phiếu đã ghi sổ: vị trí đang kiểm
-    /// kê (phiếu khác).
     BinsCounting(Vec<String>),
-    /// Ghi sổ: còn ngần ấy dòng chưa đếm.
     Uncounted(u64),
-    /// Ghi sổ: dòng giảm vượt tồn. Huỷ: phần đã tăng đã bị xuất / chuyển bớt.
     Shortfall(Vec<StockShortfall>),
 }
 
@@ -155,14 +132,12 @@ pub trait StockCountRepo: Send + Sync {
         id: Uuid,
     ) -> impl Future<Output = Result<Option<StockCountDetail>, RepoError>> + Send;
 
-    /// Lấy số phiếu (`SC{YYMM}-{seq}`) trong cùng transaction.
     fn create(
         &self,
         count: NewStockCount,
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<StockCountDetail>, RepoError>> + Send;
 
-    /// Chỉ phiếu nháp.
     fn update(
         &self,
         id: Uuid,
@@ -170,14 +145,12 @@ pub trait StockCountRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<StockCountDetail>, RepoError>> + Send;
 
-    /// Chỉ phiếu nháp.
     fn delete(
         &self,
         id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<()>, RepoError>> + Send;
 
-    /// DRAFT → COUNTING.
     fn start(
         &self,
         id: Uuid,
@@ -185,7 +158,6 @@ pub trait StockCountRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<StockCountDetail>, RepoError>> + Send;
 
-    /// Chỉ khi đang đếm. Dòng cuối cùng vừa được đếm → xếp thông báo "đã đếm xong".
     fn update_line(
         &self,
         id: Uuid,
@@ -195,7 +167,6 @@ pub trait StockCountRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<StockCountDetail>, RepoError>> + Send;
 
-    /// Chỉ khi đang đếm: lô tìm thấy ngoài danh sách (tồn sổ = tồn hiện tại, thường 0).
     fn add_line(
         &self,
         id: Uuid,
@@ -204,7 +175,6 @@ pub trait StockCountRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<StockCountDetail>, RepoError>> + Send;
 
-    /// COUNTING → POSTED.
     fn post(
         &self,
         id: Uuid,
@@ -212,7 +182,6 @@ pub trait StockCountRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<StockCountDetail>, RepoError>> + Send;
 
-    /// COUNTING / POSTED → CANCELLED.
     fn cancel(
         &self,
         id: Uuid,

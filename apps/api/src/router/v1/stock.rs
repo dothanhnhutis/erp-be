@@ -89,8 +89,6 @@ use crate::{
     state::AppState,
 };
 
-/// `/stock`: tồn hiện tại, sổ kho, thẻ kho, nhập – xuất – tồn, gợi ý lô xuất, cảnh báo kho
-/// (chỉ đọc).
 pub fn create_stock_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -108,7 +106,6 @@ where
         .route("/alerts/summary", get(alert_summary_handler))
 }
 
-/// `/lots`: lô nội bộ (sinh ra khi ghi sổ phiếu nhập / tồn đầu kỳ) + QC + đánh giá lại.
 pub fn create_lot_routes<S>(state: AppState) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -146,7 +143,6 @@ where
         )
 }
 
-/// `/packages`: quét mã thùng.
 pub fn create_package_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -155,7 +151,6 @@ where
     Router::new().route("/{code}", get(scan_package_handler))
 }
 
-/// `/scan`: quét mã bất kỳ trên nhãn.
 pub fn create_scan_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -164,7 +159,6 @@ where
     Router::new().route("/{code}", get(resolve_scan_handler))
 }
 
-/// `/market-lots`: tra cứu số lô thị trường.
 pub fn create_market_lot_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -175,7 +169,6 @@ where
         .route("/{code}", get(get_market_lot_handler))
 }
 
-/// `/labels`: in nhãn (ghi nhật ký in, trả dữ liệu nhãn cho erp-web vẽ mã vạch).
 pub fn create_label_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -184,7 +177,6 @@ where
     Router::new().route("/print", post(print_labels_handler))
 }
 
-/// `/vendor-lots`: lô NCC + COA.
 pub fn create_vendor_lot_routes<S>(state: AppState) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -204,7 +196,6 @@ where
         )
         .route(
             "/{id}/coa",
-            // `.layer` chỉ bọc các method đã thêm trước nó → GET / DELETE không bị tính lượt.
             put(upload_coa_handler)
                 .layer(DefaultBodyLimit::max(MAX_COA_BYTES + MULTIPART_OVERHEAD))
                 .layer(upload_limit)
@@ -213,7 +204,6 @@ where
         )
 }
 
-/// `/stock-openings`: phiếu tồn đầu kỳ + dòng + ghi sổ / huỷ.
 pub fn create_stock_opening_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -239,7 +229,6 @@ where
         .route("/{id}/cancel", post(cancel_stock_opening_handler))
 }
 
-/// `/stock-transfers`: phiếu chuyển kho + dòng + ghi sổ / huỷ.
 pub fn create_stock_transfer_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -265,7 +254,6 @@ where
         .route("/{id}/cancel", post(cancel_stock_transfer_handler))
 }
 
-/// `/stock-issues`: phiếu xuất kho + dòng + ghi sổ / huỷ.
 pub fn create_stock_issue_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -300,7 +288,6 @@ where
         .route("/{id}/cancel", post(cancel_stock_issue_handler))
 }
 
-/// `/stock-adjustments`: phiếu điều chỉnh tồn + dòng + ghi sổ / huỷ.
 pub fn create_stock_adjustment_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -327,7 +314,6 @@ where
         .route("/{id}/cancel", post(cancel_stock_adjustment_handler))
 }
 
-/// `/stock-counts`: phiếu kiểm kê — bắt đầu đếm, nhập số đếm, ghi sổ / huỷ.
 pub fn create_stock_count_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -354,7 +340,6 @@ where
         .route("/{id}/cancel", post(cancel_stock_count_handler))
 }
 
-/// `/inventory-periods`: khoá sổ kho theo tháng (`{period}` = `YYYY-MM`).
 pub fn create_inventory_period_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -367,7 +352,6 @@ where
         .route("/{period}/reopen", post(reopen_inventory_period_handler))
 }
 
-/// `/goods-receipts`: phiếu nhập kho (theo PO / mua trực tiếp) + dòng + ghi sổ / huỷ + file hoá đơn.
 pub fn create_goods_receipt_routes<S>(state: AppState) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -382,7 +366,6 @@ where
             "/",
             get(list_goods_receipts_handler).post(create_goods_receipt_handler),
         )
-        // Trước `/{id}`: đường dẫn tĩnh, quyền `VENDOR_INVOICE_VIEW`.
         .route("/uninvoiced", get(uninvoiced_receipts_handler))
         .route(
             "/{id}",
@@ -399,7 +382,6 @@ where
         .route("/{id}/cancel", post(cancel_goods_receipt_handler))
         .route(
             "/{id}/invoice-file",
-            // `.layer` chỉ bọc các method đã thêm trước nó → GET / DELETE không bị tính lượt.
             put(upload_invoice_file_handler)
                 .layer(DefaultBodyLimit::max(MAX_COA_BYTES + MULTIPART_OVERHEAD))
                 .layer(upload_limit)

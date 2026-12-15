@@ -38,11 +38,9 @@ impl PgUomRepo {
     }
 }
 
-/// Ghép thêm WHERE / ORDER BY.
 const SELECT_UOM: &str = "SELECT u.id, u.code, u.name, u.dimension, u.ratio_to_anchor, \
      u.is_system, u.is_active, u.created_at, u.updated_at FROM uoms u";
 
-/// Không có `dimension` / `ratio_to_anchor`: không đổi sau khi tạo.
 const UPDATE_UOM: &str = r#"
     UPDATE uoms
     SET code = COALESCE($2::VARCHAR, code),
@@ -52,7 +50,6 @@ const UPDATE_UOM: &str = r#"
     RETURNING id
 "#;
 
-/// Số hàng hoá đang dùng đơn vị (làm đơn vị chính hoặc trong bảng quy đổi).
 const COUNT_ITEMS_USING: &str = r#"
     SELECT count(*) FROM (
         SELECT id FROM items WHERE base_uom_id = $1
@@ -222,7 +219,6 @@ impl UomRepo for PgUomRepo {
 
     async fn delete(&self, id: Uuid, actor: &str) -> Result<UomDeletion, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // FOR UPDATE: tạo hàng hoá / thêm quy đổi khoá chia sẻ đơn vị → chờ nhau, không lọt.
         let system: Option<bool> =
             sqlx::query_scalar("SELECT is_system FROM uoms WHERE id = $1 FOR UPDATE")
                 .bind(id)

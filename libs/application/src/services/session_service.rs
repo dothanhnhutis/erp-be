@@ -1,9 +1,3 @@
-//! Phiên đăng nhập (thiết bị): user tự quản lý phiên của mình; admin có `USER_SESSION_REVOKE`
-//! xem và thu hồi phiên của người khác.
-//!
-//! Không phụ thuộc cache phiên: các hàm thu hồi trả id phiên vừa thu hồi trong DB, API gọi
-//! `AuthService::evict_sessions` để chặn ngay access token đang dùng.
-
 use domain::{
     permissions::UserSessionRevoke,
     repositories::{RoleRepo, SessionRepo, UserRepo, revoke_reason},
@@ -49,9 +43,6 @@ where
         }
     }
 
-    // ------------------------------------------------------------ của tôi
-
-    /// `GET /users/me/sessions`: thiết bị đang dùng được đánh dấu `current`.
     pub async fn list_mine(
         &self,
         user_id: Uuid,
@@ -64,7 +55,6 @@ where
             .collect())
     }
 
-    /// `DELETE /users/me/sessions/{session_id}`: đăng xuất một thiết bị khác.
     pub async fn revoke_mine(
         &self,
         user_id: Uuid,
@@ -74,7 +64,6 @@ where
         if session_id == current {
             return Err(AppError::Validation(USE_LOGOUT_FOR_CURRENT.into()));
         }
-        // Phiên của người khác cũng trả 404: không lộ id phiên tồn tại.
         if !self
             .session_repo
             .revoke_for_user(user_id, session_id, revoke_reason::USER)
@@ -86,7 +75,6 @@ where
         Ok(())
     }
 
-    /// `POST /users/me/sessions/revoke-others`: đăng xuất mọi thiết bị khác.
     pub async fn revoke_my_others(
         &self,
         user_id: Uuid,
@@ -100,9 +88,6 @@ where
         Ok(revoked)
     }
 
-    // ------------------------------------------------------------ admin
-
-    /// `GET /users/{id}/sessions`
     pub async fn list_for_user(
         &self,
         _granted: Granted<UserSessionRevoke>,
@@ -117,7 +102,6 @@ where
             .collect())
     }
 
-    /// `DELETE /users/{id}/sessions/{session_id}`
     pub async fn revoke_for_user(
         &self,
         _granted: Granted<UserSessionRevoke>,
@@ -137,7 +121,6 @@ where
         Ok(())
     }
 
-    /// `DELETE /users/{id}/sessions`: đăng xuất user khỏi mọi thiết bị.
     pub async fn revoke_all_for_user(
         &self,
         _granted: Granted<UserSessionRevoke>,
@@ -158,7 +141,6 @@ where
         Ok(revoked)
     }
 
-    /// Không tự thao tác qua endpoint admin → user phải tồn tại → quyền target ⊆ actor.
     async fn ensure_manageable(&self, actor: &Actor, user_id: Uuid) -> Result<(), AppError> {
         ensure_not_self(actor, user_id, USE_OWN_SESSIONS)?;
         if self.user_repo.find_by_id(user_id).await?.is_none() {
@@ -208,7 +190,6 @@ mod tests {
         }
     }
 
-    /// Phiên còn sống theo user; ghi lại (session_id, reason) mỗi lần thu hồi.
     #[derive(Default)]
     struct FakeSessions {
         alive: Mutex<Vec<Session>>,
@@ -279,8 +260,6 @@ mod tests {
         }
     }
 
-    /// `users`: id → vai trò user đó giữ (user tồn tại khi có trong map); `grants`: id → vai trò
-    /// user đó gán được; `super_admins`: user có vai trò Super Admin.
     #[derive(Default)]
     struct FakeDirectory {
         users: HashMap<Uuid, Vec<Uuid>>,
@@ -354,11 +333,8 @@ mod tests {
         me: Uuid,
         current: Uuid,
         other_device: Uuid,
-        /// Giữ vai trò admin gán được, có 2 phiên.
         staff: Uuid,
-        /// Giữ cùng vai trò với admin (không nằm trong phạm vi gán của admin).
         boss: Uuid,
-        /// Super Admin → chỉ Super Admin đụng được.
         owner: Uuid,
     }
 
@@ -418,7 +394,6 @@ mod tests {
         let list = f.svc.list_mine(f.me, f.current).await.unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list.iter().filter(|s| s.current).map(|s| s.id).collect::<Vec<_>>(), [f.current]);
-        // Hạn trượt 7 ngày nhưng hạn tuyệt đối 1 ngày → hiện 1 ngày.
         assert!(list[0].expires_at < Utc::now() + Duration::days(2));
     }
 

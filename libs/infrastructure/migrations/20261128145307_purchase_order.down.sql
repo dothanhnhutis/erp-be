@@ -1,4 +1,3 @@
--- Trigger tổng tiền, audit, updated_at mất theo bảng.
 DROP TABLE IF EXISTS purchase_order_lines,
 purchase_orders,
 document_number_counters;

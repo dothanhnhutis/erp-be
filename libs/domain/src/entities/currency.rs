@@ -1,15 +1,10 @@
-//! Loại tiền dùng chung cho phiếu mua hàng, phiếu nhập kho, hoá đơn NCC.
-
 use serde::{Deserialize, Serialize};
 
 use crate::errors::DomainError;
 
-/// Loại tiền của chứng từ (khớp CHECK `chk_*_currency`). Số tiền theo loại tiền này; quy đổi VND
-/// theo `exchange_rate` của chứng từ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Currency {
-    /// Tỉ giá luôn là 1.
     Vnd,
     Usd,
 }

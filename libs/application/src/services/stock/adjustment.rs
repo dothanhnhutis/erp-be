@@ -1,5 +1,3 @@
-//! Phiếu điều chỉnh tồn: nháp → ghi sổ (`ADJUSTMENT` theo giá vốn lô) → huỷ (đảo).
-
 use chrono::{DateTime, Duration, Utc};
 use domain::{
     entities::{stock::StockDocStatus, stock_adjustment::AdjustmentReason},
@@ -52,7 +50,6 @@ pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của ph
 
 const CLOCK_SKEW_MINUTES: i64 = 5;
 
-/// Trị tuyệt đối khớp cột `qty_delta_base NUMERIC(18, 6)`.
 const DELTA_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 6,
     int_digits: 12,
@@ -155,7 +152,6 @@ fn check_adjusted_at(at: DateTime<Utc>) -> Result<DateTime<Utc>, AppError> {
     Ok(at)
 }
 
-/// Khác 0; trị tuyệt đối vừa cột. Giữ dấu.
 fn qty_delta(value: Decimal) -> Result<Decimal, AppError> {
     let abs = check_decimal(value.abs(), DELTA_LIMIT, INVALID_QTY_DELTA)?;
     Ok(if value.is_sign_negative() { -abs } else { abs })

@@ -39,7 +39,6 @@ impl PgZoneRepo {
     }
 }
 
-/// Khu vực + kho chứa nó + số vị trí. Ghép thêm WHERE / ORDER BY.
 const SELECT_ZONE: &str = concat!(
     "SELECT z.id, z.code, z.name, z.zone_type, z.is_active, ",
     zone_usable!(),
@@ -204,7 +203,6 @@ impl ZoneRepo for PgZoneRepo {
         actor: &str,
     ) -> Result<ChildWrite<ZoneRecord>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // FOR SHARE: kho không bị tắt / xoá xen giữa lúc kiểm tra và lúc ghi.
         let location_active: Option<bool> =
             sqlx::query_scalar("SELECT is_active FROM locations WHERE id = $1 FOR SHARE")
                 .bind(zone.location_id)
@@ -241,7 +239,6 @@ impl ZoneRepo for PgZoneRepo {
         actor: &str,
     ) -> Result<ChildWrite<ZoneRecord>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // Khoá khu vực để sửa + khoá chia sẻ kho để kho không bị tắt xen giữa.
         let state: Option<(bool, bool)> = sqlx::query_as(
             "SELECT z.is_active, l.is_active FROM warehouse_zones z \
              JOIN locations l ON l.id = z.location_id \
@@ -254,7 +251,6 @@ impl ZoneRepo for PgZoneRepo {
         let Some((zone_active, location_active)) = state else {
             return Ok(ChildWrite::NotFound);
         };
-        // Chỉ chặn khi bật lại; khu vực đang bật thì vẫn sửa tên / mã được dù kho đang tắt.
         if patch.is_active == Some(true) && !zone_active && !location_active {
             return Ok(ChildWrite::ParentInactive);
         }

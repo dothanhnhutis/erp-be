@@ -1,5 +1,3 @@
-//! Kho (cấp cao nhất). Thứ tự extractor: `Require<P>` trước path/query/body → thiếu quyền nhận 403 trước 400/422.
-
 use application::dto::warehouse::{
     CreateLocationRequest, LocationListQuery, UpdateLocationRequest,
 };
@@ -18,7 +16,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /warehouse/locations?page=&page_size=&q=&is_active=&usable=&sort=`
 pub async fn list_locations_handler(
     State(state): State<AppState>,
     Require(granted): Require<WarehouseView>,
@@ -27,7 +24,6 @@ pub async fn list_locations_handler(
     Ok(Json(state.location_service.list(granted, query).await?))
 }
 
-/// `GET /warehouse/locations/{id}`
 pub async fn get_location_handler(
     State(state): State<AppState>,
     Require(granted): Require<WarehouseView>,
@@ -36,7 +32,6 @@ pub async fn get_location_handler(
     Ok(Json(state.location_service.get(granted, id).await?))
 }
 
-/// `POST /warehouse/locations` → 201.
 pub async fn create_location_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -47,7 +42,6 @@ pub async fn create_location_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /warehouse/locations/{id}` — `{code?, name?, address?, is_active?}`. `address: ""` = xoá địa chỉ.
 pub async fn update_location_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -63,7 +57,6 @@ pub async fn update_location_handler(
     ))
 }
 
-/// `DELETE /warehouse/locations/{id}` — xoá thật → 204; còn khu vực / đang được sử dụng → 409.
 pub async fn delete_location_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

@@ -1,5 +1,3 @@
-//! Phiếu chuyển kho: nháp → ghi sổ (đổi vị trí của lô, giữ nguyên lượng + giá vốn) → huỷ (đảo).
-
 use chrono::{DateTime, Duration, Utc};
 use domain::{
     entities::stock::{LotStatus, StockDocStatus},
@@ -48,17 +46,14 @@ pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã ghi sổ hãy huỷ";
 pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của phiếu nháp";
 
-/// Đồng hồ máy người dùng có thể nhanh hơn server một chút.
 const CLOCK_SKEW_MINUTES: i64 = 5;
 
-/// Khớp cột `qty NUMERIC(15, 3)`.
 const QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 3,
     int_digits: 12,
     allow_zero: false,
 };
 
-/// Thao tác đang làm — chọn thông báo khi trạng thái phiếu không cho phép.
 #[derive(Debug, Clone, Copy)]
 enum Op {
     Update,
@@ -81,7 +76,6 @@ fn wrong_status(op: Op, status: StockDocStatus) -> AppError {
     })
 }
 
-/// Loại vị trí đến được phép theo trạng thái QC của lô.
 fn allowed_destination(status: LotStatus) -> &'static str {
     match status {
         LotStatus::Quarantine => "vị trí tạm trữ",
@@ -121,7 +115,6 @@ fn rejection_reason(r: TransferLineRejection) -> String {
     }
 }
 
-/// `"Dòng 1: …; Dòng 3: …"`.
 fn lines_message(rejected: &[(i32, TransferLineRejection)]) -> String {
     rejected
         .iter()
@@ -233,7 +226,6 @@ impl<R: StockTransferRepo> StockTransferService<R> {
                 .map(new_line)
                 .collect::<Result<_, _>>()?,
         };
-        // Phiếu mới không có trạng thái cũ → không bao giờ `WrongStatus`.
         let detail = map_write(
             self.repo.create(transfer, &actor.audit_id()).await?,
             Op::Update,
@@ -246,7 +238,6 @@ impl<R: StockTransferRepo> StockTransferService<R> {
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp.
     pub async fn update(
         &self,
         _granted: Granted<StockTransferUpdate>,
@@ -270,7 +261,6 @@ impl<R: StockTransferRepo> StockTransferService<R> {
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp; xoá kèm các dòng.
     pub async fn delete(
         &self,
         _granted: Granted<StockTransferDelete>,
@@ -302,7 +292,6 @@ impl<R: StockTransferRepo> StockTransferService<R> {
         Ok(detail.into())
     }
 
-    /// Không đổi được lô của dòng; đổi đơn vị → lấy lại hệ số.
     pub async fn update_line(
         &self,
         _granted: Granted<StockTransferUpdate>,
@@ -354,7 +343,6 @@ impl<R: StockTransferRepo> StockTransferService<R> {
         Ok(())
     }
 
-    /// DRAFT → POSTED: đổi vị trí của các lô.
     pub async fn post(
         &self,
         _granted: Granted<StockTransferPost>,
@@ -370,7 +358,6 @@ impl<R: StockTransferRepo> StockTransferService<R> {
         Ok(detail.into())
     }
 
-    /// POSTED → CANCELLED: đảo bút toán (hàng ở vị trí đến phải còn nguyên).
     pub async fn cancel(
         &self,
         _granted: Granted<StockTransferPost>,
@@ -408,7 +395,6 @@ mod tests {
 
     use super::*;
 
-    /// Ghi lại dữ liệu nhận được; mọi thao tác trả `result` (mặc định `NotFound`).
     #[derive(Default)]
     struct FakeTransfers {
         created: Mutex<Vec<NewStockTransfer>>,
@@ -698,7 +684,6 @@ mod tests {
             "{m}"
         );
 
-        // Thiếu tồn: ghi sổ và huỷ báo khác nhau.
         let short = StockShortfall {
             item_code: "GLY".into(),
             lot_code: "L1".into(),

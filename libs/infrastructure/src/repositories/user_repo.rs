@@ -59,9 +59,6 @@ const INSERT_PENDING_USER: &str = r#"
               deactivated_at, created_at, updated_at
 "#;
 
-/// Chỉ gán role còn gán được; số dòng chèn < số role yêu cầu → có role vừa bị vô hiệu hoá/xoá.
-/// `FOR SHARE OF r`: nếu role đang bị xoá/vô hiệu hoá trong transaction khác thì chờ nó commit,
-/// rồi đánh giá lại điều kiện → không bao giờ gán được role vừa bị xoá. `$3` = người gán.
 const ASSIGN_ROLES: &str = r#"
     INSERT INTO user_roles (user_id, role_id, granted_by)
     SELECT $1, r.id, $3
@@ -71,7 +68,6 @@ const ASSIGN_ROLES: &str = r#"
     FOR SHARE OF r
 "#;
 
-/// User + vai trò dạng JSON, sắp theo tên vai trò. Ghép thêm WHERE / ORDER BY.
 const SELECT_USER_WITH_ROLES: &str = r#"
     SELECT u.id, u.email, u.password_hash, u.username, u.status,
            u.deactivated_at, u.created_at, u.updated_at,
@@ -103,7 +99,6 @@ const SELECT_USER_WITH_ROLES: &str = r#"
     ) av ON TRUE
 "#;
 
-/// Khoá dòng role SUPER_ADMIN: mọi thao tác quản trị có thể làm giảm số Super Admin chạy tuần tự.
 const LOCK_SUPER_ADMIN_ROLE: &str = "SELECT id FROM roles WHERE code = $1 FOR UPDATE";
 
 const HAS_SUPER_ADMIN_ROLE: &str = r#"
@@ -121,13 +116,9 @@ const COUNT_ACTIVE_SUPER_ADMINS: &str = r#"
     WHERE r.code = $1 AND u.status = 'ACTIVE' AND u.deleted_at IS NULL
 "#;
 
-/// Khoá dòng user: 2 yêu cầu xếp email cùng lúc chạy tuần tự → chỉ 1 job qua được throttle.
 const LOCK_USER_STATUS: &str =
     "SELECT status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE";
 
-/// Job cùng topic của user trong 24 giờ gần nhất: (giây kể từ job gần nhất, số job,
-/// giây tới khi job cũ nhất ra khỏi cửa sổ). Chưa có job → (NULL, 0, NULL).
-/// Outbox chỉ dọn dòng đã publish quá 7 ngày → dòng trong 24 giờ luôn còn.
 const RECENT_JOBS: &str = r#"
     SELECT EXTRACT(EPOCH FROM NOW() - max(created_at))::BIGINT,
            count(*),
@@ -137,7 +128,6 @@ const RECENT_JOBS: &str = r#"
       AND created_at > NOW() - INTERVAL '24 hours'
 "#;
 
-/// Dòng `users` (đủ cột cho entity `User`). Dùng chung trong crate, vd `password_token_repo`.
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct UserRow {
     id: uuid::Uuid,
@@ -207,7 +197,6 @@ impl TryFrom<UserWithRolesRow> for UserWithRoles {
     }
 }
 
-/// WHERE dùng chung cho câu đếm và câu lấy trang.
 fn push_user_filters(qb: &mut QueryBuilder<Postgres>, f: &UserFilter) {
     qb.push(" WHERE u.deleted_at IS NULL");
     if let Some(status) = f.status {
@@ -228,7 +217,6 @@ fn push_user_filters(qb: &mut QueryBuilder<Postgres>, f: &UserFilter) {
     }
 }
 
-/// Fragment SQL tĩnh theo danh sách trắng; luôn thêm `u.id` cùng chiều làm tiêu chí phụ.
 fn user_order_by(f: &UserFilter) -> String {
     order_by(
         &f.sort,
@@ -236,7 +224,6 @@ fn user_order_by(f: &UserFilter) -> String {
             UserSort::CreatedAt => ("u.created_at", ""),
             UserSort::UpdatedAt => ("u.updated_at", ""),
             UserSort::Email => ("lower(u.email)", ""),
-            // Chưa kích hoạt thì chưa có tên → luôn ở cuối, bất kể hướng.
             UserSort::Username => ("lower(u.username)", " NULLS LAST"),
             UserSort::Status => (
                 "CASE u.status WHEN 'ACTIVE' THEN 0 WHEN 'PENDING_PASSWORD' THEN 1 ELSE 2 END",
@@ -260,8 +247,6 @@ where
     Ok(row.map(UserWithRoles::try_from).transpose()?)
 }
 
-/// Gán `role_ids` cho user trong `tx`; có role không còn gán được → `FK_USER_ROLES_ROLE`.
-/// `actor` = `Actor::audit_id()`: uuid của người gán, hoặc "SYSTEM" → `granted_by` NULL.
 async fn assign_roles(
     tx: &mut Transaction<'_, Postgres>,
     user_id: uuid::Uuid,
@@ -288,8 +273,6 @@ async fn assign_roles(
     Ok(())
 }
 
-/// Mở đầu thao tác quản trị: khoá role SUPER_ADMIN (tuần tự hoá) rồi khoá dòng user.
-/// Trả (trạng thái hiện tại, user có đang là Super Admin hoạt động không); `None` = không tồn tại.
 async fn lock_for_admin(
     tx: &mut Transaction<'_, Postgres>,
     id: uuid::Uuid,
@@ -319,8 +302,6 @@ async fn lock_for_admin(
     Ok(Some((status, has_role && status == UserStatus::Active)))
 }
 
-/// Gọi SAU khi ghi thay đổi: user trước đó là Super Admin hoạt động mà giờ hệ thống không còn
-/// Super Admin hoạt động nào → `false` (tầng gọi bỏ transaction → rollback).
 async fn super_admin_remains(
     tx: &mut Transaction<'_, Postgres>,
     was_super_admin: bool,
@@ -336,7 +317,6 @@ async fn super_admin_remains(
     Ok(remaining > 0)
 }
 
-/// Mapping từ DB row → Domain entity
 impl TryFrom<UserRow> for User {
     type Error = DomainError;
     fn try_from(row: UserRow) -> Result<Self, Self::Error> {
@@ -392,7 +372,6 @@ impl UserRepo for PgUserRepo {
         actor: &str,
         outbox: OutboxMessage,
     ) -> Result<User, RepoError> {
-        // Lỗi ở bất kỳ bước nào → `tx` bị drop → rollback.
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
 
         let row: UserRow = sqlx::query_as(INSERT_PENDING_USER)
@@ -421,7 +400,6 @@ impl UserRepo for PgUserRepo {
         outbox: OutboxMessage,
         throttle: EmailThrottle,
     ) -> Result<UserEmailEnqueue, RepoError> {
-        // Trả về trước commit → `tx` bị drop → rollback (nhả khoá).
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
 
         let status: Option<String> = sqlx::query_scalar(LOCK_USER_STATUS)
@@ -442,8 +420,6 @@ impl UserRepo for PgUserRepo {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-        // Job do transaction khác commit sau khi transaction này bắt đầu có created_at > NOW()
-        // của ta → elapsed âm → coi như 0.
         if let Some(elapsed) = since_last
             && elapsed < throttle.min_interval_secs
         {
@@ -510,7 +486,6 @@ impl UserAdminRepo for PgUserRepo {
         patch: UserPatch,
         actor: &str,
     ) -> Result<UserChange<UserWithRoles>, RepoError> {
-        // Trả về trước commit → `tx` bị drop → rollback.
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
         let Some((_, was_super_admin)) = lock_for_admin(&mut tx, id).await? else {
             return Ok(UserChange::NotFound);
@@ -525,8 +500,6 @@ impl UserAdminRepo for PgUserRepo {
                 .map_err(map_sqlx_error)?;
         }
         if let Some(role_ids) = &patch.role_ids {
-            // Chỉ xoá vai trò bị bỏ và thêm vai trò mới: vai trò giữ nguyên không đổi người gán /
-            // thời điểm gán, và không cần còn "gán được" (vd đã ngưng sử dụng).
             sqlx::query("DELETE FROM user_roles WHERE user_id = $1 AND role_id <> ALL($2)")
                 .bind(id)
                 .bind(role_ids)
@@ -632,7 +605,6 @@ impl UserAdminRepo for PgUserRepo {
         consume_all_for_user(&mut tx, id)
             .await
             .map_err(map_sqlx_error)?;
-        // Ảnh public của user đã xoá không còn ai hiển thị → xoá object ngay.
         retire_current(&mut tx, id, 0).await?;
 
         if !super_admin_remains(&mut tx, was_super_admin).await? {
@@ -643,7 +615,6 @@ impl UserAdminRepo for PgUserRepo {
     }
 }
 
-/// User tự đổi tên (chỉ khi còn ACTIVE, chưa xoá).
 const UPDATE_OWN_USERNAME: &str = r#"
     UPDATE users SET username = $2
     WHERE id = $1 AND status = 'ACTIVE' AND deleted_at IS NULL
@@ -651,14 +622,11 @@ const UPDATE_OWN_USERNAME: &str = r#"
               deactivated_at, created_at, updated_at
 "#;
 
-/// So sánh rồi mới ghi: chỉ đổi khi hash hiện tại vẫn là hash đã kiểm tra mật khẩu cũ
-/// → 2 yêu cầu đổi song song, yêu cầu sau thấy 0 dòng và bị từ chối.
 const CHANGE_PASSWORD: &str = r#"
     UPDATE users SET password_hash = $3, password_changed_at = NOW()
     WHERE id = $1 AND password_hash = $2 AND status = 'ACTIVE' AND deleted_at IS NULL
 "#;
 
-/// Role đang ACTIVE của user (role bị vô hiệu hoá không cho quyền nào).
 const ACTIVE_ROLES_OF_USER: &str = r#"
     SELECT ro.id, ro.name, ro.code
     FROM user_roles ur
@@ -694,7 +662,6 @@ impl AccountRepo for PgUserRepo {
         keep_session: uuid::Uuid,
         outbox: OutboxMessage,
     ) -> Result<Option<Vec<uuid::Uuid>>, RepoError> {
-        // Trả về trước commit → `tx` bị drop → rollback.
         let mut tx = begin_as(&self.pool, &user_id.to_string())
             .await
             .map_err(map_sqlx_error)?;

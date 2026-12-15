@@ -1,6 +1,3 @@
-//! Công thức (BOM). Thứ tự extractor: `Require<P>` trước path/query/body → thiếu quyền nhận 403
-//! trước 400/422.
-
 use application::dto::production::{
     BomContentRequest, BomListQuery, CopyBomRequest, CreateBomRequest, ReasonRequest,
     UpdateBomRequest,
@@ -20,7 +17,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /boms?page=&page_size=&q=&item_id=&component_item_id=&production_type=&status=&submitted=&effective_on=&sort=`
 pub async fn list_boms_handler(
     State(state): State<AppState>,
     Require(granted): Require<BomView>,
@@ -29,7 +25,6 @@ pub async fn list_boms_handler(
     Ok(Json(state.bom_service.list(granted, query).await?))
 }
 
-/// `GET /boms/{id}` — đầu công thức + pha + dòng.
 pub async fn get_bom_handler(
     State(state): State<AppState>,
     Require(granted): Require<BomView>,
@@ -38,7 +33,6 @@ pub async fn get_bom_handler(
     Ok(Json(state.bom_service.get(granted, id).await?))
 }
 
-/// `POST /boms` → 201 (nháp). Nội dung sai luật pha / thành phần → 422 liệt kê từng lỗi.
 pub async fn create_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -49,7 +43,6 @@ pub async fn create_bom_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /boms/{id}` — chỉ nháp.
 pub async fn update_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -62,7 +55,6 @@ pub async fn update_bom_handler(
     ))
 }
 
-/// `PUT /boms/{id}/content` — chỉ nháp: thay toàn bộ pha + dòng.
 pub async fn replace_bom_content_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -78,7 +70,6 @@ pub async fn replace_bom_content_handler(
     ))
 }
 
-/// `DELETE /boms/{id}` — chỉ nháp → 204.
 pub async fn delete_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -89,7 +80,6 @@ pub async fn delete_bom_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /boms/{id}/submit` — gửi duyệt (thông báo người có quyền duyệt).
 pub async fn submit_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -99,7 +89,6 @@ pub async fn submit_bom_handler(
     Ok(Json(state.bom_service.submit(granted, &actor, id).await?))
 }
 
-/// `POST /boms/{id}/approve` — người duyệt khác người lập; cắt hiệu lực bản đang dùng trước.
 pub async fn approve_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -109,7 +98,6 @@ pub async fn approve_bom_handler(
     Ok(Json(state.bom_service.approve(granted, &actor, id).await?))
 }
 
-/// `POST /boms/{id}/reject {reason}` — trả lại nháp đã gửi.
 pub async fn reject_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -122,7 +110,6 @@ pub async fn reject_bom_handler(
     ))
 }
 
-/// `POST /boms/{id}/obsolete` — ngưng công thức đang dùng.
 pub async fn obsolete_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -132,7 +119,6 @@ pub async fn obsolete_bom_handler(
     Ok(Json(state.bom_service.obsolete(granted, &actor, id).await?))
 }
 
-/// `POST /boms/{id}/copy {effective_from}` → 201: version mới (nháp) cùng nội dung.
 pub async fn copy_bom_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

@@ -1,6 +1,3 @@
-//! Phiếu tồn đầu kỳ + dòng. Thứ tự extractor: `Require<P>` trước path/query/body → thiếu quyền
-//! nhận 403 trước 400/422.
-
 use application::dto::{
     stock::CancelStockDocRequest,
     stock_opening::{
@@ -25,7 +22,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /stock-openings?page=&page_size=&q=&status=&item_id=&date_from=&date_to=&sort=`
 pub async fn list_stock_openings_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockOpeningView>,
@@ -36,7 +32,6 @@ pub async fn list_stock_openings_handler(
     ))
 }
 
-/// `GET /stock-openings/{id}` — phần đầu phiếu + các dòng.
 pub async fn get_stock_opening_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockOpeningView>,
@@ -45,7 +40,6 @@ pub async fn get_stock_opening_handler(
     Ok(Json(state.stock_opening_service.get(granted, id).await?))
 }
 
-/// `POST /stock-openings` → 201 (chi tiết phiếu). Dòng sai → 422 liệt kê từng dòng.
 pub async fn create_stock_opening_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -59,7 +53,6 @@ pub async fn create_stock_opening_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /stock-openings/{id}` — `{opening_date?, notes?}`; chỉ phiếu nháp (khác → 409).
 pub async fn update_stock_opening_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -75,7 +68,6 @@ pub async fn update_stock_opening_handler(
     ))
 }
 
-/// `DELETE /stock-openings/{id}` — chỉ phiếu nháp → 204; đã ghi sổ → 409 (hãy huỷ).
 pub async fn delete_stock_opening_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -89,7 +81,6 @@ pub async fn delete_stock_opening_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /stock-openings/{id}/lines` → 201 (chi tiết phiếu). Chỉ phiếu nháp.
 pub async fn add_stock_opening_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -104,7 +95,6 @@ pub async fn add_stock_opening_line_handler(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
-/// `PATCH /stock-openings/{id}/lines/{line_id}` → chi tiết phiếu.
 pub async fn update_stock_opening_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -120,7 +110,6 @@ pub async fn update_stock_opening_line_handler(
     ))
 }
 
-/// `DELETE /stock-openings/{id}/lines/{line_id}` → 204.
 pub async fn delete_stock_opening_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -134,7 +123,6 @@ pub async fn delete_stock_opening_line_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /stock-openings/{id}/post` — DRAFT → POSTED: tạo lô, ghi tồn + giá vốn.
 pub async fn post_stock_opening_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -149,8 +137,6 @@ pub async fn post_stock_opening_handler(
     ))
 }
 
-/// `POST /stock-openings/{id}/cancel` — `{reason}`; POSTED → CANCELLED (đảo bút toán). Hàng đã
-/// xuất / chuyển bớt → 409.
 pub async fn cancel_stock_opening_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

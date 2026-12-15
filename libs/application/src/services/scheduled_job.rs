@@ -1,13 +1,3 @@
-//! Việc hằng ngày của worker (giờ VN): chuyển lô tới ngày kiểm lại sang chờ kiểm nghiệm lại +
-//! tạo thông báo cảnh báo kho + xoá thông báo cũ.
-//!
-//! Gọi [`DailyJobs::run_due`] định kỳ (vd mỗi phút). Mỗi việc chỉ chạy một lần mỗi ngày nhờ
-//! dòng `scheduled_job_runs`, kể cả khi chạy nhiều worker. Nội dung cảnh báo tính lúc worker xử
-//! lý job `notification.create`, không phải lúc lên lịch.
-//!
-//! Kiểm lại chạy ngay từ đầu ngày (không chờ giờ hẹn), và trước cảnh báo kho để cảnh báo phản
-//! ánh trạng thái mới. Xuất kho vẫn tự chặn lô tới ngày kiểm lại khi job chưa chạy.
-
 use chrono::{DateTime, Duration, Utc};
 use domain::{
     entities::scheduled_job::{DailySchedule, ScheduledJob, vn_date},
@@ -16,17 +6,12 @@ use domain::{
 
 use crate::errors::AppError;
 
-/// Số thông báo xoá mỗi câu lệnh (giữ transaction ngắn).
 const PURGE_BATCH: i64 = 1000;
 
-/// Kết quả một lần kiểm tra lịch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DailyRun {
-    /// Vừa chuyển lô tới ngày kiểm lại sang chờ kiểm nghiệm lại: số lô.
     pub retest_started: Option<u64>,
-    /// Vừa xếp job thông báo cảnh báo kho của hôm nay.
     pub stock_alert_digest: bool,
-    /// Vừa dọn thông báo cũ: số đã xoá.
     pub purged_notifications: Option<u64>,
 }
 
@@ -45,8 +30,6 @@ impl<R: ScheduledJobRepo> DailyJobs<R> {
         }
     }
 
-    /// Chạy các việc đã tới giờ mà hôm nay chưa chạy. Lỗi giữa chừng: việc chưa ghi nhận lần
-    /// chạy sẽ được thử lại ở lần gọi sau; dọn dở thì phần còn lại để hôm sau.
     pub async fn run_due(&self, now: DateTime<Utc>) -> Result<DailyRun, AppError> {
         let retest_started = self.repo.start_due_retests(vn_date(now)).await?;
         let Some(today) = self.schedule.due(now) else {
@@ -94,12 +77,9 @@ mod tests {
     #[derive(Default)]
     struct FakeRuns {
         runs: Mutex<HashSet<(&'static str, NaiveDate)>>,
-        /// Số thông báo cũ còn lại.
         old: Mutex<u64>,
         purge_before: Mutex<Vec<DateTime<Utc>>>,
-        /// Số lô tới ngày kiểm lại mỗi lần chạy.
         due_retests: u64,
-        /// Thứ tự gọi: kiểm lại phải trước cảnh báo kho.
         calls: Mutex<Vec<&'static str>>,
     }
 
@@ -143,7 +123,6 @@ mod tests {
             DailySchedule::new(NaiveTime::from_hms_opt(7, 0, 0).unwrap()),
             180,
         );
-        // 06:59 giờ VN: chưa tới giờ cảnh báo / dọn, nhưng kiểm lại chạy ngay từ đầu ngày.
         let early = Utc.with_ymd_and_hms(2026, 12, 1, 23, 59, 0).unwrap();
         assert_eq!(
             jobs.run_due(early).await.unwrap(),
@@ -153,7 +132,6 @@ mod tests {
             }
         );
 
-        // 07:00 giờ VN: kiểm lại đã chạy hôm nay; chạy cảnh báo + dọn theo lô tới hết.
         let seven = Utc.with_ymd_and_hms(2026, 12, 2, 0, 0, 0).unwrap();
         assert_eq!(
             jobs.run_due(seven).await.unwrap(),
@@ -163,7 +141,6 @@ mod tests {
                 purged_notifications: Some(2500),
             }
         );
-        // Kiểm lại luôn được gọi trước cảnh báo kho.
         assert_eq!(
             *jobs.repo.calls.lock().unwrap(),
             ["retest", "retest", "digest"]
@@ -174,11 +151,9 @@ mod tests {
             seven - Duration::days(180)
         );
 
-        // Cùng ngày (worker khởi động lại, hay worker khác): không chạy nữa.
         let later = Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap();
         assert_eq!(jobs.run_due(later).await.unwrap(), DailyRun::default());
 
-        // Hôm sau chạy lại.
         let tomorrow = Utc.with_ymd_and_hms(2026, 12, 3, 1, 0, 0).unwrap();
         assert_eq!(
             jobs.run_due(tomorrow).await.unwrap(),

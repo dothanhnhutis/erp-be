@@ -4,10 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Worker nền: relay outbox → RabbitMQ và xử lý job (gửi email kích hoạt...).
-#   dev : cargo run -p erp-worker
-#   prod: cargo build -p erp-worker --release
-
 [dependencies]
 shared.workspace = true
 domain.workspace = true

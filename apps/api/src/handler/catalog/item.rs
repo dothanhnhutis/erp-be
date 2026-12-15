@@ -1,5 +1,3 @@
-//! Hàng hoá + quy đổi. Thứ tự extractor: `Require<P>` trước path/query/body → thiếu quyền nhận 403 trước 400/422.
-
 use application::dto::item::{
     CreateItemRequest, ItemListQuery, PutConversionRequest, UpdateItemRequest,
 };
@@ -18,7 +16,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /items?page=&page_size=&q=&item_type=&base_uom_id=&is_lot_managed=&requires_qc=&is_stock_tracked=&is_active=&sort=`
 pub async fn list_items_handler(
     State(state): State<AppState>,
     Require(granted): Require<ItemView>,
@@ -27,7 +24,6 @@ pub async fn list_items_handler(
     Ok(Json(state.item_service.list(granted, query).await?))
 }
 
-/// `GET /items/{id}` — kèm `units`: mọi đơn vị nhập số lượng được, với hệ số về đơn vị chính.
 pub async fn get_item_handler(
     State(state): State<AppState>,
     Require(granted): Require<ItemView>,
@@ -36,9 +32,6 @@ pub async fn get_item_handler(
     Ok(Json(state.item_service.get(granted, id).await?))
 }
 
-/// `POST /items` → 201. Đơn vị chính không tồn tại → 422; đang tắt → 409.
-/// `is_stock_tracked: false` (vd nước RO tự sản xuất): không lô, không kiểm nhập, không mua; không
-/// đổi được sau khi tạo.
 pub async fn create_item_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -49,9 +42,6 @@ pub async fn create_item_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /items/{id}` — `{code?, name?, alias?, item_type?, is_lot_managed?, requires_qc?,
-/// is_active?}`. Không đổi được đơn vị chính và `is_stock_tracked`; bật lô / kiểm nhập cho hàng
-/// không quản lý tồn kho → 422.
 pub async fn update_item_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -64,7 +54,6 @@ pub async fn update_item_handler(
     ))
 }
 
-/// `DELETE /items/{id}` — xoá thật kèm quy đổi → 204; đã được sử dụng → 409.
 pub async fn delete_item_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -75,8 +64,6 @@ pub async fn delete_item_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `PUT /items/{id}/conversions/{uom_id}` — `{factor_to_base}`: thêm → 201, sửa hệ số → 200.
-/// Đơn vị cùng nhóm với đơn vị chính (tự quy đổi) / chính là đơn vị chính → 422.
 pub async fn put_conversion_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -96,7 +83,6 @@ pub async fn put_conversion_handler(
     Ok((status, Json(conversion)))
 }
 
-/// `DELETE /items/{id}/conversions/{uom_id}` → 204.
 pub async fn delete_conversion_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

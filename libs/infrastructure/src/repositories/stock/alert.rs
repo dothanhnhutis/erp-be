@@ -1,10 +1,3 @@
-//! Cảnh báo kho (chỉ đọc): lô sắp / đã hết hạn, lô đến ngày kiểm lại, hàng dưới tồn tối thiểu.
-//!
-//! - Chỉ lô còn tồn (> 0), tồn lọc theo kho nếu có `location_id`.
-//! - Hạn dùng của lô tự sản xuất, không thì của lô NCC; hết hạn TỪ ngày đó; ngày theo giờ VN.
-//! - Tồn thấp: phần đã giữ cho lệnh sản xuất không còn là tồn dùng được.
-//! - Các hàm `pub(crate)` dùng chung cho API và cho thông báo cảnh báo hằng ngày.
-
 use std::{collections::HashMap, sync::LazyLock};
 
 use domain::{
@@ -36,7 +29,6 @@ use super::{
 };
 use crate::{persistence::error::map_sqlx_error, repositories::catalog::count};
 
-/// Tồn còn > 0 theo lô, trong kho `$1` (NULL = mọi kho).
 const STOCK_BY_LOT: &str = "stk AS ( \
      SELECT sbal.lot_id, sum(sbal.qty_base) AS qty_base \
      FROM stock_balances sbal \
@@ -45,8 +37,6 @@ const STOCK_BY_LOT: &str = "stk AS ( \
      WHERE sbal.qty_base > 0 AND ($1::UUID IS NULL OR z.location_id = $1) \
      GROUP BY sbal.lot_id)";
 
-/// `$2` ngưỡng theo tham số, `$3` mặc định, `$4` loại hàng, `$5` hàng, `$6` trạng thái lô,
-/// `$7` chỉ đã hết hạn (TRUE) / chỉ chưa hết (FALSE) / cả hai (NULL).
 static EXPIRING_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH {STOCK_BY_LOT}, \
@@ -87,8 +77,6 @@ static SELECT_EXPIRING: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `$2` ngưỡng theo tham số, `$3` mặc định, `$4` loại hàng, `$5` hàng. Lô đã duyệt sắp / tới ngày
-/// kiểm lại + lô đang chờ kiểm nghiệm lại (nhắc tới khi QC kết luận).
 static RETEST_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH {STOCK_BY_LOT} \
@@ -121,9 +109,6 @@ static SELECT_RETEST: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `$1` kho (chỉ lọc tồn), `$2` loại hàng. Tồn dùng được: lô đã duyệt / chờ QC (cả chờ kiểm
-/// nghiệm lại) còn hạn. PO đang
-/// về: dòng của PO đã xác nhận / nhận một phần, phần chưa nhận.
 static LOW_STOCK_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH stk AS ( \
@@ -179,7 +164,6 @@ static SELECT_LOW_STOCK: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Tồn theo vị trí của các lô `$1`, trong kho `$2` (NULL = mọi kho).
 static SELECT_BALANCES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT sbal.lot_id, sbal.qty_base, round(sbal.qty_base * l.unit_cost_vnd, 2) AS value_vnd, \
@@ -254,7 +238,6 @@ struct BalanceRow {
     bin: BinCols,
 }
 
-/// Tồn theo vị trí, gom theo lô.
 async fn balances(
     pool: &PgPool,
     lot_ids: &[Uuid],
@@ -464,8 +447,6 @@ pub(crate) async fn counts(
     })
 }
 
-/// Dữ kiện thông báo cảnh báo hằng ngày: số đếm + tối đa `per_group` dòng đầu mỗi nhóm. `None`
-/// nếu không có cảnh báo nào.
 pub(crate) async fn digest(
     pool: &PgPool,
     settings: AlertSettings,

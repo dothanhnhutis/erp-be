@@ -1,5 +1,3 @@
-//! Lịch chạy hằng ngày của worker: khoá theo dòng `scheduled_job_runs (job, run_date)`.
-
 use domain::{
     entities::{
         notification::{NotificationEntity, NotificationType},
@@ -22,10 +20,6 @@ use crate::{
 
 const SYSTEM_ACTOR: &str = "SYSTEM";
 
-/// Lô đã duyệt tới ngày kiểm lại hoặc tới hạn dùng (`$1` = ngày chạy, giờ VN) → chờ kiểm
-/// nghiệm lại; mỗi lô một dòng hồ sơ QC, người = hệ thống (NULL). Hạn dùng hiệu lực: của lô (tự
-/// sản xuất / đã gia hạn), không thì của lô NCC. Các dòng cùng transaction có cùng `created_at` —
-/// thông báo gộp tìm lại cả lần chạy từ id một dòng. Trả id các dòng hồ sơ.
 const START_DUE_RETESTS: &str = r#"
     WITH due AS (
         SELECT l.id, COALESCE(l.expiry_date, vl.expiry_date) AS expiry, l.retest_date
@@ -50,7 +44,6 @@ const START_DUE_RETESTS: &str = r#"
     RETURNING id
 "#;
 
-/// Chèn dòng lần chạy; `false` = đã có (worker khác / lần trước đã chạy hôm nay).
 async fn insert_run(
     conn: &mut PgConnection,
     job: ScheduledJob,
@@ -88,7 +81,6 @@ impl ScheduledJobRepo for PgScheduledJobRepo {
         if !insert_run(&mut tx, ScheduledJob::StockAlertDigest, run_date).await? {
             return Ok(false);
         }
-        // "Chứng từ" của thông báo = lần chạy này (không có bảng riêng, chỉ cần id duy nhất).
         notification::enqueue(
             &mut tx,
             &CreateNotificationJob::new(
@@ -115,7 +107,6 @@ impl ScheduledJobRepo for PgScheduledJobRepo {
             .fetch_all(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
-        // "Chứng từ" của thông báo gộp = một dòng hồ sơ QC của lần chạy.
         if let Some(first) = events.iter().min() {
             notification::enqueue(
                 &mut tx,
@@ -142,7 +133,6 @@ impl ScheduledJobRepo for PgScheduledJobRepo {
         before: DateTime<Utc>,
         limit: i64,
     ) -> Result<u64, RepoError> {
-        // Người nhận xoá theo (ON DELETE CASCADE). Bảng không audit.
         let deleted = sqlx::query(
             "DELETE FROM notifications WHERE id IN ( \
                  SELECT id FROM notifications WHERE created_at < $1 \

@@ -1,9 +1,3 @@
-//! Ảnh đại diện của user (bucket public).
-//!
-//! Upload: xử lý ảnh (CPU, giới hạn số ảnh xử lý cùng lúc) → đưa 2 object lên storage → ghi DB
-//! (repo xoá mềm ảnh cũ và hẹn giờ xoá object cũ trong cùng transaction). Ghi DB thất bại →
-//! xoá ngay 2 object vừa upload để không để lại file mồ côi.
-
 use domain::{
     repositories::{AvatarRef, AvatarRepo, NewAvatar},
     storage::ObjectStorage,
@@ -21,15 +15,12 @@ use crate::{
     },
 };
 
-/// Kích thước file upload tối đa (API chặn body lớn hơn trước khi tới đây).
 pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
 pub const AVATAR_NOT_FOUND: &str = "Bạn chưa có ảnh đại diện";
 pub const FILE_TOO_LARGE: &str = "Ảnh tối đa 5 MB";
 pub const ACCOUNT_INACTIVE: &str = "Tài khoản không còn hoạt động";
 const STORAGE_FAILED: &str = "Không lưu được ảnh, vui lòng thử lại sau";
-/// Key không bao giờ bị ghi đè (đổi ảnh = key mới) → cache vĩnh viễn ở trình duyệt / CDN.
 pub const CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
-/// Số ảnh được xử lý cùng lúc: upload dồn dập không chiếm hết CPU của API.
 const MAX_CONCURRENT_PROCESSING: usize = 2;
 
 pub struct AvatarService<AR, ST>
@@ -40,7 +31,6 @@ where
     repo: AR,
     storage: ST,
     urls: PublicUrls,
-    /// Hẹn giờ xoá object ảnh cũ (giây) — client đang giữ URL cũ vẫn hiện được ảnh.
     cleanup_delay_secs: u32,
     processing: Semaphore,
 }
@@ -68,7 +58,6 @@ where
             .map(|a| AvatarResponse::new(&a, &self.urls)))
     }
 
-    /// `PUT /users/me/avatar`
     pub async fn upload(
         &self,
         user_id: Uuid,
@@ -133,7 +122,6 @@ where
         }
     }
 
-    /// `DELETE /users/me/avatar`
     pub async fn remove(&self, user_id: Uuid) -> Result<(), AppError> {
         if !self.repo.remove(user_id, self.cleanup_delay_secs).await? {
             return Err(AppError::NotFound(AVATAR_NOT_FOUND.into()));
@@ -142,7 +130,6 @@ where
         Ok(())
     }
 
-    /// Xoá object vừa upload nhưng không dùng được (best-effort; lỗi chỉ ghi log).
     async fn discard(&self, keys: &[String]) {
         if let Err(e) = self.storage.delete_public(keys).await {
             tracing::warn!(?keys, "không xoá được object avatar mồ côi: {e}");
@@ -170,7 +157,6 @@ mod tests {
     struct FakeStorage {
         objects: Mutex<Vec<(String, &'static str, &'static str)>>,
         deleted: Mutex<Vec<String>>,
-        /// Ghi object có key chứa chuỗi này → lỗi.
         fail_on: Option<&'static str>,
     }
 
@@ -218,7 +204,6 @@ mod tests {
         }
     }
 
-    /// `outcome`: kết quả `replace` (Err = DB lỗi).
     struct FakeRepo {
         outcome: Result<bool, ()>,
         replaced: Mutex<Vec<NewAvatar>>,

@@ -45,7 +45,6 @@ pub const INVALID_REORDER_QTY: &str =
 pub const INVALID_EXPIRY_WARNING_DAYS: &str = "Số ngày cảnh báo hạn dùng phải từ 1 đến 3650";
 pub const INVALID_SHELF_LIFE: &str = "Số tháng hạn dùng phải từ 1 đến 600";
 
-/// Khớp `NUMERIC(18, 6)` của mức tồn, phải > 0.
 const STOCK_LEVEL_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 6,
     int_digits: 12,
@@ -76,11 +75,8 @@ fn check_shelf_life(months: i32) -> Result<i32, AppError> {
     }
 }
 
-/// Hàng hoá và bảng quy đổi của nó. Đơn vị chính không đổi sau khi tạo: tồn kho và chứng từ
-/// đều lưu theo đơn vị này.
 pub struct ItemService<R: ItemRepo> {
     repo: R,
-    /// Dựng URL ảnh chính (bucket public).
     urls: PublicUrls,
 }
 
@@ -107,7 +103,6 @@ impl<R: ItemRepo> ItemService<R> {
         ))
     }
 
-    /// Kèm `units`: mọi đơn vị nhập số lượng được cho hàng hoá này.
     pub async fn get(
         &self,
         _granted: Granted<ItemView>,
@@ -127,7 +122,6 @@ impl<R: ItemRepo> ItemService<R> {
         req: CreateItemRequest,
     ) -> Result<ItemResponse, AppError> {
         let is_stock_tracked = req.is_stock_tracked.unwrap_or(true);
-        // Không nhập kho (vd nước RO) → không có lô, không kiểm nhập: mặc định tắt, gửi bật → 422.
         let (is_lot_managed, requires_qc) = if is_stock_tracked {
             (
                 req.is_lot_managed.unwrap_or(true),
@@ -163,7 +157,6 @@ impl<R: ItemRepo> ItemService<R> {
         };
         let record = match self.repo.create(item, &actor.audit_id()).await? {
             ItemCreate::Done(record) => *record,
-            // Đơn vị chính nằm trong body → lỗi dữ liệu gửi lên.
             ItemCreate::UomNotFound => {
                 return Err(AppError::Validation(BASE_UOM_NOT_FOUND.into()));
             }
@@ -191,7 +184,6 @@ impl<R: ItemRepo> ItemService<R> {
                 .as_deref()
                 .map(|n| normalize_name(n, ITEM_NAME_MAX_CHARS, ITEM_NAME_REQUIRED))
                 .transpose()?,
-            // "" → xoá tên gọi khác.
             alias: req.alias.as_deref().map(normalize_optional_text),
             item_type: req.item_type,
             is_lot_managed: req.is_lot_managed,
@@ -238,7 +230,6 @@ impl<R: ItemRepo> ItemService<R> {
         Ok(ItemResponse::new(record, &self.urls))
     }
 
-    /// Xoá kèm các dòng quy đổi, danh sách NCC, ảnh và tài liệu (object xoá sau qua job).
     pub async fn delete(
         &self,
         _granted: Granted<ItemDelete>,
@@ -254,7 +245,6 @@ impl<R: ItemRepo> ItemService<R> {
         Ok(())
     }
 
-    /// Thêm hoặc sửa hệ số quy đổi. Trả về `(dòng quy đổi, có_thêm_mới)`.
     pub async fn put_conversion(
         &self,
         _granted: Granted<ItemUpdate>,
@@ -548,13 +538,11 @@ mod tests {
                 Err(AppError::Validation(m)) if m == message
             ));
         }
-        // Hàng không quản lý tồn kho (nước RO) không có mức tồn.
         assert!(matches!(
             svc.create(grant(), &Actor::System, create(false, Some("10"), None)).await,
             Err(AppError::Validation(m)) if m == UNTRACKED_NO_STOCK_LEVELS
         ));
 
-        // PATCH: `null` = bỏ đặt; chỉ đổi mức tồn vẫn là một thay đổi.
         let patch: UpdateItemRequest = serde_json::from_value(serde_json::json!({
             "min_stock_qty_base": null,
             "reorder_qty_base": "100",

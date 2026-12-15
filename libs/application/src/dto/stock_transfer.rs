@@ -1,11 +1,3 @@
-//! Phiếu chuyển kho (`/stock-transfers`, `/stock-transfers/{id}/lines/{line_id}`).
-//!
-//! - Mỗi dòng: lô + vị trí đi + vị trí đến + số lượng (đơn vị vắng → đơn vị chính của hàng).
-//!   Hàng lấy theo lô.
-//! - Vị trí đến hợp trạng thái QC của lô: chờ QC → tạm trữ; đã duyệt → bảo quản; không đạt →
-//!   hàng trả về / loại bỏ. Kiểm lại lúc ghi sổ theo trạng thái lô lúc đó.
-//! - PATCH: trường vắng mặt = giữ nguyên; văn bản `""` = xoá.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -29,27 +21,20 @@ use crate::dto::{
     stock::{LotSummaryResponse, StockBinResponse},
 };
 
-/// `GET /stock-transfers?page=&page_size=&q=&status=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct StockTransferListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số phiếu, lý do, ghi chú.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<StockDocStatus>,
-    /// Chỉ phiếu có dòng của hàng / lô này.
     pub item_id: Option<Uuid>,
     pub lot_id: Option<Uuid>,
-    /// Chỉ phiếu có dòng đi hoặc đến kho này.
     pub location_id: Option<Uuid>,
-    /// `YYYY-MM-DD` (ngày chuyển, giờ Việt Nam), tính cả 2 đầu.
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
-    /// Cột: `status` (mặc định asc), `transfer_number` | `transferred_at` | `created_at` |
-    /// `updated_at` (mặc định desc). Vắng mặt → `transferred_at:desc,transfer_number:desc`.
     pub sort: Option<SortParam<StockTransferSort>>,
 }
 
@@ -79,9 +64,6 @@ impl StockTransferListQuery {
     }
 }
 
-// ---------------------------------------------------------------- request
-
-/// Một dòng chuyển. `uom_id` vắng → đơn vị chính của hàng.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct TransferLineRequest {
@@ -94,8 +76,6 @@ pub struct TransferLineRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /stock-transfers`. `transferred_at` vắng → lúc tạo phiếu; không được sau hiện tại.
-/// `lines` có thể rỗng (thêm sau); tối đa 500 dòng mỗi lần gửi.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateStockTransferRequest {
@@ -109,7 +89,6 @@ pub struct CreateStockTransferRequest {
     pub lines: Vec<TransferLineRequest>,
 }
 
-/// `PATCH /stock-transfers/{id}` (chỉ phiếu nháp).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateStockTransferRequest {
@@ -120,7 +99,6 @@ pub struct UpdateStockTransferRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /stock-transfers/{id}/lines/{line_id}`. Không đổi được lô của dòng (xoá rồi thêm lại).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateTransferLineRequest {
@@ -132,9 +110,6 @@ pub struct UpdateTransferLineRequest {
     pub notes: Option<String>,
 }
 
-// ---------------------------------------------------------------- response
-
-/// Phần đầu phiếu (danh sách, và phần trên của chi tiết).
 #[derive(Debug, Serialize)]
 pub struct StockTransferResponse {
     pub id: Uuid,
@@ -186,11 +161,9 @@ pub struct StockTransferLineResponse {
     pub id: Uuid,
     pub line_no: i32,
     pub item: ItemRefResponse,
-    /// Trạng thái QC hiện tại của lô.
     pub lot: LotSummaryResponse,
     pub from_bin: StockBinResponse,
     pub to_bin: StockBinResponse,
-    /// Đơn vị chuyển; mã / tên / hệ số là bản chụp lúc ghi dòng.
     pub uom_id: Uuid,
     pub uom_code: String,
     pub uom_name: String,
@@ -226,7 +199,6 @@ impl From<StockTransferLineRecord> for StockTransferLineResponse {
     }
 }
 
-/// `GET /stock-transfers/{id}`: phần đầu phiếu + các dòng theo `line_no`.
 #[derive(Debug, Serialize)]
 pub struct StockTransferDetailResponse {
     #[serde(flatten)]
@@ -281,7 +253,6 @@ mod tests {
             serde_json::from_value::<CreateStockTransferRequest>(json!({"status": "POSTED"}))
                 .is_err()
         );
-        // Không đổi được lô / hàng của dòng.
         for field in ["lot_id", "item_id"] {
             assert!(
                 serde_json::from_value::<UpdateTransferLineRequest>(

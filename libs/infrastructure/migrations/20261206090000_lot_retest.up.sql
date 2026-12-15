@@ -1,17 +1,3 @@
--- ==========================================================
--- LÔ CHỜ KIỂM NGHIỆM LẠI (RETEST)
---
--- - lots.status thêm RETEST: lô đã duyệt tới ngày kiểm lại (worker tự chuyển, job `lot.retest`
---   chạy từ đầu ngày giờ VN) hoặc QC chủ động kiểm lại (`POST /lots/{id}/retest`). Lô nằm
---   nguyên vị trí bảo quản, khoá bằng trạng thái: không xuất sản xuất / bán, không giữ cho lệnh
---   SX; xuất mẫu QC / trả NCC / huỷ vẫn được. QC duyệt (kèm ngày kiểm lại mới) hoặc loại.
---   Không có khu / loại vị trí riêng: chuyển kho lô RETEST chỉ tới vị trí bảo quản hoặc tạm trữ.
--- - Tồn đầu kỳ không khai được RETEST (CHECK của stock_opening_lines giữ nguyên).
--- - lot_status_events.created_by cho phép NULL = hệ thống (worker tự chuyển). Các dòng của một
---   lần chạy có cùng created_at (cùng transaction) — thông báo gộp tìm lại theo đó.
--- - Thông báo LOT_RETEST_DUE: một lô (QC bấm kiểm lại, chứng từ LOT) hoặc gộp mỗi ngày (chứng
---   từ STOCK_ALERT = một dòng hồ sơ QC của lần chạy).
--- ==========================================================
 ALTER TABLE lots
 DROP CONSTRAINT IF EXISTS chk_lots_status;
 
@@ -35,12 +21,10 @@ ADD CONSTRAINT chk_lot_status_events_to_status CHECK (
     to_status IN ('QUARANTINE', 'RELEASED', 'REJECTED', 'RETEST')
 );
 
--- NULL = hệ thống.
 ALTER TABLE lot_status_events
 ALTER COLUMN created_by
 DROP NOT NULL;
 
--- Thông báo gộp của lần chạy tìm các dòng hệ thống theo created_at.
 CREATE INDEX IF NOT EXISTS idx_lot_status_events_system ON lot_status_events (created_at)
 WHERE
     created_by IS NULL;
@@ -57,9 +41,6 @@ ADD CONSTRAINT chk_label_prints_lot_status CHECK (
     )
 );
 
--- ==========================================================
--- Việc định kỳ mới
--- ==========================================================
 ALTER TABLE scheduled_job_runs
 DROP CONSTRAINT IF EXISTS chk_scheduled_job_runs_job;
 
@@ -70,9 +51,6 @@ ADD CONSTRAINT chk_scheduled_job_runs_job CHECK (
 
 COMMENT ON COLUMN scheduled_job_runs.job IS 'stock_alert.digest | notification.purge | lot.retest';
 
--- ==========================================================
--- Loại thông báo mới
--- ==========================================================
 ALTER TABLE notifications
 DROP CONSTRAINT IF EXISTS chk_notifications_type;
 
@@ -115,9 +93,6 @@ ADD CONSTRAINT chk_notification_preferences_type CHECK (
     )
 );
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

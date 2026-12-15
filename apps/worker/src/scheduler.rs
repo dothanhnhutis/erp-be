@@ -1,10 +1,3 @@
-//! Lịch chạy hằng ngày (giờ VN): lô tới ngày kiểm lại → chờ kiểm nghiệm lại, thông báo cảnh báo
-//! kho, dọn thông báo cũ.
-//!
-//! Chạy riêng, ngoài phiên RabbitMQ: chỉ ghi Postgres (job nằm trong outbox), nên RabbitMQ mất
-//! kết nối vẫn lên lịch được. Kiểm mỗi phút; mỗi việc chỉ chạy một lần mỗi ngày nhờ bảng
-//! `scheduled_job_runs`, kể cả khi chạy nhiều worker.
-
 use std::time::Duration;
 
 use application::services::scheduled_job::DailyJobs;
@@ -32,7 +25,6 @@ pub async fn run(jobs: DailyJobs<PgScheduledJobRepo>, mut shutdown: watch::Recei
                     tracing::info!(deleted, "đã dọn thông báo cũ");
                 }
             }
-            // Việc chưa ghi nhận lần chạy sẽ thử lại ở lượt sau.
             Err(e) => tracing::warn!("lịch chạy hằng ngày lỗi: {e}; thử lại sau {TICK:?}"),
         }
         tokio::select! {

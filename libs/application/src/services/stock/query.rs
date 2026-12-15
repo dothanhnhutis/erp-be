@@ -1,5 +1,3 @@
-//! Tra cứu tồn hiện tại, sổ kho, thẻ kho, báo cáo nhập – xuất – tồn (chỉ đọc).
-
 use domain::{
     permissions::StockView,
     repositories::stock::{StockCardQuery, StockQueryRepo, StockScope},
@@ -30,7 +28,6 @@ impl<R: StockQueryRepo> StockQueryService<R> {
         Self { repo }
     }
 
-    /// `GET /stock/balances`
     pub async fn balances(
         &self,
         _granted: Granted<StockView>,
@@ -45,7 +42,6 @@ impl<R: StockQueryRepo> StockQueryService<R> {
         ))
     }
 
-    /// `GET /stock/movements`
     pub async fn movements(
         &self,
         _granted: Granted<StockView>,
@@ -61,7 +57,6 @@ impl<R: StockQueryRepo> StockQueryService<R> {
         ))
     }
 
-    /// `GET /stock/items/{item_id}/card`
     pub async fn stock_card(
         &self,
         _granted: Granted<StockView>,
@@ -84,8 +79,6 @@ impl<R: StockQueryRepo> StockQueryService<R> {
         Ok(StockCardResponse::new(card, params.from, params.to, page))
     }
 
-    /// `GET /lots/{id}/movements`: thẻ kho của riêng lô, từ ngày có bút toán đầu tiên tới hôm
-    /// nay (giờ Việt Nam).
     pub async fn lot_movements(
         &self,
         _granted: Granted<StockView>,
@@ -116,7 +109,6 @@ impl<R: StockQueryRepo> StockQueryService<R> {
         Ok(StockCardResponse::new(card, span.first_date, to, page))
     }
 
-    /// `GET /stock/summary`
     pub async fn summary(
         &self,
         _granted: Granted<StockView>,

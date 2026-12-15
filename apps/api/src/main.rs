@@ -22,7 +22,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     tracing_subscriber::registry()
         .with(EnvFilter::new(&config.log_filter))
-        .with(fmt::layer().json().flatten_event(true)) // flatten giúp đẩy các field tùy biến ra ngoài layer gốc của JSON
+        .with(fmt::layer().json().flatten_event(true))
         .init();
 
     if config.app_env.is_production() && config.trusted_proxies.is_empty() {
@@ -51,7 +51,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    // Ngừng nhận kết nối mới, chờ request đang chạy xong; stream SSE tự đóng theo cùng tín hiệu.
     .with_graceful_shutdown(async move {
         let _ = stop.wait_for(|s| *s).await;
     })
@@ -60,7 +59,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// `true` khi nhận Ctrl-C / SIGTERM.
 fn shutdown_signal() -> watch::Receiver<bool> {
     let (tx, rx) = watch::channel(false);
     tokio::spawn(async move {

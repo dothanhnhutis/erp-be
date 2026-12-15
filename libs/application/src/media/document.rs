@@ -1,21 +1,7 @@
-//! Nhận dạng tài liệu upload (MSDS, TDS...) từ nội dung file, không tin tên / `Content-Type`
-//! client gửi. Chỉ nhận PDF và Word (.docx, .doc); từ chối file Word có macro.
-//!
-//! - PDF: bắt đầu bằng `%PDF-`.
-//! - DOCX (ZIP): có entry `word/document.xml`; có `word/vbaProject.bin` = .docm (macro).
-//! - DOC (OLE / Compound File): có stream `WordDocument`; có storage `Macros` = có macro.
-//!   Excel / PowerPoint (cũng là OLE) không có `WordDocument` → bị từ chối.
-//!
-//! Tên entry trong ZIP không nén (header và central directory) nên tìm thẳng theo byte. Với OLE
-//! thì dò các directory entry 128 byte (luôn nằm ở offset chia hết cho 128) thay vì đọc FAT.
-//! Quét cả file (tới 20 MB) → gọi trong `spawn_blocking`.
-
-/// Dung lượng tối đa của một tài liệu.
 pub const MAX_DOCUMENT_BYTES: usize = 20 * 1024 * 1024;
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const OLE_MAGIC: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-/// Header OLE chiếm 512 byte đầu; directory entry nằm trong các sector sau đó.
 const OLE_HEADER: usize = 512;
 const OLE_DIR_ENTRY: usize = 128;
 const OLE_STORAGE: u8 = 1;
@@ -47,12 +33,10 @@ impl DocumentKind {
         }
     }
 
-    /// PDF xem ngay trên trình duyệt; Word thì tải về.
     pub fn opens_inline(self) -> bool {
         self == DocumentKind::Pdf
     }
 
-    /// Theo MIME đã lưu trong `files.mime_type`.
     pub fn from_mime_type(mime: &str) -> Option<Self> {
         [DocumentKind::Pdf, DocumentKind::Docx, DocumentKind::Doc]
             .into_iter()
@@ -97,8 +81,6 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Directory entry OLE: tên UTF-16LE (64 byte, đệm 0), độ dài tên tính byte kể cả ký tự kết
-/// thúc (u16 ở offset 64), loại entry (offset 66).
 fn has_ole_entry(bytes: &[u8], name: &str, kind: u8) -> bool {
     let mut encoded: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let name_len = (encoded.len() + 2) as u16;
@@ -117,7 +99,6 @@ fn has_ole_entry(bytes: &[u8], name: &str, kind: u8) -> bool {
 pub(crate) mod tests {
     use super::*;
 
-    /// ZIP giả: chỉ cần magic + tên entry (detect không giải nén).
     pub(crate) fn docx(extra_entries: &[&str]) -> Vec<u8> {
         let mut out = b"PK\x03\x04\x14\x00\x00\x00[Content_Types].xml...".to_vec();
         for name in ["word/document.xml"].iter().chain(extra_entries) {
@@ -128,7 +109,6 @@ pub(crate) mod tests {
         out
     }
 
-    /// File OLE giả: header 512 byte + 1 sector directory gồm các entry `(tên, loại)`.
     pub(crate) fn ole(entries: &[(&str, u8)]) -> Vec<u8> {
         let mut out = OLE_MAGIC.to_vec();
         out.resize(OLE_HEADER, 0);
@@ -180,7 +160,6 @@ pub(crate) mod tests {
 
     #[test]
     fn rejects_other_files() {
-        // Excel (OLE không có WordDocument), xlsx / zip thường, ảnh, HTML, file rỗng.
         assert_eq!(
             detect(&ole(&[("Workbook", OLE_STREAM)])),
             Err(DocumentError::Unsupported)
@@ -197,7 +176,6 @@ pub(crate) mod tests {
         ] {
             assert_eq!(detect(bad), Err(DocumentError::Unsupported));
         }
-        // Chữ "WordDocument" nằm trong nội dung (không đúng cấu trúc entry) không được tính.
         let mut fake = OLE_MAGIC.to_vec();
         fake.resize(OLE_HEADER, 0);
         fake.extend("WordDocument".encode_utf16().flat_map(u16::to_le_bytes));

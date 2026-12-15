@@ -1,23 +1,16 @@
-//! Đọc/ghi `outbox_events` cho relay của erp-worker.
-//! Phía ghi (cùng transaction nghiệp vụ) nằm trong từng repo, vd `PgUserRepo::create_pending`,
-//! và đều đi qua [`insert`].
-
 use domain::outbox::OutboxMessage;
 use sqlx::{PgPool, Postgres, Transaction, types::uuid::Uuid};
 
-/// Kênh `LISTEN` — trigger `trg_outbox_events_notify` gửi `NOTIFY` khi có event mới.
 pub const NOTIFY_CHANNEL: &str = "outbox_events";
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct OutboxRow {
     pub id: Uuid,
     pub topic: String,
-    /// JSON dạng text, publish nguyên văn làm body message.
     pub payload: String,
     pub attempts: i32,
 }
 
-/// Ghi một event trong transaction nghiệp vụ `tx` → commit cùng dữ liệu, hoặc rollback cùng.
 pub(crate) async fn insert(
     tx: &mut Transaction<'_, Postgres>,
     message: &OutboxMessage,
@@ -25,7 +18,6 @@ pub(crate) async fn insert(
     insert_at(tx, message, 0).await
 }
 
-/// Như [`insert`], nhưng relay chỉ publish sau `delay_secs` giây (`available_at`).
 pub(crate) async fn insert_at(
     tx: &mut Transaction<'_, Postgres>,
     message: &OutboxMessage,
@@ -43,8 +35,6 @@ pub(crate) async fn insert_at(
     Ok(())
 }
 
-/// Lấy các event đến hạn và KHOÁ chúng trong `tx` đến khi commit.
-/// `SKIP LOCKED` → nhiều worker chạy song song không publish trùng.
 pub async fn fetch_due(
     tx: &mut Transaction<'_, Postgres>,
     limit: i64,
@@ -75,7 +65,6 @@ pub async fn mark_published(
     Ok(())
 }
 
-/// Publish lỗi → tăng `attempts`, hoãn lại theo backoff mũ: 2, 4, 8... tối đa 300 giây.
 pub async fn mark_failed(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -97,7 +86,6 @@ pub async fn mark_failed(
     Ok(())
 }
 
-/// Xoá event đã publish quá `older_than_days` ngày. Trả số dòng đã xoá.
 pub async fn purge_published(pool: &PgPool, older_than_days: i32) -> Result<u64, sqlx::Error> {
     let done = sqlx::query(
         "DELETE FROM outbox_events WHERE published_at < NOW() - make_interval(days => $1)",

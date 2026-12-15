@@ -1,11 +1,3 @@
-//! Bộ ghi sổ kho dùng chung cho mọi chứng từ: khoá vị trí, tạo lô, ghi bút toán, đảo bút toán.
-//!
-//! - Chỉ chạy trong transaction của chứng từ, sau khi đã khoá đầu phiếu `FOR UPDATE`.
-//! - Thứ tự khoá (không deadlock giữa các chứng từ): đầu phiếu → hàng hoá → vị trí (theo id)
-//!   → lô (theo id) → tồn (theo lô, vị trí). Phiếu kiểm kê khoá vị trí `FOR UPDATE` lúc bắt
-//!   đầu đếm, nên ghi sổ và bắt đầu đếm trên cùng vị trí chạy nối tiếp nhau.
-//! - Tồn (`stock_balances`) do trigger của sổ kho cộng; trừ quá tồn → `chk_stock_balances_qty`.
-
 use std::{collections::HashMap, str::FromStr};
 
 use domain::{
@@ -27,35 +19,22 @@ use sqlx::{
 
 use crate::{persistence::error::map_sqlx_error, postgres::doc_number::next_document_number};
 
-/// Loại chứng từ cấp mã lô nội bộ (`LOT{YYMM}-0001`).
 const LOT_DOC_TYPE: &str = "LOT";
 
-/// Dòng chứng từ sinh bút toán. Mỗi đợt thêm chứng từ mới thì thêm biến thể (cùng cột nguồn
-/// trong `inventory_movements`).
-// Tên biến thể = bảng dòng chứng từ (`*_lines`), nên cùng hậu tố `Line`.
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// `stock_opening_lines` của `stock_openings`.
     OpeningLine,
-    /// `goods_receipt_lines` của `goods_receipts`.
     GrLine,
-    /// `stock_transfer_lines` của `stock_transfers`.
     TransferLine,
-    /// `stock_issue_lines` của `stock_issues`.
     IssueLine,
-    /// `stock_adjustment_lines` của `stock_adjustments`.
     AdjustmentLine,
-    /// `stock_count_lines` của `stock_counts`.
     CountLine,
-    /// `production_receipts` (phiếu một dòng: đầu phiếu cũng là dòng).
     ProductionReceipt,
-    /// `production_return_lines` của `production_returns`.
     ProductionReturnLine,
 }
 
 impl Source {
-    /// Cột nguồn trong `inventory_movements`.
     fn column(self) -> &'static str {
         match self {
             Source::OpeningLine => "opening_line_id",
@@ -69,7 +48,6 @@ impl Source {
         }
     }
 
-    /// `(bảng dòng, cột trỏ đầu phiếu)`.
     fn lines(self) -> (&'static str, &'static str) {
         match self {
             Source::OpeningLine => ("stock_opening_lines", "opening_id"),
@@ -84,7 +62,6 @@ impl Source {
     }
 }
 
-/// Đầu ngày `date` theo giờ Việt Nam — thời điểm nghiệp vụ của chứng từ chỉ có ngày.
 pub(crate) async fn vn_day_start(
     conn: &mut PgConnection,
     date: NaiveDate,
@@ -96,19 +73,12 @@ pub(crate) async fn vn_day_start(
         .map_err(map_sqlx_error)
 }
 
-// ---------------------------------------------------------------- vị trí
-
-/// Vị trí đã khoá `FOR SHARE` (kèm khu vực + kho): không bị tắt / xoá / bắt đầu kiểm kê cho
-/// tới khi chứng từ commit.
 #[derive(Debug, Clone)]
 pub(crate) struct LockedBin {
-    /// `kho/khu/vị trí`.
     pub path: String,
     pub bin_type: BinType,
     pub zone_type: ZoneType,
-    /// Vị trí, khu vực và kho đều đang bật.
     pub usable: bool,
-    /// Nằm trong phạm vi một phiếu kiểm kê đang đếm.
     pub counting: bool,
 }
 
@@ -127,7 +97,6 @@ const LOCK_BINS: &str = r#"
     FOR SHARE OF sb, z, lo
 "#;
 
-/// Khoá các vị trí theo thứ tự id. Id không tồn tại không có trong kết quả.
 pub(crate) async fn lock_bins(
     conn: &mut PgConnection,
     ids: &[Uuid],
@@ -157,25 +126,17 @@ pub(crate) async fn lock_bins(
         .map_err(RepoError::from)
 }
 
-// ---------------------------------------------------------------- lô
-
-/// Lô mới sinh ra khi ghi sổ chứng từ nhập (tồn đầu kỳ, phiếu nhập, nhập thành phẩm).
 #[derive(Debug, Clone)]
 pub(crate) struct NewLot<'a> {
     pub item_id: Uuid,
-    /// `None` → hệ thống cấp `LOT{YYMM}-0001`.
     pub lot_code: Option<&'a str>,
     pub vendor_lot_id: Option<Uuid>,
     pub status: LotStatus,
     pub unit_cost_vnd: Decimal,
     pub received_at: DateTime<Utc>,
-    /// Lô tạo thẳng ở trạng thái đã duyệt / không đạt: người được ghi là người duyệt / loại.
-    /// Cũng là người của dòng "tạo lô" trong hồ sơ QC.
     pub qc_by: Uuid,
     pub qc_notes: Option<&'a str>,
-    /// Ghi chú dòng "tạo lô" trong hồ sơ QC (vd "Nhập kho GR2611-0001").
     pub created_note: &'a str,
-    /// Lô tự sản xuất: NSX / HSD riêng + lệnh sinh ra lô.
     pub mfg_date: Option<NaiveDate>,
     pub expiry_date: Option<NaiveDate>,
     pub production_order_id: Option<Uuid>,
@@ -194,7 +155,6 @@ const INSERT_LOT: &str = r#"
     RETURNING id
 "#;
 
-/// Ghi một dòng hồ sơ QC (`lot_status_events`). `from = None` = lô vừa tạo / khởi tạo lại.
 pub(crate) async fn record_status_event(
     conn: &mut PgConnection,
     lot_id: Uuid,
@@ -218,8 +178,6 @@ pub(crate) async fn record_status_event(
     Ok(())
 }
 
-/// Tạo lô + dòng "tạo lô" trong hồ sơ QC → `(id, mã lô)`. Mã đã có →
-/// `UniqueViolation(uq_lots_lot_code)`.
 pub(crate) async fn create_lot(
     tx: &mut Transaction<'_, Postgres>,
     lot: &NewLot<'_>,
@@ -249,10 +207,6 @@ pub(crate) async fn create_lot(
     Ok((id, lot_code))
 }
 
-// ---------------------------------------------------------------- thùng
-
-/// Tạo thùng cho lô với lượng `parts` (đơn vị chính), mã `{lot_code}-{seq:03}` tiếp sau thùng đã
-/// có của lô (kể cả thùng đã huỷ — mã không cấp lại). `line` = dòng chứng từ tạo ra thùng.
 pub(crate) async fn create_packages(
     conn: &mut PgConnection,
     lot_id: Uuid,
@@ -300,8 +254,6 @@ pub(crate) async fn create_packages(
     Ok(())
 }
 
-/// Huỷ (VOID) mọi thùng còn hiệu lực của các lô do chứng từ `doc_id` tạo ra (huỷ phiếu nhập /
-/// tồn đầu kỳ).
 pub(crate) async fn void_packages(
     conn: &mut PgConnection,
     source: Source,
@@ -331,22 +283,15 @@ pub(crate) async fn void_packages(
         .rows_affected())
 }
 
-// ---------------------------------------------------------------- bút toán
-
-/// Một bút toán. Giá vốn chụp từ lô lúc ghi.
 #[derive(Debug, Clone)]
 pub(crate) struct NewMovement {
     pub movement_type: MovementType,
     pub lot_id: Uuid,
     pub bin_id: Uuid,
-    /// Dương = nhập, âm = xuất (đơn vị chính).
     pub qty_base: Decimal,
-    /// Dòng chứng từ (cột theo `Source`).
     pub source_line_id: Uuid,
 }
 
-/// Ghi các bút toán của một chứng từ tại `at`. Khoá lô `FOR SHARE` trước khi chụp giá vốn:
-/// điều chỉnh giá vốn (khoá lô `FOR UPDATE`) không chen vào giữa.
 pub(crate) async fn post_movements(
     conn: &mut PgConnection,
     source: Source,
@@ -408,19 +353,13 @@ pub(crate) async fn post_movements(
     Ok(())
 }
 
-/// Kết quả đảo bút toán của một chứng từ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reversal {
-    /// Số bút toán đã đảo.
     Done(u64),
-    /// Vị trí (`kho/khu/vị trí`) đang kiểm kê.
     BinsCounting(Vec<String>),
-    /// Hàng đã xuất / chuyển bớt: tồn không đủ để đảo.
     Shortfall(Vec<StockShortfall>),
 }
 
-/// Bút toán của chứng từ chưa bị đảo (bút toán đảo thì không đảo lại). `{col}` / `{lines}` /
-/// `{doc}` lấy từ `Source`.
 fn open_movements(qb: &mut QueryBuilder<Postgres>, source: Source, doc_id: Uuid) {
     let (lines, doc) = source.lines();
     qb.push(" FROM inventory_movements m WHERE m.")
@@ -437,7 +376,6 @@ fn open_movements(qb: &mut QueryBuilder<Postgres>, source: Source, doc_id: Uuid)
         );
 }
 
-/// Tồn chưa ai giữ (tồn − phần giữ cho lệnh sản xuất) — chứng từ không lấy được phần đã giữ.
 const LOCK_BALANCES: &str = r#"
     SELECT sbal.lot_id, sbal.storage_bin_id, sbal.qty_base - sbal.reserved_qty_base
     FROM stock_balances sbal
@@ -456,10 +394,6 @@ const SHORTFALL_NAMES: &str = r#"
     JOIN locations lo ON lo.id = z.location_id
 "#;
 
-/// Đảo mọi bút toán chưa đảo của chứng từ `doc_id`, đặt tại thời điểm hiện tại.
-///
-/// Trước khi ghi: khoá vị trí (không vị trí nào đang kiểm kê), khoá tồn các (lô, vị trí) bị
-/// chạm `FOR UPDATE` rồi kiểm đủ tồn — báo từng chỗ thiếu thay vì để CHECK của tồn chặn.
 pub(crate) async fn reverse_source(
     conn: &mut PgConnection,
     source: Source,
@@ -490,7 +424,6 @@ pub(crate) async fn reverse_source(
         return Ok(Reversal::BinsCounting(counting));
     }
 
-    // Đảo = cộng −qty → mỗi (lô, vị trí) thay đổi −Σqty.
     let mut delta: HashMap<(Uuid, Uuid), Decimal> = HashMap::new();
     for (lot, bin, qty) in &open {
         *delta.entry((*lot, *bin)).or_default() -= *qty;
@@ -500,8 +433,6 @@ pub(crate) async fn reverse_source(
         return Ok(Reversal::Shortfall(short));
     }
 
-    // Bút toán đảo làm tăng tồn ghi trước, để (lô, vị trí) vừa nhận vừa trả trong cùng chứng
-    // từ (vd hai dòng chuyển kho nối nhau) không âm giữa chừng.
     let mut qb = QueryBuilder::<Postgres>::new(
         "INSERT INTO inventory_movements (movement_type, movement_at, item_id, lot_id, \
          storage_bin_id, qty_base, unit_cost_vnd, opening_line_id, gr_line_id, transfer_line_id, \
@@ -524,8 +455,6 @@ pub(crate) async fn reverse_source(
     Ok(Reversal::Done(reversed))
 }
 
-/// Khoá tồn các (lô, vị trí) sắp thay đổi `FOR UPDATE` (theo thứ tự khoá) rồi kiểm tồn chưa giữ
-/// + thay đổi ≥ 0 — báo từng chỗ thiếu thay vì để CHECK của tồn chặn cả chứng từ. Rỗng = đủ tồn.
 pub(crate) async fn check_shortfalls(
     conn: &mut PgConnection,
     delta: &HashMap<(Uuid, Uuid), Decimal>,
@@ -556,8 +485,6 @@ pub(crate) async fn check_shortfalls(
     shortfalls(conn, short).await
 }
 
-/// Khoá các dòng tồn (lô, vị trí) `FOR UPDATE` theo thứ tự khoá — trước khi sửa phần giữ (trigger
-/// của giữ hàng sửa tồn theo thứ tự tuỳ ý).
 pub(crate) async fn lock_balances(
     conn: &mut PgConnection,
     keys: impl IntoIterator<Item = (Uuid, Uuid)>,
@@ -575,8 +502,6 @@ pub(crate) async fn lock_balances(
     Ok(())
 }
 
-/// Xuất theo lệnh SX: trừ phần lệnh đang giữ ở từng (lô, vị trí) theo lượng xuất (`delta` âm),
-/// tối đa bằng phần đang giữ; về 0 → CONSUMED. Gọi sau [`lock_balances`].
 pub(crate) async fn consume_reservations(
     conn: &mut PgConnection,
     order_id: Uuid,
@@ -609,7 +534,6 @@ pub(crate) async fn consume_reservations(
     Ok(())
 }
 
-/// Gắn mã hàng / mã lô / vị trí cho các chỗ thiếu tồn, theo mã hàng → mã lô → vị trí.
 async fn shortfalls(
     conn: &mut PgConnection,
     short: Vec<((Uuid, Uuid), Decimal, Decimal)>,

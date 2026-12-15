@@ -1,13 +1,8 @@
-//! Nội dung email. Dựng sẵn HTML + text trong code (chưa cần template engine).
-
 use chrono::{DateTime, FixedOffset, Utc};
 use domain::mail::EmailMessage;
 
-/// Giờ Việt Nam (UTC+7, không có giờ mùa hè) để hiển thị thời điểm trong email.
 const VN_OFFSET_SECS: i32 = 7 * 3600;
 
-/// Link trang kích hoạt của frontend: `{web_app_url}/activate?token=...`.
-/// Token là base64url nên không cần percent-encode.
 pub fn activation_url(web_app_url: &str, raw_token: &str) -> String {
     format!(
         "{}/activate?token={}",
@@ -51,7 +46,6 @@ pub fn activation_email(to: &str, url: &str, ttl_hours: i64) -> EmailMessage {
     }
 }
 
-/// Link trang đặt lại mật khẩu của frontend: `{web_app_url}/reset-password?token=...`.
 pub fn password_reset_url(web_app_url: &str, raw_token: &str) -> String {
     format!(
         "{}/reset-password?token={}",
@@ -95,7 +89,6 @@ pub fn password_reset_email(to: &str, url: &str, ttl_minutes: i64) -> EmailMessa
     }
 }
 
-/// "HH:MM dd/mm/yyyy" theo giờ Việt Nam.
 fn vn_time(at: DateTime<Utc>) -> String {
     let vn = FixedOffset::east_opt(VN_OFFSET_SECS).expect("UTC+7 hợp lệ");
     at.with_timezone(&vn).format("%H:%M %d/%m/%Y").to_string()
@@ -133,12 +126,10 @@ pub fn password_changed_email(to: &str, changed_at: DateTime<Utc>) -> EmailMessa
     }
 }
 
-/// Link mở trang chứng từ của thông báo trên erp-web: `{web_app_url}{path}`.
 pub fn notification_url(web_app_url: &str, path: &str) -> String {
     format!("{}{path}", web_app_url.trim_end_matches('/'))
 }
 
-/// Email cho một thông báo trong app: tiêu đề = tiêu đề thông báo, nút mở chứng từ (nếu có).
 pub fn notification_email(
     to: &str,
     username: Option<&str>,
@@ -273,7 +264,6 @@ mod tests {
 
     #[test]
     fn changed_email_shows_vietnam_time() {
-        // 2026-11-15 17:05 UTC = 00:05 ngày 16/11 giờ VN.
         let at = DateTime::parse_from_rfc3339("2026-11-15T17:05:00Z")
             .unwrap()
             .with_timezone(&Utc);

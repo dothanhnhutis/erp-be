@@ -1,4 +1,3 @@
--- Lô mua về đã gia hạn mất HSD riêng (quay về HSD của lô NCC) để CHECK cũ còn đúng.
 UPDATE lots
 SET
     expiry_date = NULL
@@ -21,7 +20,6 @@ ADD CONSTRAINT chk_lots_own_dates CHECK (
 ALTER TABLE lots
 DROP COLUMN IF EXISTS expiry_extended;
 
--- File bằng chứng: bảng files giữ lại (object trên storage không bị xoá).
 DROP TABLE IF EXISTS lot_reevaluations;
 
 DROP FUNCTION IF EXISTS protect_lot_reevaluations ();

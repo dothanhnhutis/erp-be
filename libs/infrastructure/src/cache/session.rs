@@ -13,8 +13,6 @@ use std::sync::LazyLock;
 
 const TOMBSTONE: &str = "__revoked__";
 
-/// Ghi entry trừ khi key đang là tombstone. Chạy nguyên tử trong Redis.
-/// KEYS[1] = session key; ARGV[1] = json; ARGV[2] = ttl; ARGV[3] = tombstone
 static SAFE_PUT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
         r#"
@@ -25,8 +23,6 @@ static SAFE_PUT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
-/// Xoá từng key trừ khi nó là tombstone (phiên đã thu hồi phải tiếp tục bị chặn).
-/// KEYS = session keys; ARGV[1] = tombstone
 static FORGET_UNLESS_REVOKED: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
         r#"
@@ -90,7 +86,6 @@ impl SessionCache for RedisSessionCache {
         ttl_secs: i64,
     ) -> Result<(), CacheError> {
         let mut conn = self.conn.clone();
-        // Ghi đè VÔ ĐIỀU KIỆN: thay bản JSON đang có (nếu có) bằng tombstone.
         let _: () = conn
             .set_ex(
                 session_key(user_id, session_id),

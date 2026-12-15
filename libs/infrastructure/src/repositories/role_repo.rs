@@ -56,8 +56,6 @@ const IS_SUPER_ADMIN: &str = r#"
     )
 "#;
 
-/// Vai trò user gán được: từ các vai trò ACTIVE user giữ, đi theo cạnh `role_grantable_roles`
-/// bắc cầu. `UNION` loại trùng nên luôn dừng (DB cũng chặn vòng).
 const GRANTABLE_ROLE_IDS: &str = r#"
     WITH RECURSIVE g (id) AS (
         SELECT e.grantable_role_id
@@ -80,8 +78,6 @@ const ACTIVE_ROLE_OPTIONS: &str = r#"
     ORDER BY name, id
 "#;
 
-/// Thay danh sách vai trò được gán: xoá cạnh bị bỏ, thêm cạnh mới (cạnh giữ nguyên không đổi
-/// `created_at`). Trigger chặn vòng / vai trò hệ thống; FK chặn vai trò không tồn tại.
 const DELETE_REMOVED_GRANTABLES: &str = r#"
     DELETE FROM role_grantable_roles WHERE role_id = $1 AND grantable_role_id <> ALL($2)
 "#;
@@ -105,7 +101,6 @@ const ASSIGNABLE_ROLES: &str = r#"
     GROUP BY r.id
 "#;
 
-/// Vai trò + mã quyền (sắp theo mã) + số user chưa xoá đang dùng. Ghép thêm WHERE / ORDER BY.
 const SELECT_ROLE_RECORD: &str = r#"
     SELECT r.id, r.code, r.name, r.description, r.status, r.created_at, r.updated_at,
            COALESCE(p.codes, '{}'::TEXT[]) AS permission_codes,
@@ -135,7 +130,6 @@ const SELECT_ROLE_RECORD: &str = r#"
     ) c
 "#;
 
-/// Gán quyền theo mã; số dòng chèn < số mã → có mã không tồn tại.
 const GRANT_PERMISSIONS: &str = r#"
     INSERT INTO role_permissions (role_id, permission_id)
     SELECT $1, p.id FROM permissions p WHERE p.code = ANY($2)
@@ -215,8 +209,6 @@ fn push_role_filters(qb: &mut QueryBuilder<Postgres>, f: &RoleFilter) {
     }
 }
 
-/// Fragment SQL tĩnh theo danh sách trắng; luôn thêm `r.id` cùng chiều làm tiêu chí phụ.
-/// Dùng alias `p` / `c` của `SELECT_ROLE_RECORD`.
 fn role_order_by(f: &RoleFilter) -> String {
     order_by(
         &f.sort,
@@ -226,7 +218,6 @@ fn role_order_by(f: &RoleFilter) -> String {
             RoleSort::UpdatedAt => ("r.updated_at", ""),
             RoleSort::Status => ("CASE r.status WHEN 'ACTIVE' THEN 0 ELSE 1 END", ""),
             RoleSort::UserCount => ("c.users", ""),
-            // array_agg không có dòng nào → NULL.
             RoleSort::PermissionCount => ("COALESCE(cardinality(p.codes), 0)", ""),
         },
         "r.id",
@@ -388,7 +379,6 @@ impl RoleAdminRepo for PgRoleRepo {
 
     async fn delete(&self, id: uuid::Uuid, actor: &str) -> Result<RoleDeletion, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // Khoá dòng role: gán role này cho user (ASSIGN_ROLES ... FOR SHARE) phải chờ.
         let code: Option<Option<String>> =
             sqlx::query_scalar("SELECT code FROM roles WHERE id = $1 FOR UPDATE")
                 .bind(id)
@@ -415,8 +405,6 @@ impl RoleAdminRepo for PgRoleRepo {
             });
         }
 
-        // Còn lại chỉ là lượt gán của user đã xoá mềm (không khôi phục được) → xoá cùng role,
-        // kèm các cạnh "vai trò được gán" cả hai chiều. Audit ghi lại từng dòng bị xoá.
         for sql in [
             "DELETE FROM user_roles WHERE role_id = $1",
             "DELETE FROM role_grantable_roles WHERE role_id = $1 OR grantable_role_id = $1",
@@ -425,7 +413,6 @@ impl RoleAdminRepo for PgRoleRepo {
         ] {
             match sqlx::query(sql).bind(id).execute(&mut *tx).await.map_err(map_sqlx_error) {
                 Ok(_) => {}
-                // Bảng khác (thêm sau) còn trỏ tới role → không xoá được.
                 Err(RepoError::ForeignKeyViolation(_)) => return Ok(RoleDeletion::Referenced),
                 Err(e) => return Err(e),
             }

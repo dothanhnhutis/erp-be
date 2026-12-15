@@ -3,33 +3,21 @@ use sqlx::{PgPool, Postgres, Transaction, types::uuid::Uuid};
 
 #[derive(Debug, Default)]
 pub struct SyncReport {
-    /// Số permission được thêm mới hoặc đổi mô tả.
     pub permissions_changed: u64,
-    /// Permission có trong DB nhưng không còn trong code — KHÔNG tự xoá, chỉ báo.
     pub orphan_permissions: Vec<String>,
-    /// Số role hệ thống được tạo mới.
     pub roles_created: u64,
-    /// Số cặp role_permissions được gán thêm.
     pub grants_added: u64,
-    /// Số đơn vị tính chuẩn được tạo mới.
     pub uoms_created: u64,
-    /// Mã đơn vị chuẩn đã có trong DB nhưng không phải đơn vị hệ thống, hoặc khác nhóm / tỉ lệ
-    /// — KHÔNG tự sửa, chỉ báo.
     pub uoms_conflicting: Vec<String>,
-    /// Đơn vị hệ thống có trong DB nhưng không còn trong code — KHÔNG tự xoá, chỉ báo.
     pub orphan_uoms: Vec<String>,
 }
 
-/// Đồng bộ danh mục permission + role hệ thống (`domain::permissions`) và đơn vị tính chuẩn
-/// (`domain::uoms`) xuống DB.
-/// Idempotent, chạy trong 1 transaction, an toàn khi chạy lại mỗi lần deploy.
 pub async fn sync_system(pool: &PgPool) -> Result<SyncReport, sqlx::Error> {
     let mut tx = pool.begin().await?;
     super::lock(&mut tx).await?;
 
     let mut report = SyncReport::default();
 
-    // 1. Permission: thêm mới / cập nhật mô tả.
     let codes: Vec<String> = permissions::ALL.iter().map(|p| p.code.to_owned()).collect();
     let descriptions: Vec<String> = permissions::ALL
         .iter()
@@ -65,7 +53,6 @@ pub async fn sync_system(pool: &PgPool) -> Result<SyncReport, sqlx::Error> {
         );
     }
 
-    // 2. Role hệ thống.
     for role in permissions::SYSTEM_ROLES {
         let (role_id, created) = upsert_system_role(&mut tx, role).await?;
         if created {
@@ -87,7 +74,6 @@ pub async fn sync_system(pool: &PgPool) -> Result<SyncReport, sqlx::Error> {
         }
     }
 
-    // 3. Đơn vị tính chuẩn.
     let uoms = super::uoms::sync_standard_uoms(&mut tx).await?;
     report.uoms_created = uoms.created;
     report.uoms_conflicting = uoms.conflicting;
@@ -97,8 +83,6 @@ pub async fn sync_system(pool: &PgPool) -> Result<SyncReport, sqlx::Error> {
     Ok(report)
 }
 
-/// Tạo role hệ thống nếu chưa có (theo `code`). Không ghi đè `name`/`description`
-/// vì admin có thể đã đổi trên UI. Trả về (id, có_tạo_mới).
 async fn upsert_system_role(
     tx: &mut Transaction<'_, Postgres>,
     role: &SystemRoleDef,
@@ -128,7 +112,6 @@ async fn upsert_system_role(
     Ok((id, false))
 }
 
-/// Lấy id của role hệ thống theo code.
 pub async fn system_role_id(pool: &PgPool, code: &str) -> Result<Option<Uuid>, sqlx::Error> {
     sqlx::query_scalar("SELECT id FROM roles WHERE code = $1")
         .bind(code)

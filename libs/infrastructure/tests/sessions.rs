@@ -1,7 +1,3 @@
-//! Phiên đăng nhập: danh sách phiên còn sống, thu hồi một phiên (chỉ của đúng user), thu hồi
-//! tất cả trừ phiên hiện tại.
-//! Chạy: cargo test -p infrastructure --test sessions  (cần DATABASE_URL)
-
 use domain::repositories::SessionRepo;
 use infrastructure::repositories::session_repo::PgSessionRepo;
 use sqlx::PgPool;
@@ -15,7 +11,6 @@ async fn insert_user(pool: &PgPool, email: &str) -> Uuid {
         .unwrap()
 }
 
-/// `expires` / `absolute` / `last_seen`: biểu thức SQL tương đối so với NOW().
 async fn add_session(pool: &PgPool, user_id: Uuid, expires: &str, absolute: &str, last_seen: &str) -> Uuid {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO user_sessions
@@ -57,7 +52,6 @@ async fn lists_only_alive_sessions_most_recent_first(pool: PgPool) {
     assert_eq!(list[0].ip_address.as_deref(), Some("203.0.113.7"));
     assert_eq!(list[0].device_name.as_deref(), Some("iPhone"));
 
-    // Phiên đã hết hạn không bị "thu hồi" (không dùng lại được nên không cần).
     let mut ids = repo.revoke_all_for_user(user, Some(newer), "USER").await.unwrap();
     ids.sort();
     assert_eq!(ids, [older]);

@@ -1,8 +1,3 @@
-//! Điều chỉnh giá vốn lô (do hoá đơn NCC): ghi (`apply_cost_adjustment`, trong transaction của
-//! hoá đơn) + tra cứu (`PgLotCostRepo`).
-//!
-//! Alias riêng: `a` = lot_cost_adjustments, `inv` = vendor_invoices, `v` = NCC của hoá đơn.
-
 use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -40,16 +35,12 @@ use crate::{
     persistence::error::map_sqlx_error, postgres::query::Where, repositories::catalog::count,
 };
 
-/// Một lần điều chỉnh cần ghi.
 #[derive(Debug, Clone)]
 pub(crate) struct NewCostAdjustment {
     pub lot_id: Uuid,
     pub invoice_id: Uuid,
-    /// Lượng nhập của lô (đơn vị chính) — mẫu số của chênh lệch / đơn vị.
     pub lot_qty_base: Decimal,
-    /// Tổng chênh lệch của lô (VND).
     pub amount_vnd: Decimal,
-    /// Dòng đảo: (điều chỉnh gốc, chênh lệch / đơn vị bắt buộc = −của gốc).
     pub reverses: Option<(Uuid, Decimal)>,
 }
 
@@ -57,11 +48,6 @@ fn round2(v: Decimal) -> Decimal {
     v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
-/// Ghi một điều chỉnh: khoá lô `FOR UPDATE` → khoá tồn còn > 0 của lô `FOR UPDATE` → dòng
-/// `lot_cost_adjustments` → bút toán `COST_ADJUSTMENT` (chỉ giá trị) cho mỗi vị trí còn tồn có
-/// giá trị khác 0 → đổi giá vốn lô. Chênh lệch bằng 0 thì không ghi gì (`None`).
-///
-/// Bộ ghi sổ khoá lô `FOR SHARE` lúc chụp giá: không bút toán nào chen giữa lúc đổi giá.
 pub(crate) async fn apply_cost_adjustment(
     conn: &mut PgConnection,
     adj: &NewCostAdjustment,
@@ -155,8 +141,6 @@ pub(crate) async fn apply_cost_adjustment(
     Ok(Some(id))
 }
 
-// ---------------------------------------------------------------- tra cứu
-
 #[derive(Clone)]
 pub struct PgLotCostRepo {
     pool: PgPool,
@@ -191,12 +175,9 @@ static SELECT_ADJUSTMENT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Chứng từ đã lấy hàng ra khỏi lô `$1` trước điều chỉnh `$2` (uuidv7: id nhỏ hơn = ghi trước),
-/// ròng sau bút toán đảo. Bỏ bút toán nhập lô (nhận, tồn đầu, nhập thành phẩm), chuyển kho
-/// (không đổi tồn của lô) và điều chỉnh giá.
 static SELECT_CONSUMPTION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT t.doc_kind, t.doc_id, t.doc_number, t.movement_type, t.issue_type, \
+        "SELECT t.doc_kind, t.doc_id, t.doc_number, t.doc_order_id, t.movement_type, t.issue_type, \
          t.po_id, t.po_number, t.po_batch_no, -sum(t.qty_base) AS qty_base \
          FROM (SELECT {DOC_COLUMNS}, m.movement_type, m.qty_base, m.movement_at, \
                si.issue_type, po.id AS po_id, po.order_number AS po_number, \
@@ -206,7 +187,7 @@ static SELECT_CONSUMPTION: LazyLock<String> = LazyLock::new(|| {
                WHERE m.lot_id = $1 AND m.id < $2 \
                  AND m.movement_type NOT IN ('RECEIPT', 'OPENING', 'PRODUCTION_IN', \
                      'TRANSFER_IN', 'TRANSFER_OUT', 'COST_ADJUSTMENT')) t \
-         GROUP BY t.doc_kind, t.doc_id, t.doc_number, t.movement_type, t.issue_type, t.po_id, \
+         GROUP BY t.doc_kind, t.doc_id, t.doc_number, t.doc_order_id, t.movement_type, t.issue_type, t.po_id, \
                   t.po_number, t.po_batch_no \
          HAVING sum(t.qty_base) <> 0 \
          ORDER BY min(t.movement_at), t.doc_number"
@@ -288,6 +269,7 @@ struct ConsumptionRow {
     doc_kind: String,
     doc_id: Uuid,
     doc_number: String,
+    doc_order_id: Option<Uuid>,
     movement_type: String,
     issue_type: Option<String>,
     po_id: Option<Uuid>,
@@ -386,6 +368,7 @@ impl LotCostRepo for PgLotCostRepo {
                         kind: StockDocKind::from_str(&r.doc_kind)?,
                         id: r.doc_id,
                         number: r.doc_number,
+                        production_order_id: r.doc_order_id,
                     },
                     movement_type: MovementType::from_str(&r.movement_type)?,
                     issue_type: r

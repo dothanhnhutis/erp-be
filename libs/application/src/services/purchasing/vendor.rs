@@ -34,7 +34,6 @@ pub const ITEM_INACTIVE: &str = "Hàng hoá đang tắt; hãy bật lại trư�
 pub const ITEM_NOT_STOCK_TRACKED: &str = "Hàng không quản lý tồn kho (vd nước RO tự sản xuất) \
      không mua được nên không thêm vào danh sách nhà cung cấp";
 
-/// Trim + chữ thường; rỗng → không có email; sai định dạng → 422.
 fn normalize_email(email: &str) -> Result<Option<String>, AppError> {
     let Some(email) = normalize_optional_text(email) else {
         return Ok(None);
@@ -46,7 +45,6 @@ fn normalize_email(email: &str) -> Result<Option<String>, AppError> {
     Ok(Some(email))
 }
 
-/// Nhà cung cấp và danh sách hàng được cung cấp.
 pub struct VendorService<R: VendorRepo> {
     repo: R,
 }
@@ -109,7 +107,6 @@ impl<R: VendorRepo> VendorService<R> {
         Ok(record.into())
     }
 
-    /// Văn bản `""` = xoá giá trị.
     pub async fn update(
         &self,
         _granted: Granted<VendorUpdate>,
@@ -150,7 +147,6 @@ impl<R: VendorRepo> VendorService<R> {
         Ok(record.into())
     }
 
-    /// Xoá kèm danh sách hàng; đã có phiếu mua hàng → 409.
     pub async fn delete(
         &self,
         _granted: Granted<VendorDelete>,
@@ -197,7 +193,6 @@ impl<R: VendorRepo> VendorService<R> {
         ))
     }
 
-    /// Thêm hàng vào danh sách. Trả về `(dòng, có_thêm_mới)`.
     pub async fn put_item(
         &self,
         _granted: Granted<VendorUpdate>,

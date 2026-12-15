@@ -1,6 +1,3 @@
-//! Repo đơn vị tính + hàng hoá. Alias cố định trong mọi câu SQL:
-//! `u` = uoms, `i` = items, `c` = item_uom_conversions (ảnh / tài liệu: xem `item_file`).
-
 pub mod item;
 pub mod item_file;
 pub mod uom;

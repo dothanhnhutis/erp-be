@@ -37,7 +37,6 @@ impl PgBinRepo {
     }
 }
 
-/// Vị trí + khu vực + kho chứa nó. Ghép thêm WHERE / ORDER BY.
 const SELECT_BIN: &str = concat!(
     "SELECT b.id, b.code, b.name, b.bin_type, b.is_active, ",
     bin_usable!(),
@@ -207,7 +206,6 @@ impl BinRepo for PgBinRepo {
 
     async fn create(&self, bin: NewBin, actor: &str) -> Result<ChildWrite<BinRecord>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // FOR SHARE: khu vực và kho không bị tắt / xoá xen giữa lúc kiểm tra và lúc ghi.
         let parents_active: Option<bool> = sqlx::query_scalar(
             "SELECT z.is_active AND l.is_active FROM warehouse_zones z \
              JOIN locations l ON l.id = z.location_id \
@@ -247,7 +245,6 @@ impl BinRepo for PgBinRepo {
         actor: &str,
     ) -> Result<ChildWrite<BinRecord>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // Khoá vị trí để sửa + khoá chia sẻ khu vực, kho để chúng không bị tắt xen giữa.
         let state: Option<(bool, bool)> = sqlx::query_as(
             "SELECT b.is_active, z.is_active AND l.is_active FROM storage_bins b \
              JOIN warehouse_zones z ON z.id = b.zone_id \
@@ -261,7 +258,6 @@ impl BinRepo for PgBinRepo {
         let Some((bin_active, parents_active)) = state else {
             return Ok(ChildWrite::NotFound);
         };
-        // Chỉ chặn khi bật lại; vị trí đang bật thì vẫn sửa tên / mã được dù cấp trên đang tắt.
         if patch.is_active == Some(true) && !bin_active && !parents_active {
             return Ok(ChildWrite::ParentInactive);
         }

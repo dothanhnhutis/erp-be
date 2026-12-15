@@ -19,8 +19,6 @@ pub mod warehouse;
 use chrono::{DateTime, Utc};
 use domain::entities::user::User;
 
-/// Token đặt mật khẩu (kích hoạt / đặt lại) vừa sinh cho worker gửi mail.
-/// `raw_token` chỉ tồn tại trong bộ nhớ để dựng link; DB chỉ lưu hash.
 pub struct IssuedPasswordToken {
     pub user: User,
     pub raw_token: String,

@@ -1,17 +1,3 @@
-//! Chống dò mật khẩu khi đăng nhập: đếm lần SAI theo 3 lớp, đã chạm ngưỡng → 429 ngay
-//! (không tra DB, không chạy argon2 — kể cả khi lần này nhập đúng mật khẩu).
-//!
-//! | Lớp            | Ngưỡng           | Chống                          |
-//! |----------------|------------------|--------------------------------|
-//! | email + IP     | 5 lần / 15 phút  | dò mật khẩu một tài khoản      |
-//! | email (mọi IP) | 20 lần / 1 giờ   | dò phân tán từ nhiều IP        |
-//! | IP (mọi email) | 50 lần / 15 phút | credential stuffing            |
-//!
-//! Đăng nhập thành công chỉ xoá bộ đếm email + IP: kẻ tấn công không "reset" được hai lớp
-//! còn lại bằng cách đăng nhập tài khoản của chính nó. Email được hash trong tên khoá.
-//! Redis lỗi → cho qua (ghi warn): argon2 vẫn làm mỗi lần thử tốn kém.
-//! Gỡ chặn thủ công: `redis-cli DEL rl:login:ip:<ip>`.
-
 use domain::cache::{RateKey, RateLimiter};
 
 use crate::{errors::AppError, security::tokens::hash_secret};
@@ -26,7 +12,6 @@ enum Scope {
 #[derive(Debug, Clone, Copy)]
 pub struct LoginRule {
     scope: Scope,
-    /// Số lần sai tối đa trong cửa sổ; chạm ngưỡng → chặn.
     pub limit: u64,
     pub window_secs: u64,
 }
@@ -78,8 +63,6 @@ impl<RL: RateLimiter> LoginThrottle<RL> {
             .collect()
     }
 
-    /// Gọi TRƯỚC khi tra user. Lớp nào đã chạm ngưỡng → `TooManyRequests`
-    /// (`retry_after` = TTL lớn nhất trong các lớp đang chặn).
     pub async fn check(&self, email: &str, ip: &str) -> Result<(), AppError> {
         let counts = match self.limiter.peek(&Self::keys(email, ip)).await {
             Ok(c) => c,
@@ -109,7 +92,6 @@ impl<RL: RateLimiter> LoginThrottle<RL> {
         }
     }
 
-    /// Một lần sai (email không tồn tại, sai mật khẩu, chưa kích hoạt): tăng cả 3 lớp.
     pub async fn record_failure(&self, email: &str, ip: &str) {
         let keys: Vec<RateKey> = Self::keys(email, ip)
             .into_iter()
@@ -124,7 +106,6 @@ impl<RL: RateLimiter> LoginThrottle<RL> {
         }
     }
 
-    /// Đăng nhập thành công: chỉ xoá bộ đếm email + IP.
     pub async fn record_success(&self, email: &str, ip: &str) {
         let key = key(Scope::EmailIp, &normalize(email), ip);
         if let Err(e) = self.limiter.reset(&key).await {
@@ -167,7 +148,6 @@ mod tests {
         let err = t.check("A@ERP.vn ", "1.1.1.1").await.unwrap_err();
         assert_eq!(retry_after(err), 15 * 60);
 
-        // Cùng email nhưng IP khác, và email khác cùng IP: chưa bị chặn.
         assert!(t.check("a@erp.vn", "2.2.2.2").await.is_ok());
         assert!(t.check("b@erp.vn", "1.1.1.1").await.is_ok());
     }
@@ -178,7 +158,6 @@ mod tests {
         for i in 0..20 {
             fail(&t, "a@erp.vn", &format!("10.0.0.{i}"), 1).await;
         }
-        // IP hoàn toàn mới vẫn bị chặn vì lớp email đã đủ 20 lần / giờ.
         let err = t.check("a@erp.vn", "9.9.9.9").await.unwrap_err();
         assert_eq!(retry_after(err), 60 * 60);
     }
@@ -198,11 +177,9 @@ mod tests {
         let t = throttle();
         fail(&t, "a@erp.vn", "1.1.1.1", 4).await;
         t.record_success("a@erp.vn", "1.1.1.1").await;
-        // 4 lần sai nữa vẫn chưa bị chặn (bộ đếm email+IP đã về 0)...
         fail(&t, "a@erp.vn", "1.1.1.1", 4).await;
         assert!(t.check("a@erp.vn", "1.1.1.1").await.is_ok());
 
-        // ...nhưng lớp email và IP vẫn giữ đủ 8 lần.
         let keys = LoginThrottle::<Memory>::keys("a@erp.vn", "1.1.1.1");
         let counts = t.limiter.peek(&keys).await.unwrap();
         assert_eq!(

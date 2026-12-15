@@ -1,4 +1,3 @@
--- Thông báo / tuỳ chọn của loại mới không còn hợp CHECK cũ → xoá trước (người nhận xoá theo).
 DELETE FROM notifications
 WHERE
     type = 'INVENTORY_PERIOD_REOPENED'
@@ -74,5 +73,4 @@ DROP TABLE IF EXISTS inventory_period_events;
 
 DROP FUNCTION IF EXISTS protect_inventory_period_events ();
 
--- Trigger audit / updated_at của bảng bị DROP TABLE xoá theo.
 DROP TABLE IF EXISTS inventory_periods;

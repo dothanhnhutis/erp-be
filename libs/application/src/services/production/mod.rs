@@ -1,5 +1,3 @@
-//! Sản xuất: công thức (BOM) và lệnh sản xuất.
-
 pub mod bom;
 pub mod order;
 
@@ -14,27 +12,23 @@ use crate::{
     services::master_data::{DecimalLimit, check_decimal},
 };
 
-/// Khớp cột số lượng chứng từ `NUMERIC(15, 3)`, > 0.
 pub(crate) const QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 3,
     int_digits: 12,
     allow_zero: false,
 };
 
-/// Khớp cột theo đơn vị chính `NUMERIC(18, 6)`.
 pub(crate) const BASE_QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 6,
     int_digits: 12,
     allow_zero: false,
 };
 
-/// Như [`BASE_QTY_LIMIT`] nhưng nhận 0 (lượng dùng / hỏng).
 pub(crate) const BASE_QTY_OR_ZERO: DecimalLimit = DecimalLimit {
     allow_zero: true,
     ..BASE_QTY_LIMIT
 };
 
-/// Tỉ lệ `NUMERIC(5, 4)`: [0, 1) (hao hụt) hoặc (0, 1] (hiệu suất).
 pub(crate) fn check_rate(
     value: Decimal,
     allow_zero: bool,

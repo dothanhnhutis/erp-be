@@ -6,8 +6,6 @@ use serde::de::DeserializeOwned;
 
 use crate::errors::ApiError;
 
-/// `Query<T>` + `validator::Validate`. Lỗi parse (vd `page=abc`, `status=XYZ`) trả JSON 400,
-/// lỗi giá trị (vd `page_size=101`) trả 422 theo từng field — giống body JSON.
 #[derive(Debug, Clone)]
 pub struct ValidQuery<T>(pub T);
 

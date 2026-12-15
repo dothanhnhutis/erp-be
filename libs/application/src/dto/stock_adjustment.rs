@@ -1,10 +1,3 @@
-//! Phiếu điều chỉnh tồn (`/stock-adjustments`, `/stock-adjustments/{id}/lines/{line_id}`).
-//!
-//! - Lý do: `DAMAGE` / `LOSS` / `EXPIRED` (chỉ giảm), `FOUND` (chỉ tăng), `OTHER` (cả hai).
-//! - Mỗi dòng: lô + vị trí + lượng chênh theo đơn vị chính (dương = tăng, âm = giảm). Hàng lấy
-//!   theo lô.
-//! - PATCH: trường vắng mặt = giữ nguyên; văn bản `""` = xoá.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -31,14 +24,12 @@ use crate::dto::{
     stock::{LotSummaryResponse, StockBinResponse},
 };
 
-/// `GET /stock-adjustments?page=&page_size=&q=&status=&reason_code=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct StockAdjustmentListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số phiếu, lý do, ghi chú.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<StockDocStatus>,
@@ -46,11 +37,8 @@ pub struct StockAdjustmentListQuery {
     pub item_id: Option<Uuid>,
     pub lot_id: Option<Uuid>,
     pub location_id: Option<Uuid>,
-    /// `YYYY-MM-DD` (ngày điều chỉnh, giờ Việt Nam), tính cả 2 đầu.
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
-    /// Cột: `status` (mặc định asc), `adjustment_number` | `adjusted_at` | `created_at` |
-    /// `updated_at` (mặc định desc). Vắng mặt → `adjusted_at:desc,adjustment_number:desc`.
     pub sort: Option<SortParam<StockAdjustmentSort>>,
 }
 
@@ -81,20 +69,16 @@ impl StockAdjustmentListQuery {
     }
 }
 
-// ---------------------------------------------------------------- request
-
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct AdjustmentLineRequest {
     pub lot_id: Uuid,
     pub storage_bin_id: Uuid,
-    /// Đơn vị chính; dương = tăng, âm = giảm, khác 0.
     pub qty_delta_base: Decimal,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
 
-/// `POST /stock-adjustments`. `adjusted_at` vắng → lúc tạo phiếu; không được sau hiện tại.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateStockAdjustmentRequest {
@@ -109,8 +93,6 @@ pub struct CreateStockAdjustmentRequest {
     pub lines: Vec<AdjustmentLineRequest>,
 }
 
-/// `PATCH /stock-adjustments/{id}` (chỉ phiếu nháp). Đổi `reason_code` → mọi dòng phải hợp
-/// chiều của lý do mới.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateStockAdjustmentRequest {
@@ -122,7 +104,6 @@ pub struct UpdateStockAdjustmentRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /stock-adjustments/{id}/lines/{line_id}`. Không đổi được lô / vị trí.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateAdjustmentLineRequest {
@@ -130,8 +111,6 @@ pub struct UpdateAdjustmentLineRequest {
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
-
-// ---------------------------------------------------------------- response
 
 #[derive(Debug, Serialize)]
 pub struct StockAdjustmentResponse {

@@ -1,5 +1,3 @@
--- Lệnh SX đã có thì có thể đã có bút toán sản xuất (sổ kho chỉ ghi thêm, không xoá được) và phiếu
--- xuất PRODUCTION gắn lệnh → không quay về schema cũ được một cách an toàn.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM production_orders) THEN
@@ -8,7 +6,6 @@ BEGIN
 END;
 $$;
 
--- Thông báo / tuỳ chọn của loại mới không còn hợp CHECK cũ → xoá trước (người nhận xoá theo).
 DELETE FROM notifications
 WHERE
     type IN (
@@ -78,7 +75,6 @@ ADD CONSTRAINT chk_notifications_type CHECK (
     )
 );
 
--- ---------------------------------------------------------------- chống vòng BOM
 DROP TRIGGER IF EXISTS trg_boms_no_cycle ON boms;
 
 DROP TRIGGER IF EXISTS trg_bom_lines_no_cycle ON bom_lines;
@@ -89,7 +85,6 @@ DROP FUNCTION IF EXISTS check_bom_line_cycle ();
 
 DROP FUNCTION IF EXISTS assert_no_bom_cycle (UUID, UUID);
 
--- ---------------------------------------------------------------- thùng
 ALTER TABLE packages
 DROP CONSTRAINT IF EXISTS fk_packages_production_receipt_id;
 
@@ -102,7 +97,6 @@ DROP COLUMN IF EXISTS production_receipt_id;
 ALTER TABLE packages
 ADD CONSTRAINT chk_packages_source CHECK (num_nonnulls (gr_line_id, opening_line_id) <= 1);
 
--- ---------------------------------------------------------------- sổ kho
 CREATE
 OR REPLACE FUNCTION check_inventory_movement () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -190,7 +184,6 @@ ADD CONSTRAINT chk_inventory_movements_source CHECK (
     ) = 1
 );
 
--- ---------------------------------------------------------------- phiếu xuất
 ALTER TABLE stock_issue_lines
 DROP CONSTRAINT IF EXISTS fk_stock_issue_lines_production_order_material_id,
 DROP CONSTRAINT IF EXISTS fk_stock_issue_lines_verified_by,
@@ -221,7 +214,6 @@ ADD CONSTRAINT chk_stock_issues_batch_ref CHECK (
     OR COALESCE(btrim(batch_ref), '') <> ''
 );
 
--- ---------------------------------------------------------------- lô
 ALTER TABLE lots
 DROP CONSTRAINT IF EXISTS fk_lots_production_order_id,
 DROP CONSTRAINT IF EXISTS chk_lots_own_dates,
@@ -236,7 +228,6 @@ DROP COLUMN IF EXISTS mfg_date,
 DROP COLUMN IF EXISTS expiry_date,
 DROP COLUMN IF EXISTS production_order_id;
 
--- ---------------------------------------------------------------- giữ hàng
 DROP TABLE IF EXISTS stock_reservations;
 
 DROP FUNCTION IF EXISTS apply_stock_reservation ();
@@ -247,7 +238,6 @@ DROP CONSTRAINT IF EXISTS chk_stock_balances_reserved;
 ALTER TABLE stock_balances
 DROP COLUMN IF EXISTS reserved_qty_base;
 
--- ---------------------------------------------------------------- bảng sản xuất
 DROP TABLE IF EXISTS production_return_lines;
 
 DROP TABLE IF EXISTS production_returns;
@@ -266,12 +256,9 @@ DROP TABLE IF EXISTS bom_phases;
 
 DROP TABLE IF EXISTS boms;
 
--- ---------------------------------------------------------------- hàng hoá
 ALTER TABLE items
 DROP CONSTRAINT IF EXISTS chk_items_untracked_no_shelf_life,
 DROP CONSTRAINT IF EXISTS chk_items_shelf_life_months;
 
 ALTER TABLE items
 DROP COLUMN IF EXISTS shelf_life_months;
-
--- btree_gist giữ lại: extension dùng chung, gỡ có thể phá đối tượng khác.

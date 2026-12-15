@@ -1,10 +1,3 @@
-//! Thông báo trong app: tạo (worker) + hộp thư của từng user (API).
-//!
-//! - Tạo: MỘT transaction — INSERT thông báo `ON CONFLICT (id) DO NOTHING` (job chạy lại không
-//!   tạo trùng) → chốt người nhận theo quyền → xếp job email nếu có người bật. Không ai nhận thì
-//!   rollback, không để lại dòng nào.
-//! - Nghiệp vụ gọi [`enqueue`] trong transaction của chính nó để xếp job `notification.create`.
-
 use std::str::FromStr;
 
 use domain::{
@@ -19,7 +12,7 @@ use domain::{
         stock_alert::AlertSettings,
         warehouse::BinType,
     },
-    outbox::{CreateNotificationJob, NotificationEmailJob},
+    outbox::{CreateNotificationJob, NotificationEmailJob, RecallNotificationsJob},
     pagination::{PageRequest, Paged},
     repositories::{
         RepoError,
@@ -44,12 +37,9 @@ use crate::{
     repositories::{production::order::material_status, stock::alert},
 };
 
-/// Người thao tác của transaction tạo thông báo (worker).
 const SYSTEM_ACTOR: &str = "SYSTEM";
-/// Số dòng mỗi nhóm trong thông báo cảnh báo kho (đủ ngắn cho giới hạn 1000 ký tự của nội dung).
 const DIGEST_LINES_PER_GROUP: u32 = 5;
 
-/// Xếp job tạo thông báo trong transaction nghiệp vụ `tx`.
 pub(crate) async fn enqueue(
     tx: &mut Transaction<'_, Postgres>,
     job: &CreateNotificationJob,
@@ -60,10 +50,23 @@ pub(crate) async fn enqueue(
     outbox::insert(tx, &message).await.map_err(map_sqlx_error)
 }
 
+pub(crate) async fn enqueue_recall(
+    tx: &mut Transaction<'_, Postgres>,
+    entity_type: NotificationEntity,
+    entity_id: Uuid,
+) -> Result<(), RepoError> {
+    let message = RecallNotificationsJob {
+        entity_type,
+        entity_id,
+    }
+    .to_outbox()
+    .map_err(|e| RepoError::Unexpected(Box::new(e)))?;
+    outbox::insert(tx, &message).await.map_err(map_sqlx_error)
+}
+
 #[derive(Clone)]
 pub struct PgNotificationRepo {
     pool: PgPool,
-    /// Ngưỡng của cảnh báo kho hằng ngày (chỉ worker dùng).
     alert_settings: AlertSettings,
 }
 
@@ -126,7 +129,6 @@ fn records(rows: Vec<RecordRow>) -> Result<Vec<NotificationRecord>, RepoError> {
     rows.into_iter().map(TryInto::try_into).collect()
 }
 
-/// Thông báo trong hộp thư của `$1`.
 const SELECT_INBOX: &str = "\
     SELECT n.id, n.type AS kind, n.severity, n.title, n.body, n.entity_type, n.entity_id, n.data, \
            n.created_by, u.username AS created_by_name, n.created_at, r.read_at \
@@ -135,7 +137,6 @@ const SELECT_INBOX: &str = "\
     LEFT JOIN users u ON u.id = n.created_by \
     WHERE r.user_id = $1";
 
-/// Một thông báo, không gắn người nhận (`read_at` NULL).
 const SELECT_ONE: &str = "\
     SELECT n.id, n.type AS kind, n.severity, n.title, n.body, n.entity_type, n.entity_id, n.data, \
            n.created_by, u.username AS created_by_name, n.created_at, NULL::TIMESTAMPTZ AS read_at \
@@ -159,7 +160,6 @@ const COUNT: &str = "\
     WHERE r.user_id = $1 AND ($2::BOOLEAN IS FALSE OR r.read_at IS NULL) \
       AND ($3::TEXT IS NULL OR n.type = $3)";
 
-/// User ACTIVE, chưa xoá, có ít nhất một quyền trong `$2` qua role ACTIVE, trừ người thao tác.
 const INSERT_RECIPIENTS: &str = "\
     INSERT INTO notification_recipients (notification_id, user_id) \
     SELECT $1, u.id FROM users u \
@@ -171,7 +171,6 @@ const INSERT_RECIPIENTS: &str = "\
           JOIN permissions p ON p.id = rp.permission_id \
           WHERE ur.user_id = u.id AND p.code = ANY($2))";
 
-/// Có người nhận nào đang bật email cho loại `$2` (mặc định `$3`) không.
 const ANY_EMAIL: &str = "\
     SELECT EXISTS ( \
         SELECT 1 FROM notification_recipients r \
@@ -196,13 +195,11 @@ async fn fetch_one(pool: &PgPool, id: Uuid) -> Result<Option<NotificationRecord>
         .transpose()
 }
 
-/// Lô QUARANTINE của dòng phiếu (`$1` = id phiếu), theo thứ tự dòng.
 const GR_PENDING_LOTS: &str = "\
     SELECT l.lot_code, i.code, i.name FROM goods_receipt_lines gl \
     JOIN lots l ON l.id = gl.lot_id JOIN items i ON i.id = l.item_id \
     WHERE gl.gr_id = $1 AND l.status = 'QUARANTINE' ORDER BY gl.line_no";
 
-/// Nhiều dòng tồn đầu có thể cùng một lô → gộp theo lô, xếp theo dòng đầu tiên.
 const OB_PENDING_LOTS: &str = "\
     SELECT l.lot_code, i.code, i.name \
     FROM (SELECT lot_id, min(line_no) AS line_no FROM stock_opening_lines \
@@ -210,8 +207,6 @@ const OB_PENDING_LOTS: &str = "\
     JOIN lots l ON l.id = ol.lot_id JOIN items i ON i.id = l.item_id \
     WHERE l.status = 'QUARANTINE' ORDER BY ol.line_no";
 
-/// Lô (`$1`) còn đang ở trạng thái `$2`: hàng, tổng tồn, NCC / người bán và số chứng từ tạo ra
-/// lô (phiếu nhập, hoặc phiếu tồn đầu kỳ chưa huỷ gần nhất), ghi chú QC gần nhất.
 const LOT_QC_FACTS: &str = "\
     SELECT l.lot_code, i.code, i.name, bu.code, l.qc_notes, \
         COALESCE((SELECT sum(x.qty_base) FROM stock_balances x WHERE x.lot_id = l.id), 0), \
@@ -226,9 +221,6 @@ const LOT_QC_FACTS: &str = "\
     LEFT JOIN vendors v ON v.id = g.vendor_id \
     WHERE l.id = $1 AND l.status = $2";
 
-/// Lô của một lần worker tự chuyển sang chờ kiểm nghiệm lại (`$1` = id một dòng hồ sơ QC của
-/// lần chạy; các dòng cùng transaction có cùng `created_at`) mà vẫn đang chờ: ngày tới hạn = hạn
-/// dùng nếu đã hết hạn tại ngày chạy, không thì ngày kiểm lại.
 const RETEST_RUN_LOTS: &str = "\
     SELECT lot_code, item_code, item_name, due_date, expired FROM ( \
         SELECT l.lot_code, i.code AS item_code, i.name AS item_name, \
@@ -246,7 +238,6 @@ const RETEST_RUN_LOTS: &str = "\
     ) t WHERE due_date IS NOT NULL \
     ORDER BY expired DESC, due_date, lot_code";
 
-/// Phiếu kiểm kê đang đếm, đã đếm đủ: số phiếu, phạm vi, số dòng, số dòng lệch.
 const STOCK_COUNT_FACTS: &str = "\
     SELECT sc.count_number, \
            lo.code || COALESCE('/' || z.code, '') || COALESCE('/' || sb.code, ''), \
@@ -260,34 +251,27 @@ const STOCK_COUNT_FACTS: &str = "\
         (SELECT 1 FROM stock_count_lines x \
          WHERE x.count_id = sc.id AND x.counted_qty_base IS NULL)";
 
-/// Một lần mở lại kỳ kho: kỳ, lý do, kỳ còn đang mở không.
 const PERIOD_REOPENED_FACTS: &str = "\
     SELECT e.period, e.reason, p.status = 'OPEN' \
     FROM inventory_period_events e JOIN inventory_periods p ON p.period = e.period \
     WHERE e.id = $1 AND e.action = 'REOPEN'";
 
-/// Vị trí còn tồn của lô, theo đường dẫn.
-/// Lô ra của lệnh đã hoàn thành còn chờ QC.
 const MO_PENDING_LOTS: &str = "\
     SELECT l.lot_code, i.code, i.name FROM lots l JOIN items i ON i.id = l.item_id \
     WHERE l.production_order_id = $1 AND l.status = 'QUARANTINE' ORDER BY l.lot_code";
 
-/// Công thức vẫn đang chờ duyệt.
 const BOM_PENDING_FACTS: &str = "\
     SELECT i.code, i.name, b.version, b.production_type, b.effective_from, \
            (SELECT count(*) FROM bom_lines x WHERE x.bom_id = b.id) \
     FROM boms b JOIN items i ON i.id = b.item_id \
     WHERE b.id = $1 AND b.status = 'DRAFT' AND b.submitted_at IS NOT NULL";
 
-/// Hoá đơn NCC vẫn đang chờ duyệt.
 const INVOICE_VARIANCE_FACTS: &str = "\
     SELECT inv.invoice_number, inv.series, inv.number, v.code, v.name, inv.total_amount, \
            inv.currency \
     FROM vendor_invoices inv JOIN vendors v ON v.id = inv.vendor_id \
     WHERE inv.id = $1 AND inv.status = 'PENDING_APPROVAL'";
 
-/// Dòng hàng có giá khác phiếu nhập, hoặc dòng PO (tính mọi hoá đơn chờ duyệt / đã ghi sổ, gồm
-/// hoá đơn này) đã lập hoá đơn vượt lượng đặt. Không áp dung sai: liệt kê để người duyệt xem.
 const INVOICE_VARIANCE_LINES: &str = "\
     SELECT il.line_no, i.code, i.name, g.gr_number, il.uom_code, gl.unit_cost, il.unit_price, \
            CASE WHEN p.qty_base > pol.ordered_qty_base THEN pol.ordered_qty_base END, \
@@ -306,7 +290,6 @@ const INVOICE_VARIANCE_LINES: &str = "\
       AND (il.unit_price <> gl.unit_cost OR p.qty_base > pol.ordered_qty_base) \
     ORDER BY il.line_no";
 
-/// Lệnh SX còn mở + ngày kết thúc kế hoạch (để tính thiếu hàng).
 const ORDER_SUMMARY_FACTS: &str = "\
     SELECT o.order_number, o.batch_no, o.production_type, i.code, i.name, o.planned_qty, \
            o.uom_code, o.planned_start, o.planned_end, \
@@ -402,7 +385,6 @@ async fn qc_pending(
     }))
 }
 
-/// Lệnh SX còn mở → tóm tắt + ngày kết thúc kế hoạch.
 async fn order_summary(
     pool: &PgPool,
     id: Uuid,
@@ -551,7 +533,6 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                 )
                 .await
             }
-            // Lô vừa đổi trạng thái QC: chỉ báo nếu lô vẫn đang ở trạng thái đó.
             (NotificationType::LotQcPending, NotificationEntity::Lot) => {
                 lot_qc(&self.pool, entity_id, LotStatus::Quarantine).await
             }
@@ -564,7 +545,6 @@ impl NotificationDispatchRepo for PgNotificationRepo {
             (NotificationType::LotRetestDue, NotificationEntity::Lot) => {
                 lot_qc(&self.pool, entity_id, LotStatus::Retest).await
             }
-            // Thông báo gộp của lịch chạy hằng ngày: lô QC đã kết luận rồi thì bỏ.
             (NotificationType::LotRetestDue, NotificationEntity::StockAlert) => {
                 let rows: Vec<(String, String, String, NaiveDate, bool)> =
                     sqlx::query_as(RETEST_RUN_LOTS)
@@ -610,7 +590,6 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                     },
                 ))
             }
-            // Chỉ báo khi phiếu vẫn đang đếm và mọi dòng đã có số đếm.
             (NotificationType::StockCountCounted, NotificationEntity::StockCount) => {
                 let row: Option<(String, String, i64, i64)> = sqlx::query_as(STOCK_COUNT_FACTS)
                     .bind(entity_id)
@@ -628,7 +607,6 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                     }),
                 )
             }
-            // Báo cả khi kỳ đã được khoá lại: việc mở lại vẫn là sự kiện cần biết.
             (NotificationType::InventoryPeriodReopened, NotificationEntity::InventoryPeriod) => {
                 let row: Option<(NaiveDate, Option<String>, bool)> =
                     sqlx::query_as(PERIOD_REOPENED_FACTS)
@@ -644,7 +622,6 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                     }
                 }))
             }
-            // Tính lúc worker xử lý job; không có cảnh báo nào → không báo.
             (NotificationType::StockAlertDigest, NotificationEntity::StockAlert) => Ok(
                 alert::digest(&self.pool, self.alert_settings, DIGEST_LINES_PER_GROUP)
                     .await?
@@ -687,7 +664,6 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                     .await?
                     .map(|(o, _)| NotificationFacts::ProductionOrderReleased(Box::new(o))))
             }
-            // Tính lúc worker chạy: đã đủ hàng (giữ thêm / nhập thêm) thì không báo.
             (NotificationType::ProductionShortage, NotificationEntity::ProductionOrder) => {
                 let Some((order, planned_end)) = order_summary(&self.pool, entity_id).await? else {
                     return Ok(None);
@@ -748,7 +724,6 @@ impl NotificationDispatchRepo for PgNotificationRepo {
             .map_err(map_sqlx_error)?
             .rows_affected();
         if recipients == 0 {
-            // Rollback khi drop: không để lại thông báo không ai nhận.
             return Ok(NotificationCreated::NoRecipients);
         }
 
@@ -774,6 +749,45 @@ impl NotificationDispatchRepo for PgNotificationRepo {
             recipients,
             email_queued,
         })
+    }
+
+    async fn recall(
+        &self,
+        entity: NotificationEntity,
+        entity_id: Uuid,
+    ) -> Result<Vec<Uuid>, RepoError> {
+        let mut tx = begin_as(&self.pool, SYSTEM_ACTOR)
+            .await
+            .map_err(map_sqlx_error)?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM notifications WHERE entity_type = $1 AND entity_id = $2 \
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(entity.as_str())
+        .bind(entity_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let mut users: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM notification_recipients \
+             WHERE notification_id = ANY($1) AND read_at IS NULL RETURNING user_id",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        sqlx::query(
+            "DELETE FROM notifications n WHERE n.id = ANY($1) AND NOT EXISTS \
+             (SELECT 1 FROM notification_recipients r WHERE r.notification_id = n.id)",
+        )
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        users.sort_unstable();
+        users.dedup();
+        Ok(users)
     }
 
     async fn pending_emails(

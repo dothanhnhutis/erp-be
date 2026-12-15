@@ -8,7 +8,6 @@ use crate::{
     state::AppState,
 };
 
-/// `/roles`
 pub fn create_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -24,7 +23,6 @@ where
         )
 }
 
-/// `/permissions`
 pub fn create_permission_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,

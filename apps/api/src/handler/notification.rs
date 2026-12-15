@@ -1,5 +1,3 @@
-//! Thông báo trong app của chính user đang đăng nhập (không cần quyền riêng).
-
 use std::collections::VecDeque;
 
 use application::{
@@ -28,7 +26,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /notifications?page=&page_size=&unread_only=&type=` — mới nhất trước.
 pub async fn list_notifications_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -37,7 +34,6 @@ pub async fn list_notifications_handler(
     Ok(Json(state.notification_service.list(&actor, query).await?))
 }
 
-/// `GET /notifications/unread-count` → `{"count": n}`
 pub async fn unread_count_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -45,7 +41,6 @@ pub async fn unread_count_handler(
     Ok(Json(state.notification_service.unread_count(&actor).await?))
 }
 
-/// `POST /notifications/{id}/read` → 204 (đã đọc từ trước vẫn 204; không phải của mình → 404).
 pub async fn mark_read_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -55,7 +50,6 @@ pub async fn mark_read_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /notifications/read-all` → `{"updated": n}`
 pub async fn mark_all_read_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -65,7 +59,6 @@ pub async fn mark_all_read_handler(
     ))
 }
 
-/// `GET /notifications/preferences` — các loại mình nhận được + bật / tắt email.
 pub async fn get_preferences_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -73,7 +66,6 @@ pub async fn get_preferences_handler(
     Ok(Json(state.notification_service.preferences(&actor).await?))
 }
 
-/// `PUT /notifications/preferences` `{"items": [{"type", "email_enabled"}]}`
 pub async fn update_preferences_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -87,17 +79,12 @@ pub async fn update_preferences_handler(
     ))
 }
 
-/// `GET /notifications/stream` (SSE). erp-web mở bằng
-/// `new EventSource(url, { withCredentials: true })`; nối lại thì trình duyệt tự gửi
-/// `Last-Event-ID` → gửi bù tối đa 50 thông báo (lỡ nhiều hơn → `resync`).
-/// Quá 5 kết nối của cùng user trên một instance → 429.
 pub async fn notification_stream_handler(
     State(state): State<AppState>,
     Me(user): Me,
     UserSession(session): UserSession,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Đăng ký trước rồi mới đọc bù: thông báo đến xen giữa có thể trùng, không bị sót.
     let subscription = state.notification_hub.register(user.id)?;
     let last_id = headers
         .get("last-event-id")

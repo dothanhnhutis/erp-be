@@ -1,7 +1,3 @@
-//! Hoá đơn NCC: nháp → gửi ghi sổ (đối chiếu 3 bên; lệch → chờ duyệt) → ghi sổ (điều chỉnh giá vốn
-//! lô) → huỷ (điều chỉnh ngược). Kèm file PDF / ảnh và XML hoá đơn điện tử (bucket private).
-//! Tra cứu điều chỉnh giá vốn lô ([`LotCostService`]).
-
 use chrono::NaiveDate;
 use domain::{
     entities::{
@@ -90,18 +86,15 @@ pub const INVOICE_FILE_TOO_LARGE: &str = "File hoá đơn tối đa 20 MB";
 pub const INVOICE_FILE_UNSUPPORTED: &str = "File hoá đơn chỉ nhận PDF hoặc ảnh JPG, PNG, WebP";
 pub const POSTED_EDITABLE_FIELDS: &str = "Hoá đơn chờ duyệt / đã ghi sổ chỉ sửa được ngày nhận, \
      hạn thanh toán và ghi chú";
-/// Giá vốn sau điều chỉnh bị âm (chênh lệch âm lớn hơn giá vốn hiện tại).
 pub const COST_BELOW_ZERO: &str = "Giá vốn lô sau điều chỉnh bị âm; kiểm tra lại đơn giá hoá đơn";
 pub const DUPLICATE_SUPPLIER_NUMBER: &str =
     "Nhà cung cấp này đã có hoá đơn cùng ký hiệu và số hoá đơn";
 const STORAGE_FAILED: &str = "Không lưu được file, vui lòng thử lại sau";
 
-/// Ký hiệu `VARCHAR(20)`, số `VARCHAR(50)`, nội dung dòng `VARCHAR(255)`.
 const SERIES_MAX_CHARS: usize = 20;
 const NUMBER_MAX_CHARS: usize = 50;
 const DESCRIPTION_MAX_CHARS: usize = 255;
 
-/// Thao tác đang làm — chọn thông báo khi trạng thái hoá đơn không cho phép.
 #[derive(Debug, Clone, Copy)]
 enum Op {
     Create,
@@ -189,7 +182,6 @@ fn rejection_reason(r: &InvoiceLineRejection) -> String {
     }
 }
 
-/// Lý do chặn của một vấn đề đối chiếu (`None` = lệch, không chặn).
 fn blocking_reason(issue: &MatchIssue, gr_number: &str) -> Option<String> {
     Some(match issue {
         MatchIssue::GrNotPosted(status) => format!(
@@ -238,7 +230,6 @@ fn map_write<T>(written: InvoiceWrite<T>, op: Op) -> Result<T, AppError> {
             rejected
                 .iter()
                 .map(|(no, r)| match no {
-                    // Điền sẵn: lỗi theo phiếu nhập, không theo dòng.
                     0 => rejection_reason(r),
                     no => format!("Dòng {no}: {}", rejection_reason(r)),
                 })
@@ -253,7 +244,6 @@ fn map_write<T>(written: InvoiceWrite<T>, op: Op) -> Result<T, AppError> {
         InvoiceWrite::NoGoodsLines => Err(AppError::Validation(NO_GOODS_LINES.into())),
         InvoiceWrite::MatchBlocked(m) => Err(AppError::Conflict(blocked_message(&m))),
         InvoiceWrite::SelfApproval => Err(AppError::Forbidden(SELF_APPROVAL.into())),
-        // Gỡ file: service đổi thông báo theo loại file.
         InvoiceWrite::NoFile => Err(AppError::NotFound(NO_INVOICE_FILE.into())),
     }
 }
@@ -281,7 +271,6 @@ fn reason(text: &str) -> Result<String, AppError> {
     normalize_optional_text(text).ok_or_else(|| AppError::Validation(REASON_REQUIRED.into()))
 }
 
-/// Số + đơn giá + VAT của một dòng; thành tiền có VAT phải vừa cột.
 fn amounts(
     qty: Decimal,
     unit_price: Option<Decimal>,
@@ -329,7 +318,6 @@ fn new_line(req: InvoiceLineRequest) -> Result<NewInvoiceLine, AppError> {
     })
 }
 
-/// Ký hiệu: trim; `""` = không có ký hiệu.
 fn series(text: &str) -> Result<Option<String>, AppError> {
     match normalize_optional_text(text) {
         None => Ok(None),
@@ -385,7 +373,6 @@ where
             .ok_or_else(|| AppError::NotFound(INVOICE_NOT_FOUND.into()))
     }
 
-    /// `GET /vendor-invoices/{id}/match`: chạy được ở mọi trạng thái.
     pub async fn match_lines(
         &self,
         _granted: Granted<VendorInvoiceView>,
@@ -398,7 +385,6 @@ where
             .ok_or_else(|| AppError::NotFound(INVOICE_NOT_FOUND.into()))
     }
 
-    /// `GET /goods-receipts/uninvoiced`.
     pub async fn uninvoiced(
         &self,
         _granted: Granted<VendorInvoiceView>,
@@ -478,7 +464,6 @@ where
         Ok(detail.into())
     }
 
-    /// Nháp: mọi trường. Chờ duyệt / đã ghi sổ: ngày nhận, hạn thanh toán, ghi chú.
     pub async fn update(
         &self,
         _granted: Granted<VendorInvoiceUpdate>,
@@ -618,8 +603,6 @@ where
         Ok(())
     }
 
-    /// `POST /vendor-invoices/{id}/post`: khớp → ghi sổ; lệch → ghi sổ luôn nếu người gửi có
-    /// quyền duyệt và khác người lập, không thì chờ duyệt.
     pub async fn submit(
         &self,
         _granted: Granted<VendorInvoicePost>,
@@ -695,8 +678,6 @@ where
         Ok(detail.into())
     }
 
-    /// `PUT /vendor-invoices/{id}/invoice-file` (PDF / ảnh) | `/xml-file` (XML): thay file cũ
-    /// cùng loại.
     pub async fn upload_file(
         &self,
         _granted: Granted<VendorInvoiceUpdate>,
@@ -778,7 +759,6 @@ where
         Ok(detail.into())
     }
 
-    /// `GET …/invoice-file` | `…/xml-file`: URL ký sống [`DOWNLOAD_TTL`].
     pub async fn download_file(
         &self,
         _granted: Granted<VendorInvoiceView>,
@@ -814,7 +794,6 @@ where
         Ok(url.into())
     }
 
-    /// Xoá object vừa upload nhưng không dùng được (best-effort; lỗi chỉ ghi log).
     async fn discard(&self, key: &str) {
         if let Err(e) = self.storage.delete_private(&[key.to_owned()]).await {
             tracing::warn!(%key, "không xoá được file hoá đơn NCC mồ côi: {e}");
@@ -835,8 +814,6 @@ fn file_error(e: CoaError) -> AppError {
 fn xml_error(e: XmlError) -> AppError {
     AppError::Validation(e.to_string())
 }
-
-// ---------------------------------------------------------------- điều chỉnh giá vốn
 
 pub struct LotCostService<R: LotCostRepo> {
     repo: R,
@@ -875,7 +852,6 @@ impl<R: LotCostRepo> LotCostService<R> {
     }
 }
 
-/// Phiếu nhập đã có hoá đơn chờ duyệt / đã ghi sổ: không huỷ được (dùng ở service phiếu nhập).
 pub(crate) fn receipt_invoiced_error(invoices: &[String]) -> AppError {
     AppError::Conflict(format!(
         "Phiếu nhập đã được lập hoá đơn ({}); huỷ hoá đơn trước rồi mới huỷ phiếu nhập",
@@ -908,14 +884,12 @@ mod tests {
 
     use super::*;
 
-    /// Ghi lại dữ liệu nhận được; mọi thao tác ghi trả `result` (mặc định `NotFound`).
     #[derive(Default)]
     struct FakeInvoices {
         created: Mutex<Vec<NewVendorInvoice>>,
         patches: Mutex<Vec<VendorInvoicePatch>>,
         lines: Mutex<Vec<NewInvoiceLine>>,
         line_patches: Mutex<Vec<InvoiceLinePatch>>,
-        /// `(user_id, can_approve)` của mỗi lần gửi ghi sổ.
         submits: Mutex<Vec<(Uuid, bool)>>,
         reasons: Mutex<Vec<String>>,
         attached: Mutex<Vec<(InvoiceFileKind, NewCoaFile)>>,
@@ -1197,7 +1171,6 @@ mod tests {
         assert_eq!(inv.series.as_deref(), Some("1C26TAA"));
         assert_eq!(inv.number, "0001234");
         assert_eq!(inv.notes, None);
-        // Không điền sẵn → mặc định VND.
         assert_eq!(inv.currency, Some(Currency::Vnd));
         assert_eq!(Some(inv.created_by), actor.user_id());
         assert_eq!(inv.lines[0].target, InvoiceLineTarget::GrLine(gr_line));
@@ -1259,7 +1232,6 @@ mod tests {
             ),
             (json!({"number": "   "}), NUMBER_REQUIRED),
             (json!({"series": "X".repeat(21)}), SERIES_TOO_LONG),
-            // Dòng hàng kèm nội dung / dòng phí thiếu nội dung, thiếu giá / cả hai đích.
             (
                 json!({"lines": [{"gr_line_id": Uuid::now_v7(), "description": "x", "qty": "1"}]}),
                 LINE_TARGET_INVALID,
@@ -1431,7 +1403,6 @@ mod tests {
                     ],
                 ),
                 match_line(2, vec![MatchIssue::NotFromPo]),
-                // Chỉ lệch giá: không nằm trong lý do chặn.
                 match_line(
                     3,
                     vec![MatchIssue::PriceVariance {
@@ -1563,7 +1534,6 @@ mod tests {
         validation(err);
         assert!(svc.storage.put.lock().unwrap().is_empty());
 
-        // Repo trả NotFound → object vừa upload bị xoá.
         let err = svc
             .upload_file(
                 grant(),

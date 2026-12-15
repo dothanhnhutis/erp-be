@@ -30,13 +30,10 @@ const WRITE: ChildMessages = ChildMessages {
 
 const DELETION: DeletionMessages = DeletionMessages {
     not_found: BIN_NOT_FOUND,
-    // Vị trí là cấp thấp nhất, không có con.
     has_children: |n| format!("Vị trí còn {n} dữ liệu phụ thuộc"),
     referenced: "Vị trí đang được sử dụng; hãy tắt vị trí thay vì xoá",
 };
 
-/// Vị trí trong khu vực. Không chuyển sang khu vực khác; tạo / bật lại khi khu vực hoặc kho
-/// đang tắt → 409.
 pub struct BinService<R: BinRepo> {
     repo: R,
 }

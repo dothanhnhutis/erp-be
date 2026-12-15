@@ -3,7 +3,6 @@ use domain::{entities::session::DeviceType, errors::DomainError};
 use serde::{Deserialize, Serialize, Serializer};
 use validator::{Validate, ValidationError};
 
-/// Metadata lấy từ tầng HTTP (không nằm trong body request).
 #[derive(Debug, Default, Clone)]
 pub struct ClientContext {
     pub user_agent: Option<String>,
@@ -41,7 +40,6 @@ fn validate_device_type(device_type: &str) -> Result<(), ValidationError> {
     }
 }
 
-// 1. Định nghĩa hàm serialize tùy chỉnh cho định dạng 3 chữ số millisecond
 pub(crate) fn serialize_dt_to_3millis<S>(
     dt: &DateTime<Utc>,
     serializer: S,
@@ -50,8 +48,6 @@ where
     S: Serializer,
 {
     let rounded_dt = dt.round_subsecs(3);
-    // %%.3fZ sẽ tự động làm tròn/cắt và hiển thị đúng 3 chữ số millisecond kèm chữ Z
-    // let s = dt.to_rfc3339_opts(SecondsFormat::Millis, true);
     let s = rounded_dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
     serializer.serialize_str(&s)
 }

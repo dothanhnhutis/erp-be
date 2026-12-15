@@ -1,9 +1,3 @@
-//! Thùng của lô (đọc, quét mã, chia lại trước lần in đầu) + in nhãn (nhật ký `label_prints`).
-//!
-//! Thứ tự khoá: lô → thùng (chia lại khoá `FOR UPDATE`, in nhãn khoá `FOR SHARE`). In nhãn còn
-//! khoá advisory theo từng id được in, nên hai người in cùng một nhãn chạy nối tiếp và chỉ một
-//! lần được ghi là "in lần đầu".
-
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
@@ -61,7 +55,6 @@ impl PgPackageRepo {
     }
 }
 
-/// Thùng + người tạo + số lần in.
 const LIST_FOR_LOT: &str = "SELECT p.id, p.package_code, p.lot_id, p.seq_no, p.qty_base, \
      p.status, p.voided_at, p.void_reason, p.created_at, p.updated_at, \
      u.id AS created_by_id, u.username AS created_by_username, u.email AS created_by_email, \
@@ -80,8 +73,6 @@ const FIND_BY_CODE: &str = "SELECT p.id, p.package_code, p.lot_id, p.seq_no, p.q
                          FROM label_prints lp WHERE lp.package_id = p.id) pr \
      WHERE p.package_code = $1";
 
-/// Dữ liệu nhãn thùng: hàng, lô, lô NCC (NSX / HSD đúng độ chính xác), chứng từ tạo ra lô,
-/// thứ tự trong các thùng còn hiệu lực.
 const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status, \
      (SELECT count(*) FROM packages x WHERE x.lot_id = p.lot_id AND x.status = 'ACTIVE' \
       AND x.seq_no <= p.seq_no) AS package_index, \
@@ -110,7 +101,6 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
      LEFT JOIN goods_receipts gr ON gr.id = grl.gr_id \
      WHERE p.id = ANY($1)";
 
-/// Dữ liệu nhãn trạng thái QC: lần đổi sang trạng thái hiện tại lấy từ hồ sơ QC.
 const LOT_STATUS_LABELS: &str = "SELECT l.id, l.lot_code, i.code AS item_code, \
      i.name AS item_name, l.status, vl.vendor_lot_code, l.market_lot_code, \
      COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
@@ -231,7 +221,6 @@ async fn list(conn: &mut PgConnection, lot_id: Uuid) -> Result<Vec<PackageRecord
         .collect()
 }
 
-/// Khoá advisory theo từng id (thứ tự id): hai yêu cầu in cùng nhãn chạy nối tiếp.
 async fn lock_targets(conn: &mut PgConnection, ids: &[Uuid]) -> Result<(), RepoError> {
     let mut sorted = ids.to_vec();
     sorted.sort_unstable();
@@ -246,12 +235,10 @@ async fn lock_targets(conn: &mut PgConnection, ids: &[Uuid]) -> Result<(), RepoE
     Ok(())
 }
 
-/// Đường dẫn `kho/khu/vị trí`.
 fn bin_path(b: &StockBinRef) -> String {
     format!("{}/{}/{}", b.location.code, b.zone.code, b.code)
 }
 
-/// Id trong `ids` không có trong `found` (giữ thứ tự gửi lên).
 fn missing(ids: &[Uuid], found: &HashSet<Uuid>) -> Vec<Uuid> {
     ids.iter()
         .filter(|id| !found.contains(id))
@@ -372,8 +359,6 @@ impl PackageRepo for PgPackageRepo {
         if printed {
             return Ok(PackageWrite::AlreadyPrinted);
         }
-        // Lượng đã nhận = bút toán tạo ra lô (tồn đầu kỳ / nhập mua / nhập thành phẩm)
-        // trừ phần đã đảo (huỷ phiếu → 0).
         let received: Decimal = sqlx::query_scalar(
             "SELECT COALESCE(sum(qty_base), 0) FROM inventory_movements \
              WHERE lot_id = $1 AND movement_type IN ('OPENING', 'RECEIPT', 'PRODUCTION_IN')",
@@ -399,7 +384,6 @@ impl PackageRepo for PgPackageRepo {
                 parts
             }
         };
-        // Thùng chưa in lần nào: xoá hẳn, STT cấp lại tiếp sau thùng đã huỷ.
         sqlx::query("DELETE FROM packages WHERE lot_id = $1 AND status = 'ACTIVE'")
             .bind(lot_id)
             .execute(&mut *tx)
@@ -424,12 +408,10 @@ impl PackageRepo for PgPackageRepo {
             .map_err(map_sqlx_error)?;
         lock_targets(&mut tx, ids).await?;
 
-        // (nhãn, tên hiển thị, đã in trước đó chưa, trạng thái QC in trên nhãn)
         let mut labels: HashMap<Uuid, (LabelData, String, bool, Option<LotStatus>)> =
             HashMap::new();
         match kind {
             LabelKind::Package => {
-                // Lô trước, thùng sau (cùng thứ tự với chia lại thùng).
                 sqlx::query(
                     "SELECT id FROM lots WHERE id IN (SELECT lot_id FROM packages \
                      WHERE id = ANY($1)) ORDER BY id FOR SHARE",
@@ -503,7 +485,6 @@ impl PackageRepo for PgPackageRepo {
                 }
             }
             LabelKind::LotStatus => {
-                // Khoá lô `FOR SHARE`: QC không đổi trạng thái giữa lúc đọc và lúc ghi nhật ký.
                 sqlx::query("SELECT id FROM lots WHERE id = ANY($1) ORDER BY id FOR SHARE")
                     .bind(ids)
                     .execute(&mut *tx)

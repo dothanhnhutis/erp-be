@@ -1,5 +1,3 @@
-//! Số lô thị trường: gom các lô tự sản xuất dùng chung một số (mỗi mẻ một lô nội bộ).
-
 use std::sync::LazyLock;
 
 use domain::{
@@ -24,7 +22,6 @@ const MARKET_LOT_FROM: &str = "FROM lots l \
      JOIN items i ON i.id = l.item_id \
      JOIN uoms bu ON bu.id = i.base_uom_id";
 
-/// Mỗi lô: lượng nhập thành phẩm, tồn, đã xuất bán (đều ròng, tính cả bút toán đảo).
 static SELECT_SUMMARIES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT l.market_lot_code, {ITEM_COLUMNS}, count(*) AS batch_count, \

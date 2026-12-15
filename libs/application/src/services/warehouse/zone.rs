@@ -33,7 +33,6 @@ const DELETION: DeletionMessages = DeletionMessages {
     referenced: "Khu vực đang được sử dụng; hãy tắt khu vực thay vì xoá",
 };
 
-/// Khu vực trong kho. Không chuyển sang kho khác; tạo / bật lại khi kho đang tắt → 409.
 pub struct ZoneService<R: ZoneRepo> {
     repo: R,
 }
@@ -145,7 +144,6 @@ mod tests {
 
     use super::*;
 
-    /// Ghi lại input; `create` → kho không tồn tại, `update` → kho đang tắt, `delete` → bị tham chiếu.
     #[derive(Default)]
     struct FakeZones {
         created: Mutex<Vec<NewZone>>,

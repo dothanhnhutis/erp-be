@@ -1,7 +1,3 @@
-//! Quản trị vai trò + danh mục quyền.
-//! Thứ tự extractor: `Require<P>` đặt trước path/query/body → thiếu quyền nhận 403 trước 400/422.
-//! Luật theo dữ liệu (chống leo thang, vai trò hệ thống, chặn xoá khi còn user) nằm trong `RoleService`.
-
 use application::dto::role::{CreateRoleRequest, RoleListQuery, UpdateRoleRequest};
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{RoleCreate, RoleDelete, RoleUpdate, RoleView};
@@ -18,7 +14,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /roles?page=&page_size=&q=&status=&sort=` (sort: `cột[:asc|desc],...`)
 pub async fn list_roles_handler(
     State(state): State<AppState>,
     Require(granted): Require<RoleView>,
@@ -27,7 +22,6 @@ pub async fn list_roles_handler(
     Ok(Json(state.role_service.list(granted, query).await?))
 }
 
-/// `GET /roles/{id}`
 pub async fn get_role_handler(
     State(state): State<AppState>,
     Require(granted): Require<RoleView>,
@@ -36,7 +30,6 @@ pub async fn get_role_handler(
     Ok(Json(state.role_service.get(granted, id).await?))
 }
 
-/// `POST /roles` → 201.
 pub async fn create_role_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -47,7 +40,6 @@ pub async fn create_role_handler(
     Ok((StatusCode::CREATED, Json(role)))
 }
 
-/// `PATCH /roles/{id}` — `{name?, description?, status?, permission_codes?}`.
 pub async fn update_role_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -60,7 +52,6 @@ pub async fn update_role_handler(
     ))
 }
 
-/// `DELETE /roles/{id}` — xoá thật → 204; còn user đang dùng → 409.
 pub async fn delete_role_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -71,7 +62,6 @@ pub async fn delete_role_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `GET /permissions` — danh mục quyền (không phân trang) để dựng ô chọn quyền.
 pub async fn list_permissions_handler(
     State(state): State<AppState>,
     Require(granted): Require<RoleView>,

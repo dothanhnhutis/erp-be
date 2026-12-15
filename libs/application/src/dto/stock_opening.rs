@@ -1,12 +1,3 @@
-//! Phiếu tồn đầu kỳ (`/stock-openings`, `/stock-openings/{id}/lines/{line_id}`).
-//!
-//! - Mỗi dòng: hàng + vị trí + đơn vị + số lượng + giá vốn / 1 đơn vị CHÍNH (VND), kèm mã lô cũ
-//!   (tuỳ chọn), lô NCC, trạng thái QC (mặc định `RELEASED`).
-//! - Ghi sổ: dòng cùng mã lô gộp thành một lô ở nhiều vị trí; dòng không có mã lô → hệ thống cấp
-//!   `LOT{YYMM}-0001`. Lô đã duyệt / không đạt ghi người ghi sổ là người duyệt.
-//! - PATCH: trường vắng mặt = giữ nguyên; văn bản `""` = xoá (mã lô `""` → hệ thống cấp);
-//!   `vendor_lot_id: null` = gỡ lô NCC.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -32,24 +23,18 @@ use crate::dto::{
     stock::{StockBinResponse, VendorLotRefResponse},
 };
 
-/// `GET /stock-openings?page=&page_size=&q=&status=&item_id=&date_from=&date_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct StockOpeningListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số phiếu, ghi chú.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<StockDocStatus>,
-    /// Chỉ phiếu có dòng của hàng này.
     pub item_id: Option<Uuid>,
-    /// `YYYY-MM-DD` (ngày chốt tồn), tính cả 2 đầu.
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
-    /// Cột: `status` (mặc định asc), `opening_number` | `opening_date` | `created_at` |
-    /// `updated_at` (mặc định desc). Vắng mặt → `opening_date:desc,opening_number:desc`.
     pub sort: Option<SortParam<StockOpeningSort>>,
 }
 
@@ -77,11 +62,6 @@ impl StockOpeningListQuery {
     }
 }
 
-// ---------------------------------------------------------------- request
-
-/// Một dòng tồn đầu. `uom_id`: đơn vị dùng được của hàng (hệ số về đơn vị chính do hệ thống
-/// lấy). `unit_cost_vnd`: giá vốn / 1 đơn vị CHÍNH. `lot_code`: mã lô đang dán trên hàng (trim,
-/// viết hoa); vắng / `""` → hệ thống cấp mã khi ghi sổ.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct OpeningLineRequest {
@@ -92,17 +72,13 @@ pub struct OpeningLineRequest {
     #[validate(length(max = 50, message = "Mã lô tối đa 50 ký tự"))]
     pub lot_code: Option<String>,
     pub vendor_lot_id: Option<Uuid>,
-    /// Vắng mặt → `RELEASED`.
     pub lot_status: Option<LotStatus>,
     pub unit_cost_vnd: Decimal,
-    /// Số thùng (1–1000): ghi sổ tạo thùng + mã thùng để in nhãn.
     pub package_count: Option<i32>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
 
-/// `POST /stock-openings`. `opening_date` vắng → hôm nay (giờ Việt Nam), không được sau hôm
-/// nay. `lines` có thể rỗng (thêm sau); tối đa 500 dòng mỗi lần gửi.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateStockOpeningRequest {
@@ -114,7 +90,6 @@ pub struct CreateStockOpeningRequest {
     pub lines: Vec<OpeningLineRequest>,
 }
 
-/// `PATCH /stock-openings/{id}` (chỉ phiếu nháp).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateStockOpeningRequest {
@@ -123,30 +98,24 @@ pub struct UpdateStockOpeningRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /stock-openings/{id}/lines/{line_id}`. Không đổi được hàng của dòng (xoá rồi thêm lại).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateOpeningLineRequest {
     pub storage_bin_id: Option<Uuid>,
     pub uom_id: Option<Uuid>,
     pub qty: Option<Decimal>,
-    /// `""` = để hệ thống cấp mã.
     #[validate(length(max = 50, message = "Mã lô tối đa 50 ký tự"))]
     pub lot_code: Option<String>,
     #[serde(default, deserialize_with = "nullable")]
     pub vendor_lot_id: Option<Option<Uuid>>,
     pub lot_status: Option<LotStatus>,
     pub unit_cost_vnd: Option<Decimal>,
-    /// `null` = bỏ số thùng.
     #[serde(default, deserialize_with = "nullable")]
     pub package_count: Option<Option<i32>>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
 
-// ---------------------------------------------------------------- response
-
-/// Phần đầu phiếu (danh sách, và phần trên của chi tiết).
 #[derive(Debug, Serialize)]
 pub struct StockOpeningResponse {
     pub id: Uuid,
@@ -155,7 +124,6 @@ pub struct StockOpeningResponse {
     pub status: StockDocStatus,
     pub notes: Option<String>,
     pub line_count: u64,
-    /// Tổng giá trị các dòng (VND).
     pub total_value_vnd: Decimal,
     pub created_by: UserRefResponse,
     pub posted_by: Option<UserRefResponse>,
@@ -214,21 +182,17 @@ pub struct StockOpeningLineResponse {
     pub line_no: i32,
     pub item: ItemRefResponse,
     pub bin: StockBinResponse,
-    /// Đơn vị nhập; mã / tên / hệ số là bản chụp lúc ghi dòng.
     pub uom_id: Uuid,
     pub uom_code: String,
     pub uom_name: String,
     pub conversion_factor: Decimal,
     pub qty: Decimal,
     pub qty_base: Decimal,
-    /// Mã lô ghi trên dòng; `null` = hệ thống cấp khi ghi sổ.
     pub lot_code: Option<String>,
     pub vendor_lot: Option<VendorLotRefResponse>,
     pub lot_status: LotStatus,
-    /// Giá vốn / 1 đơn vị chính (VND).
     pub unit_cost_vnd: Decimal,
     pub value_vnd: Decimal,
-    /// Lô đã tạo / gắn khi ghi sổ.
     pub lot: Option<LotCodeResponse>,
     pub package_count: Option<i32>,
     pub notes: Option<String>,
@@ -265,7 +229,6 @@ impl From<StockOpeningLineRecord> for StockOpeningLineResponse {
     }
 }
 
-/// `GET /stock-openings/{id}`: phần đầu phiếu + các dòng theo `line_no`.
 #[derive(Debug, Serialize)]
 pub struct StockOpeningDetailResponse {
     #[serde(flatten)]
@@ -321,7 +284,6 @@ mod tests {
             serde_json::from_value::<CreateStockOpeningRequest>(json!({"status": "POSTED"}))
                 .is_err()
         );
-        // Không đổi được hàng của dòng.
         assert!(
             serde_json::from_value::<UpdateOpeningLineRequest>(json!({"item_id": Uuid::now_v7()}))
                 .is_err()

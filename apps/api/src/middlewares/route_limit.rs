@@ -1,17 +1,3 @@
-//! Giới hạn riêng từng route, cộng dồn với giới hạn chung ([`super::rate_limit`]).
-//!
-//! Gắn ngay cạnh route:
-//! ```ignore
-//! let limit = |policy| from_fn_with_state(RouteLimit::new(state.clone(), policy), route_limit);
-//! .route("/forgot-password", post(handler).layer(limit(&policy::FORGOT_PASSWORD)))
-//! ```
-//! Mọi ngưỡng nằm trong [`policy`]. Các route dùng chung một chính sách thì dùng chung bucket.
-//! Khoá Redis: `rl:route:{name}:{window_secs}:{ip:<ip> | u:<user_id>}`.
-//! Gỡ chặn thủ công: `redis-cli DEL rl:route:forgot_password:900:ip:<ip>`.
-//!
-//! Thứ tự: giới hạn chung → `require_auth` (nhóm private) → giới hạn route → handler.
-//! Redis lỗi → cho qua (ghi warn).
-
 use std::net::{IpAddr, SocketAddr};
 
 use application::authz::Actor;
@@ -29,37 +15,31 @@ use crate::{
     state::AppState,
 };
 
-/// Đếm theo ai.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Ip,
-    /// User đang đăng nhập (`Actor` do `require_auth` gắn). Route public → tính theo IP.
     User,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Rule {
     pub scope: Scope,
-    /// Số request tối đa trong cửa sổ (request thứ `limit + 1` bị 429).
     pub limit: u64,
     pub window_secs: u64,
 }
 
 #[derive(Debug)]
 pub struct RoutePolicy {
-    /// Tên bucket trong khoá Redis; route dùng chung chính sách → chung bucket.
     pub name: &'static str,
     pub rules: &'static [Rule],
 }
 
-/// Mọi giới hạn riêng của route — một chỗ để xem và chỉnh.
 pub mod policy {
     use super::{
         Rule, RoutePolicy,
         Scope::{Ip, User},
     };
 
-    /// Chặn spam mail hàng loạt từ một IP (mỗi email còn throttle riêng 60 giây, 5 lần/ngày).
     pub static FORGOT_PASSWORD: RoutePolicy = RoutePolicy {
         name: "forgot_password",
         rules: &[
@@ -76,8 +56,6 @@ pub mod policy {
         ],
     };
 
-    /// Các route nhận token trong link email (kích hoạt, đặt lại mật khẩu) — một bucket chung
-    /// để không quét token qua route khác được.
     pub static TOKEN_LINK: RoutePolicy = RoutePolicy {
         name: "token_link",
         rules: &[Rule {
@@ -87,7 +65,6 @@ pub mod policy {
         }],
     };
 
-    /// Upload ảnh đại diện: mỗi lần tốn CPU xử lý ảnh + ghi storage.
     pub static AVATAR_UPLOAD: RoutePolicy = RoutePolicy {
         name: "avatar_upload",
         rules: &[Rule {
@@ -97,7 +74,6 @@ pub mod policy {
         }],
     };
 
-    /// Upload ảnh / tài liệu hàng hoá (chung một bucket): tốn CPU xử lý + ghi storage.
     pub static ITEM_FILE_UPLOAD: RoutePolicy = RoutePolicy {
         name: "item_file_upload",
         rules: &[Rule {
@@ -107,7 +83,6 @@ pub mod policy {
         }],
     };
 
-    /// Upload COA của lô NCC (PDF giữ nguyên, ảnh được xử lý lại): tốn CPU + ghi storage.
     pub static COA_UPLOAD: RoutePolicy = RoutePolicy {
         name: "coa_upload",
         rules: &[Rule {
@@ -117,7 +92,6 @@ pub mod policy {
         }],
     };
 
-    /// Upload file hoá đơn của phiếu nhập (như COA): tốn CPU + ghi storage.
     pub static INVOICE_FILE_UPLOAD: RoutePolicy = RoutePolicy {
         name: "invoice_file_upload",
         rules: &[Rule {
@@ -128,7 +102,6 @@ pub mod policy {
     };
 }
 
-/// State của middleware: AppState (config, limiter) + chính sách của route.
 #[derive(Clone)]
 pub struct RouteLimit {
     state: AppState,
@@ -247,7 +220,6 @@ mod tests {
             route_key(&PER_USER, rule, ip("1.1.1.1"), None),
             "rl:route:demo:3600:ip:1.1.1.1"
         );
-        // Scope IP bỏ qua user dù đã đăng nhập.
         let ip_rule = &policy::TOKEN_LINK.rules[0];
         assert_eq!(
             route_key(&policy::TOKEN_LINK, ip_rule, ip("1.1.1.1"), Some(id)),

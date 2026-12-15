@@ -1,12 +1,3 @@
-//! Phân trang offset + sắp xếp cho API danh sách.
-//!
-//! Query: `?page=1&page_size=20&sort=status,created_at:desc`. Response:
-//! `{"items": [...], "pagination": {"page", "page_size", "total", "total_pages"}}`.
-//!
-//! Mở rộng cho bảng lớn sau này (hoá đơn, phiếu kho...): thêm `cursor` vào query và
-//! `next_cursor` / `prev_cursor` vào `pagination` — chỉ THÊM trường, client cũ không vỡ.
-//! Thứ tự danh sách luôn có `id` làm tiêu chí phụ nên `(giá trị sort, id)` dùng được làm cursor.
-
 use chrono::{DateTime, SubsecRound, Utc};
 use domain::pagination::{MAX_SORT_KEYS, PageRequest, SortField, SortKey, SortOrder};
 use serde::{
@@ -16,13 +7,11 @@ use serde::{
 
 pub const DEFAULT_PAGE_SIZE: u32 = 20;
 pub const MAX_PAGE_SIZE: u32 = 100;
-/// Chặn OFFSET quá sâu (quét bỏ hàng trăm nghìn dòng).
 pub const MAX_PAGE: u32 = 10_000;
 
 pub const PAGE_RANGE_MESSAGE: &str = "Số trang phải từ 1 đến 10000";
 pub const PAGE_SIZE_RANGE_MESSAGE: &str = "Số dòng mỗi trang phải từ 1 đến 100";
 
-/// Trang từ query (đã qua `#[validate(range)]` ở DTO), điền mặc định.
 pub fn page_request(page: Option<u32>, page_size: Option<u32>) -> PageRequest {
     PageRequest {
         page: page.unwrap_or(1),
@@ -64,9 +53,6 @@ impl<T> Page<T> {
     }
 }
 
-/// `?sort=cột[:asc|desc],...`: tối đa `MAX_SORT_KEYS` cột, không lặp, theo độ ưu tiên giảm dần.
-/// Bỏ hướng → hướng mặc định của cột (`SortField::default_order`). Chuỗi rỗng → không có khoá
-/// (dùng mặc định của danh sách). Sai cú pháp → lỗi deserialize (API trả 400).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortParam<F>(Vec<SortKey<F>>);
 
@@ -116,7 +102,6 @@ impl<'de, F: SortField> Deserialize<'de> for SortParam<F> {
     }
 }
 
-/// Khoá sắp xếp từ query; vắng mặt hoặc rỗng → `default`.
 pub fn sort_keys<F>(sort: Option<SortParam<F>>, default: SortKey<F>) -> Vec<SortKey<F>> {
     match sort {
         Some(SortParam(keys)) if !keys.is_empty() => keys,
@@ -124,12 +109,10 @@ pub fn sort_keys<F>(sort: Option<SortParam<F>>, default: SortKey<F>) -> Vec<Sort
     }
 }
 
-/// Chuỗi tìm kiếm: trim; rỗng → không lọc.
 pub fn normalize_search(q: Option<String>) -> Option<String> {
     q.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
-/// Như `serialize_dt_to_3millis` nhưng cho trường có thể rỗng.
 pub(crate) fn serialize_opt_dt_to_3millis<S>(
     dt: &Option<DateTime<Utc>>,
     serializer: S,
@@ -202,7 +185,6 @@ mod tests {
     fn sort_parses_columns_in_priority_order() {
         use SortOrder::{Asc, Desc};
         assert_eq!(keys("status,created_at:desc"), Ok(vec![(Col::Status, Asc), (Col::CreatedAt, Desc)]));
-        // Bỏ hướng → hướng mặc định của từng cột; khoảng trắng và hoa/thường của hướng được bỏ qua.
         assert_eq!(keys(" created_at , name "), Ok(vec![(Col::CreatedAt, Desc), (Col::Name, Asc)]));
         assert_eq!(keys("created_at:ASC, name : desc"), Ok(vec![(Col::CreatedAt, Asc), (Col::Name, Desc)]));
         assert_eq!(keys("  "), Ok(vec![]));

@@ -1,6 +1,3 @@
-//! Tài khoản của tôi: đổi tên hiển thị, đổi mật khẩu (so sánh rồi ghi, giữ phiên hiện tại).
-//! Chạy: cargo test -p infrastructure --test account  (cần DATABASE_URL)
-
 use domain::{outbox::OutboxMessage, repositories::AccountRepo};
 use infrastructure::repositories::user_repo::PgUserRepo;
 use sqlx::PgPool;
@@ -101,8 +98,6 @@ async fn change_password_keeps_current_session_only(pool: PgPool) {
     assert!(token_used, "link đặt lại mật khẩu còn hạn phải bị huỷ");
     assert_eq!(outbox_count(&pool).await, 1);
 
-    // Đổi lần nữa với hash cũ (yêu cầu song song đã kiểm tra mật khẩu trước khi lần 1 ghi)
-    // → không ghi gì.
     assert!(repo
         .change_password(user, OLD_HASH, "khac", current, outbox())
         .await
@@ -134,7 +129,6 @@ async fn inactive_user_cannot_change_password_or_name(pool: PgPool) {
     let active = insert_user(&pool, "an@erp.vn", "ACTIVE").await;
     let user = repo.update_username(active, "Tên Mới").await.unwrap().unwrap();
     assert_eq!(user.username.as_deref(), Some("Tên Mới"));
-    // Audit ghi chính user là người sửa.
     let actor: String = sqlx::query_scalar(
         "SELECT changed_by FROM audit_logs WHERE table_name = 'users' AND record_id = $1::text AND action = 'UPDATE' ORDER BY id DESC LIMIT 1",
     )
@@ -189,7 +183,6 @@ async fn active_roles_skip_deactivated_ones_and_sort_by_name(pool: PgPool) {
     );
     assert!(repo.active_roles(lonely).await.unwrap().is_empty());
 
-    // Role hệ thống trả kèm `code`.
     let super_admin: Uuid = sqlx::query_scalar(
         "INSERT INTO roles (code, name) VALUES ('SUPER_ADMIN', 'Super Admin') RETURNING id",
     )

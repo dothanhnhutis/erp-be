@@ -6,9 +6,6 @@ use domain::mail::Mailer;
 
 use super::{JobContext, JobError};
 
-/// Sinh token kích hoạt mới rồi gửi email chứa link.
-/// User đã kích hoạt / đã xoá → bỏ qua (ack), không gửi.
-/// Thử lại sau lỗi SMTP sẽ sinh token mới; mọi token INIT của user bị vô hiệu khi kích hoạt.
 pub async fn handle(ctx: &JobContext, job: ActivationEmailJob) -> Result<(), JobError> {
     let Some(issued) = ctx
         .activation

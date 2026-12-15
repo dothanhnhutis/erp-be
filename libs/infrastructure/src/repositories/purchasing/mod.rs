@@ -1,7 +1,3 @@
-//! Repo nhà cung cấp + phiếu mua hàng. Alias cố định trong mọi câu SQL:
-//! `v` = vendors, `vi` = vendor_items, `i` = items, `b` = uoms (đơn vị chính của hàng),
-//! `p` = purchase_orders, `l` = purchase_order_lines.
-
 pub mod purchase_order;
 pub mod vendor;
 pub mod vendor_invoice;

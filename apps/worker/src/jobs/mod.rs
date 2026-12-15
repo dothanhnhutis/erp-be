@@ -1,10 +1,7 @@
-//! Handler cho từng loại job. Thêm job mới:
-//! 1. thêm topic + struct message ở `application::jobs` (topic vào `topics::ALL`)
-//! 2. thêm module handler ở đây và một nhánh trong [`dispatch`].
-
 pub mod activation_email;
 pub mod notification_create;
 pub mod notification_email;
+pub mod notification_recall;
 pub mod password_changed_email;
 pub mod password_reset_email;
 pub mod storage_delete;
@@ -29,7 +26,6 @@ use infrastructure::{
 };
 use serde::de::DeserializeOwned;
 
-/// Phụ thuộc dùng chung cho các handler.
 pub struct JobContext {
     pub activation: ActivationService<PgUserRepo, PgPasswordTokenRepo>,
     pub password_reset: PasswordResetService<PgUserRepo, PgPasswordTokenRepo>,
@@ -43,10 +39,8 @@ pub struct JobContext {
 
 #[derive(Debug, thiserror::Error)]
 pub enum JobError {
-    /// Thử lại có thể thành công (DB/SMTP tạm lỗi).
     #[error("lỗi tạm thời: {0}")]
     Transient(String),
-    /// Thử lại cũng vô ích → DLQ.
     #[error("lỗi vĩnh viễn: {0}")]
     Permanent(String),
 }
@@ -54,7 +48,6 @@ pub enum JobError {
 impl From<AppError> for JobError {
     fn from(e: AppError) -> Self {
         match e {
-            // Lỗi hệ thống (DB mất kết nối...) thường là tạm thời.
             AppError::Internal(m) => JobError::Transient(m),
             other => JobError::Permanent(other.to_string()),
         }
@@ -82,6 +75,7 @@ pub async fn dispatch(ctx: &JobContext, queue: &str, payload: &[u8]) -> Result<(
             storage_delete::handle_private(ctx, parse(payload)?).await
         }
         topics::NOTIFICATION_CREATE => notification_create::handle(ctx, parse(payload)?).await,
+        topics::NOTIFICATION_RECALL => notification_recall::handle(ctx, parse(payload)?).await,
         topics::EMAIL_NOTIFICATION => notification_email::handle(ctx, parse(payload)?).await,
         other => Err(JobError::Permanent(format!(
             "không có handler cho queue {other}"

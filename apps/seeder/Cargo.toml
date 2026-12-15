@@ -5,9 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-# Dữ liệu giả cho dev. KHÔNG bật khi build bản production:
-#   dev : cargo run -p erp-seeder --features dev-fixtures -- all
-#   prod: cargo build -p erp-seeder --release
 dev-fixtures = []
 
 [dependencies]

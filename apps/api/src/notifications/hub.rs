@@ -1,12 +1,3 @@
-//! Sổ kết nối SSE của instance này + task nhận tín hiệu từ kênh Redis.
-//!
-//! - `created{id}` → đọc thông báo + người nhận (chỉ trong số user đang mở SSE ở đây) một lần từ
-//!   Postgres → gửi `notification` + `unread_count` cho các kết nối của họ.
-//! - `read{user_id}` → gửi lại `unread_count` cho các tab của người đó.
-//! - Subscribe lại Redis sau khi mất kết nối → gửi `resync` cho mọi kết nối.
-//! - Kết nối đọc chậm làm đầy buffer → đóng kết nối đó; erp-web nối lại và nhận bù qua
-//!   `Last-Event-ID`.
-
 use std::{
     collections::HashMap,
     sync::{
@@ -23,18 +14,15 @@ use uuid::Uuid;
 
 use crate::state::NotificationSvc;
 
-/// Mỗi user tối đa bấy nhiêu kết nối SSE trên một instance (mỗi tab một kết nối).
 pub const MAX_STREAMS_PER_USER: usize = 5;
 pub const TOO_MANY_STREAMS: &str =
     "Đã mở quá nhiều kết nối nhận thông báo; hãy đóng bớt tab ERP rồi thử lại";
-/// Sự kiện chờ gửi tối đa của một kết nối.
 const CONNECTION_BUFFER: usize = 32;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HubEvent {
     Notification(Box<NotificationResponse>),
     UnreadCount(u64),
-    /// Có thể đã lỡ thông báo → erp-web tải lại danh sách + số chưa đọc.
     Resync,
 }
 
@@ -48,7 +36,6 @@ struct Registry {
 
 impl Registry {
     fn lock(&self) -> std::sync::MutexGuard<'_, Connections> {
-        // Không có thao tác nào panic khi đang giữ khoá; poison vẫn dùng tiếp được.
         self.conns.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -70,7 +57,6 @@ impl Registry {
         }
     }
 
-    /// Gửi không chờ; kết nối đầy / đã đóng bị bỏ khỏi sổ (stream của nó kết thúc).
     fn send(&self, user_id: Uuid, event: &HubEvent) {
         let mut conns = self.lock();
         if let Some(list) = conns.get_mut(&user_id) {
@@ -100,7 +86,6 @@ pub struct NotificationHub {
     registry: Arc<Registry>,
 }
 
-/// Một kết nối SSE đã đăng ký. Drop → tự rời sổ.
 pub struct Subscription {
     pub events: mpsc::Receiver<HubEvent>,
     _guard: Registration,
@@ -119,7 +104,6 @@ impl Drop for Registration {
 }
 
 impl NotificationHub {
-    /// Tạo hub và chạy task nhận tín hiệu; task dừng khi kênh tín hiệu đóng (API tắt).
     pub fn start(service: Arc<NotificationSvc>, signals: mpsc::Receiver<BusSignal>) -> Self {
         let hub = Self {
             registry: Arc::default(),
@@ -134,7 +118,6 @@ impl NotificationHub {
         {
             let mut conns = self.registry.lock();
             let list = conns.entry(user_id).or_default();
-            // Bỏ kết nối đã đóng trước khi đếm.
             list.retain(|(_, tx)| !tx.is_closed());
             if list.len() >= MAX_STREAMS_PER_USER {
                 return Err(AppError::TooManyRequests {
@@ -186,7 +169,6 @@ async fn push_created(registry: &Registry, service: &NotificationSvc, id: Uuid) 
         Ok(Some(found)) => found,
         Ok(None) => return,
         Err(e) => {
-            // Không đẩy được thì thôi: thông báo vẫn nằm trong hộp thư.
             tracing::warn!(%id, "đọc thông báo để đẩy SSE lỗi: {e}");
             return;
         }
@@ -228,7 +210,6 @@ mod tests {
             hub.register(user),
             Err(AppError::TooManyRequests { .. })
         ));
-        // Người khác không bị ảnh hưởng.
         let other = hub.register(Uuid::now_v7()).unwrap();
         subs.pop();
         let _again = hub.register(user).unwrap();
@@ -246,7 +227,6 @@ mod tests {
         assert_eq!(a.events.recv().await, Some(HubEvent::UnreadCount(2)));
         assert_eq!(b.events.recv().await, Some(HubEvent::UnreadCount(2)));
 
-        // `b` không đọc nữa → đầy buffer → bị đóng; `a` vẫn nhận.
         for i in 0..=CONNECTION_BUFFER as u64 {
             hub.registry.send(user, &HubEvent::UnreadCount(i));
             assert_eq!(a.events.recv().await, Some(HubEvent::UnreadCount(i)));

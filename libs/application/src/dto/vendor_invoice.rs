@@ -1,12 +1,3 @@
-//! Hoá đơn NCC (`/vendor-invoices`), hàng đã về chưa có hoá đơn (`/goods-receipts/uninvoiced`),
-//! điều chỉnh giá vốn lô (`/cost-adjustments`).
-//!
-//! - Dòng hàng gửi `gr_line_id` (hàng, đơn vị lấy theo dòng phiếu nhập; `qty` theo đơn vị nhận;
-//!   `unit_price` vắng → đơn giá phiếu nhập; `vat_rate_pct` vắng → VAT dòng PO). Dòng phí gửi
-//!   `line_type` = `FREIGHT` (phân bổ vào giá vốn) | `OTHER` (không vào giá vốn) + `description`
-//!   + `unit_price`.
-//! - PATCH: trường vắng mặt = giữ nguyên; văn bản `""` = xoá; ngày `null` = xoá.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -43,33 +34,23 @@ use crate::dto::{
     stock::{CoaResponse, LotSummaryResponse, StockDocResponse},
 };
 
-/// Tối đa số phiếu nhập điền sẵn trong một lần tạo hoá đơn.
 pub const MAX_PREFILL_RECEIPTS: usize = 50;
 
-// ---------------------------------------------------------------- query
-
-/// `GET /vendor-invoices?page=&page_size=&q=&status=&match_status=&vendor_id=&gr_id=&item_id=&date_from=&date_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct VendorInvoiceListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số nội bộ, ký hiệu / số hoá đơn, mã / tên NCC.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<InvoiceStatus>,
     pub match_status: Option<MatchStatus>,
     pub vendor_id: Option<Uuid>,
-    /// Chỉ hoá đơn có dòng thuộc phiếu nhập này.
     pub gr_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
-    /// `YYYY-MM-DD` theo ngày hoá đơn, tính cả 2 đầu.
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
-    /// Cột: `status` | `vendor_code` | `due_date` (mặc định asc), `invoice_number` |
-    /// `invoice_date` | `created_at` | `updated_at` (mặc định desc). Vắng mặt →
-    /// `invoice_date:desc,invoice_number:desc`.
     pub sort: Option<SortParam<VendorInvoiceSort>>,
 }
 
@@ -100,7 +81,6 @@ impl VendorInvoiceListQuery {
     }
 }
 
-/// `GET /goods-receipts/uninvoiced?page=&page_size=&vendor_id=&gr_id=&q=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct UninvoicedQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -109,7 +89,6 @@ pub struct UninvoicedQuery {
     pub page_size: Option<u32>,
     pub vendor_id: Option<Uuid>,
     pub gr_id: Option<Uuid>,
-    /// Tìm trong số phiếu nhập / PO, mã / tên hàng.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
 }
@@ -127,7 +106,6 @@ impl UninvoicedQuery {
     }
 }
 
-/// `GET /cost-adjustments?page=&page_size=&lot_id=&item_id=&invoice_id=&vendor_id=&date_from=&date_to=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct CostAdjustmentListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -138,7 +116,6 @@ pub struct CostAdjustmentListQuery {
     pub item_id: Option<Uuid>,
     pub invoice_id: Option<Uuid>,
     pub vendor_id: Option<Uuid>,
-    /// `YYYY-MM-DD` theo ngày điều chỉnh (giờ Việt Nam), tính cả 2 đầu.
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
 }
@@ -159,30 +136,20 @@ impl CostAdjustmentListQuery {
     }
 }
 
-// ---------------------------------------------------------------- request
-
-/// Một dòng hoá đơn: dòng hàng (`gr_line_id`) hoặc dòng phí (`line_type` + `description`).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct InvoiceLineRequest {
     pub gr_line_id: Option<Uuid>,
-    /// Chỉ dòng phí: `FREIGHT` | `OTHER`. Dòng hàng vắng (hoặc `GOODS`).
     pub line_type: Option<InvoiceLineType>,
     #[validate(length(max = 255, message = "Nội dung dòng tối đa 255 ký tự"))]
     pub description: Option<String>,
     pub qty: Decimal,
-    /// Theo tiền hoá đơn, chưa VAT. Dòng phí bắt buộc.
     pub unit_price: Option<Decimal>,
     pub vat_rate_pct: Option<Decimal>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
 
-/// `POST /vendor-invoices`.
-///
-/// - `gr_ids` → điền sẵn phần chưa lập hoá đơn của các phiếu nhập (khi đó không gửi `lines`).
-/// - `currency` vắng → loại tiền của các phiếu nhập điền sẵn, không thì VND. USD cần
-///   `exchange_rate`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateVendorInvoiceRequest {
@@ -200,14 +167,11 @@ pub struct CreateVendorInvoiceRequest {
     pub notes: Option<String>,
     #[serde(default)]
     pub gr_ids: Vec<Uuid>,
-    /// Tối đa 500 dòng mỗi lần gửi.
     #[serde(default)]
     #[validate(nested)]
     pub lines: Vec<InvoiceLineRequest>,
 }
 
-/// `PATCH /vendor-invoices/{id}`. Nháp: mọi trường. Chờ duyệt / đã ghi sổ: chỉ `received_date`,
-/// `due_date`, `notes`. Đổi `currency` chỉ khi chưa có dòng. NCC không đổi được.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateVendorInvoiceRequest {
@@ -226,8 +190,6 @@ pub struct UpdateVendorInvoiceRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /vendor-invoices/{id}/lines/{line_id}`. Không đổi được dòng phiếu nhập / loại dòng (xoá
-/// rồi thêm lại); `description` chỉ dòng phí.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateInvoiceLineRequest {
@@ -240,7 +202,6 @@ pub struct UpdateInvoiceLineRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /vendor-invoices/{id}/reject` | `/cancel`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct InvoiceReasonRequest {
@@ -248,13 +209,9 @@ pub struct InvoiceReasonRequest {
     pub reason: String,
 }
 
-// ---------------------------------------------------------------- response
-
-/// Phần đầu hoá đơn (danh sách, và phần trên của chi tiết).
 #[derive(Debug, Serialize)]
 pub struct VendorInvoiceResponse {
     pub id: Uuid,
-    /// Số nội bộ, vd `VI2612-0001`.
     pub invoice_number: String,
     pub vendor: VendorRefResponse,
     pub series: Option<String>,
@@ -268,9 +225,7 @@ pub struct VendorInvoiceResponse {
     pub tax_amount: Decimal,
     pub total_amount: Decimal,
     pub total_amount_vnd: Decimal,
-    /// Tải qua `GET /vendor-invoices/{id}/invoice-file`.
     pub invoice_file: Option<CoaResponse>,
-    /// Tải qua `GET /vendor-invoices/{id}/xml-file`.
     pub xml_file: Option<CoaResponse>,
     pub status: InvoiceStatus,
     pub match_status: Option<MatchStatus>,
@@ -344,7 +299,6 @@ impl From<VendorInvoiceRecord> for VendorInvoiceResponse {
     }
 }
 
-/// Dòng phiếu nhập của dòng hàng.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct InvoiceGrLineResponse {
     pub id: Uuid,
@@ -352,9 +306,7 @@ pub struct InvoiceGrLineResponse {
     pub gr_number: String,
     pub gr_status: StockDocStatus,
     pub line_no: i32,
-    /// Theo đơn vị nhận.
     pub received_qty: Decimal,
-    /// Đơn giá phiếu nhập (đơn vị nhận, tiền của phiếu nhập).
     pub unit_cost: Decimal,
     pub lot_id: Option<Uuid>,
     pub lot_code: Option<String>,
@@ -383,13 +335,11 @@ pub struct VendorInvoiceLineResponse {
     pub id: Uuid,
     pub line_no: i32,
     pub line_type: InvoiceLineType,
-    /// Dòng hàng: dòng phiếu nhập + hàng + đơn vị nhận (bản chụp).
     pub gr_line: Option<InvoiceGrLineResponse>,
     pub item: Option<ItemRefResponse>,
     pub uom_code: Option<String>,
     pub uom_name: Option<String>,
     pub conversion_factor: Option<Decimal>,
-    /// Dòng phí: nội dung.
     pub description: Option<String>,
     pub qty: Decimal,
     pub qty_base: Option<Decimal>,
@@ -429,7 +379,6 @@ impl From<VendorInvoiceLineRecord> for VendorInvoiceLineResponse {
     }
 }
 
-/// `GET /vendor-invoices/{id}`: phần đầu + các dòng theo `line_no`.
 #[derive(Debug, Serialize)]
 pub struct VendorInvoiceDetailResponse {
     #[serde(flatten)]
@@ -446,9 +395,6 @@ impl From<VendorInvoiceDetail> for VendorInvoiceDetailResponse {
     }
 }
 
-// ---------------------------------------------------------------- đối chiếu
-
-/// Một vấn đề của dòng hàng. `blocking` = không gửi ghi sổ được; còn lại là lệch (cần duyệt).
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MatchIssueResponse {
@@ -466,19 +412,16 @@ pub enum MatchIssueResponse {
         blocking: bool,
         gr_currency: Currency,
     },
-    /// `remaining` = còn lập hoá đơn được (đơn vị nhận).
     OverInvoiced {
         blocking: bool,
         remaining: Decimal,
     },
-    /// `diff_pct` `null` = phiếu nhập giá 0.
     PriceVariance {
         blocking: bool,
         gr_price: Decimal,
         invoice_price: Decimal,
         diff_pct: Option<Decimal>,
     },
-    /// Tổng lập hoá đơn của dòng PO (đơn vị chính) vượt lượng đặt.
     QtyOverOrdered {
         blocking: bool,
         ordered_qty_base: Decimal,
@@ -533,7 +476,6 @@ pub struct MatchPoLineResponse {
     pub line_no: i32,
     pub ordered_qty: Decimal,
     pub ordered_qty_base: Decimal,
-    /// Theo tiền PO.
     pub unit_price: Decimal,
     pub uom_code: String,
 }
@@ -552,22 +494,18 @@ impl From<MatchPoLine> for MatchPoLineResponse {
     }
 }
 
-/// Một dòng hàng: PO – phiếu nhập – hoá đơn này – đã lập ở hoá đơn khác.
 #[derive(Debug, Serialize)]
 pub struct MatchLineResponse {
     pub line_id: Uuid,
     pub line_no: i32,
     pub item: ItemRefResponse,
-    /// Đơn vị nhận (đơn vị của lượng trên hoá đơn và phiếu nhập).
     pub uom_code: String,
     pub po_line: Option<MatchPoLineResponse>,
     pub gr_line: InvoiceGrLineResponse,
     pub gr_currency: Currency,
-    /// Đã lập ở hoá đơn khác (đã ghi sổ / chờ duyệt), đơn vị nhận.
     pub invoiced_elsewhere_qty: Decimal,
     pub qty: Decimal,
     pub unit_price: Decimal,
-    /// `(giá HĐ − giá phiếu nhập) / giá phiếu nhập × 100`; `null` = phiếu nhập giá 0.
     pub price_diff_pct: Option<Decimal>,
     pub blocked: bool,
     pub has_variance: bool,
@@ -597,12 +535,9 @@ impl From<MatchLine> for MatchLineResponse {
     }
 }
 
-/// `GET /vendor-invoices/{id}/match`.
 #[derive(Debug, Serialize)]
 pub struct InvoiceMatchResponse {
-    /// `MATCHED` | `VARIANCE` nếu gửi ghi sổ lúc này (bỏ qua dòng bị chặn).
     pub match_status: MatchStatus,
-    /// Có dòng vi phạm luật cứng → chưa gửi ghi sổ được.
     pub blocked: bool,
     pub lines: Vec<MatchLineResponse>,
 }
@@ -617,8 +552,6 @@ impl From<InvoiceMatch> for InvoiceMatchResponse {
     }
 }
 
-// ---------------------------------------------------------------- chưa lập hoá đơn
-
 #[derive(Debug, Serialize)]
 pub struct UninvoicedLineResponse {
     pub gr_line_id: Uuid,
@@ -630,13 +563,10 @@ pub struct UninvoicedLineResponse {
     pub po_number: String,
     pub line_no: i32,
     pub item: ItemRefResponse,
-    /// Đơn vị nhận.
     pub uom_code: String,
     pub received_qty: Decimal,
-    /// Đã lập ở hoá đơn đã ghi sổ / chờ duyệt.
     pub invoiced_qty: Decimal,
     pub remaining_qty: Decimal,
-    /// Đơn giá phiếu nhập (tiền của phiếu nhập).
     pub unit_cost: Decimal,
     pub currency: Currency,
     pub lot_code: Option<String>,
@@ -664,8 +594,6 @@ impl From<UninvoicedLine> for UninvoicedLineResponse {
     }
 }
 
-// ---------------------------------------------------------------- điều chỉnh giá vốn
-
 #[derive(Debug, Serialize)]
 pub struct CostInvoiceRefResponse {
     pub id: Uuid,
@@ -687,14 +615,12 @@ impl From<CostInvoiceRef> for CostInvoiceRefResponse {
     }
 }
 
-/// Một lần điều chỉnh giá vốn của lô. Giá theo 1 đơn vị chính (VND).
 #[derive(Debug, Serialize)]
 pub struct CostAdjustmentResponse {
     pub id: Uuid,
     pub lot: LotSummaryResponse,
     pub item: ItemRefResponse,
     pub invoice: CostInvoiceRefResponse,
-    /// Dòng đảo (huỷ hoá đơn): trỏ điều chỉnh gốc.
     pub reverses_adjustment_id: Option<Uuid>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub adjusted_at: DateTime<Utc>,
@@ -703,10 +629,8 @@ pub struct CostAdjustmentResponse {
     pub unit_cost_delta_vnd: Decimal,
     pub old_unit_cost_vnd: Decimal,
     pub new_unit_cost_vnd: Decimal,
-    /// Phần còn tồn lúc điều chỉnh (đã ghi vào sổ kho).
     pub remaining_qty_base: Decimal,
     pub remaining_value_vnd: Decimal,
-    /// Phần đã ra khỏi lô: chỉ ghi số liệu để kế toán xử lý.
     pub consumed_qty_base: Decimal,
     pub consumed_value_vnd: Decimal,
     pub created_by: UserRefResponse,
@@ -735,16 +659,13 @@ impl From<LotCostAdjustmentRecord> for CostAdjustmentResponse {
     }
 }
 
-/// Chứng từ đã lấy hàng ra khỏi lô trước lần điều chỉnh.
 #[derive(Debug, Serialize)]
 pub struct CostConsumptionResponse {
     pub document: StockDocResponse,
     pub movement_type: MovementType,
     pub issue_type: Option<IssueType>,
     pub production_order: Option<ProductionOrderRefResponse>,
-    /// Dương = ra khỏi lô (đơn vị chính); âm = trả lại lô (vd trả vật tư thừa).
     pub qty_base: Decimal,
-    /// `round(qty_base × chênh lệch / đơn vị, 2)`.
     pub value_vnd: Decimal,
 }
 
@@ -761,7 +682,6 @@ impl From<CostConsumption> for CostConsumptionResponse {
     }
 }
 
-/// `GET /cost-adjustments/{id}`.
 #[derive(Debug, Serialize)]
 pub struct CostAdjustmentDetailResponse {
     #[serde(flatten)]

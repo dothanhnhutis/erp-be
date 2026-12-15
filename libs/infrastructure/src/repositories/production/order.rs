@@ -1,13 +1,3 @@
-//! Lệnh sản xuất: nháp, phát lệnh (chụp pha + định mức, giữ hàng), giữ / nhả hàng, trả vật tư thừa
-//! (`PRODUCTION_RETURN`), hoàn thành (nhập lô ra `PRODUCTION_IN`), huỷ.
-//!
-//! Alias: `o` = production_orders, `pm` = production_order_materials, `pp` =
-//! production_order_phases, `r` = stock_reservations. Thứ tự khoá theo
-//! [`ledger`](crate::repositories::stock::ledger): đầu lệnh → vị trí → lô → tồn (theo lô, vị trí).
-//! Phiếu xuất sản xuất khoá đầu phiếu rồi mới tới lệnh, nên lệnh không bao giờ chờ phiếu xuất.
-//!
-//! Lượng đã xuất / đã trả của định mức không lưu riêng: cộng từ sổ kho (gồm cả bút toán đảo).
-
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
@@ -94,8 +84,6 @@ impl PgProductionOrderRepo {
     }
 }
 
-// ---------------------------------------------------------------- đọc
-
 static SELECT_ORDER: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT o.id, o.order_number, o.production_type, o.batch_no, o.market_lot_code, o.planned_qty, o.uom_id, \
@@ -122,7 +110,6 @@ static SELECT_ORDER: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Đã xuất (gồm bút toán đảo) / đã trả của từng định mức `pm`.
 const MATERIAL_ISSUED: &str = "COALESCE((SELECT -sum(m.qty_base) FROM inventory_movements m \
      JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
      WHERE gil.production_order_material_id = pm.id), 0)";
@@ -216,9 +203,6 @@ static SELECT_RECEIPT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Tồn dùng được cho lệnh (alias `sbal`, `l`, `vl`, `sb`, `z`, `lo`): lô đã duyệt chưa tới ngày
-/// kiểm lại (giờ VN hôm nay), vị trí bảo quản đang bật và không đang kiểm kê, còn hạn SAU ngày
-/// `$2` (ngày kết thúc kế hoạch).
 static ELIGIBLE_STOCK: LazyLock<String> = LazyLock::new(|| {
     format!(
         "l.status = 'RELEASED' AND NOT COALESCE(l.retest_date <= {TODAY_VN}, FALSE) \
@@ -231,7 +215,6 @@ static ELIGIBLE_STOCK: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Tình hình theo hàng có quản lý tồn của lệnh `$1` (`$2` = ngày kết thúc kế hoạch).
 static SELECT_MATERIAL_STATUS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH req AS ( \
@@ -276,8 +259,6 @@ static SELECT_MATERIAL_STATUS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Lô của các dòng giữ chỉ định (`$1`), khoá `FOR SHARE`: hết hạn tại ngày `$2` (kết thúc kế
-/// hoạch), đã tới ngày kiểm lại (hôm nay).
 static SELECT_RESERVE_LOTS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT l.id, l.item_id, l.status, \
@@ -288,7 +269,6 @@ static SELECT_RESERVE_LOTS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Ứng viên giữ tự động (FEFO) của hàng `$1`, ngày kết thúc kế hoạch `$2`.
 static SELECT_RESERVE_CANDIDATES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT sbal.lot_id, sbal.storage_bin_id FROM stock_balances sbal \
@@ -658,7 +638,6 @@ async fn fetch_record(
         .map_err(RepoError::from)
 }
 
-/// Các lệnh theo id, sắp theo số lệnh (id không tồn tại bị bỏ qua).
 pub(crate) async fn fetch_records(
     conn: &mut PgConnection,
     ids: &[Uuid],
@@ -861,7 +840,6 @@ pub(crate) async fn material_status(
         .collect::<Result<_, _>>()?)
 }
 
-/// HSD (của lô / lô NCC) các lô bán thành phẩm đã xuất ròng cho lệnh.
 pub(crate) async fn semi_finished_expiries(
     conn: &mut PgConnection,
     id: Uuid,
@@ -885,9 +863,6 @@ pub(crate) async fn semi_finished_expiries(
     .map_err(map_sqlx_error)
 }
 
-// ---------------------------------------------------------------- khoá / kiểm
-
-/// Đầu lệnh đã khoá `FOR UPDATE`.
 struct LockedOrder {
     number: String,
     production_type: ProductionType,
@@ -943,7 +918,6 @@ async fn lock_order(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedOr
     .transpose()
 }
 
-/// Khoá lệnh và đòi trạng thái thoả `ok`.
 async fn lock_with(
     conn: &mut PgConnection,
     id: Uuid,
@@ -977,8 +951,6 @@ fn unit_problem(r: UnitRejection) -> OrderProblem {
     }
 }
 
-/// BOM chọn cho lệnh: theo id, hoặc BOM ACTIVE của hàng có hiệu lực tại `start`.
-/// → `(bom_id, hàng ra, loại sản xuất)`.
 async fn pick_bom(
     conn: &mut PgConnection,
     bom_id: Option<Uuid>,
@@ -1027,7 +999,6 @@ async fn pick_bom(
     Ok(Ok((id, bom_item, ProductionType::from_str(&t)?)))
 }
 
-/// Số lô ra còn trống (chưa là mã lô, chưa thuộc lệnh khác).
 async fn batch_no_taken(
     conn: &mut PgConnection,
     batch_no: &str,
@@ -1054,9 +1025,6 @@ fn batch_taken_or<T>(e: RepoError) -> Result<OrderWrite<T>, RepoError> {
     }
 }
 
-// ---------------------------------------------------------------- giữ hàng
-
-/// Phần còn cần giữ của từng hàng (quản lý tồn) của lệnh: định mức − đã xuất ròng − đang giữ.
 async fn remaining_by_item(
     conn: &mut PgConnection,
     order_id: Uuid,
@@ -1100,8 +1068,6 @@ async fn upsert_reservation(
     Ok(())
 }
 
-/// Giữ các dòng chỉ định rồi tự giữ (FEFO) phần còn thiếu của hàng không theo lô.
-/// → các hàng còn thiếu, hoặc mọi dòng chỉ định sai.
 async fn reserve_stock(
     conn: &mut PgConnection,
     order_id: Uuid,
@@ -1112,7 +1078,6 @@ async fn reserve_stock(
     use ReservationProblem as RP;
     let mut remaining = remaining_by_item(conn, order_id, planned_end).await?;
 
-    // ---- dòng chỉ định: khoá vị trí → lô → tồn (theo thứ tự), kiểm, rồi ghi.
     if !requests.is_empty() {
         let bin_ids: Vec<Uuid> = requests.iter().map(|r| r.storage_bin_id).collect();
         let bins = lock_bins(conn, &bin_ids).await?;
@@ -1218,7 +1183,6 @@ async fn reserve_stock(
         }
     }
 
-    // ---- tự giữ FEFO cho hàng không theo lô.
     let mut auto: Vec<(Uuid, Decimal)> = remaining
         .iter()
         .filter(|(_, (left, lot_managed))| *left > Decimal::ZERO && !lot_managed)
@@ -1246,7 +1210,6 @@ async fn reserve_stock(
             if left <= Decimal::ZERO {
                 break;
             }
-            // Đọc lại sau khi khoá: giao dịch khác có thể vừa giữ / xuất.
             let free: Option<Decimal> = sqlx::query_scalar(
                 "SELECT qty_base - reserved_qty_base FROM stock_balances \
                  WHERE lot_id = $1 AND storage_bin_id = $2",
@@ -1272,7 +1235,6 @@ async fn reserve_stock(
         .collect()))
 }
 
-/// Nhả mọi phần lệnh đang giữ (khoá tồn theo thứ tự trước khi trigger sửa tồn).
 async fn release_all_reservations(
     conn: &mut PgConnection,
     order_id: Uuid,
@@ -1300,7 +1262,6 @@ async fn release_all_reservations(
     Ok(())
 }
 
-/// Số phiếu xuất nháp của lệnh.
 async fn draft_issues(conn: &mut PgConnection, order_id: Uuid) -> Result<Vec<String>, RepoError> {
     sqlx::query_scalar(
         "SELECT issue_number FROM stock_issues WHERE production_order_id = $1 \
@@ -1312,7 +1273,6 @@ async fn draft_issues(conn: &mut PgConnection, order_id: Uuid) -> Result<Vec<Str
     .map_err(map_sqlx_error)
 }
 
-/// Chụp pha + định mức của BOM vào lệnh.
 async fn snapshot_bom(
     conn: &mut PgConnection,
     order_id: Uuid,
@@ -1394,9 +1354,6 @@ async fn enqueue(
     .await
 }
 
-// ---------------------------------------------------------------- trả vật tư
-
-/// Đã xuất ròng của từng (định mức, lô) của lệnh + lần xuất đầu tiên.
 async fn issued_by_material_lot(
     conn: &mut PgConnection,
     order_id: Uuid,
@@ -1428,8 +1385,6 @@ async fn issued_by_material_lot(
         .map(|(m, l, q, at)| ((m, l), (q, at)))
         .collect())
 }
-
-// ---------------------------------------------------------------- repo
 
 impl ProductionOrderRepo for PgProductionOrderRepo {
     async fn list(
@@ -1578,7 +1533,6 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             Ok(o) => o,
             Err(w) => return Ok(retype(w)),
         };
-        // Đã phát lệnh: chỉ còn sửa được số lô thị trường.
         if locked.status != ProductionOrderStatus::Draft {
             if !patch.only_market_lot_code() {
                 return Ok(OrderWrite::WrongStatus(locked.status));
@@ -2115,7 +2069,6 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
                 .map_err(map_sqlx_error)?,
         };
 
-        // ---- định mức + đối chiếu bao bì
         let materials = fetch_materials(&mut tx, id).await?;
         if !materials
             .iter()
@@ -2157,7 +2110,6 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             }
         }
 
-        // ---- thời điểm, NSX / HSD
         let last_issue: Option<DateTime<Utc>> = sqlx::query_scalar(
             "SELECT max(m.movement_at) FROM inventory_movements m \
              JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
@@ -2215,7 +2167,6 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             .clone()
             .or_else(|| locked.market_lot_code.clone());
 
-        // ---- vị trí + đơn vị + thùng
         let bins = lock_bins(&mut tx, &[input.storage_bin_id]).await?;
         let wanted = if requires_qc {
             BinType::Temporary
@@ -2266,7 +2217,6 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             return Ok(OrderWrite::Rejected(problems));
         };
 
-        // ---- giá vốn: giá trị đã xuất ròng − đã trả, chia lượng nhập
         let value: Decimal = sqlx::query_scalar(
             "SELECT COALESCE(-sum(m.value_vnd), 0) FROM inventory_movements m \
              WHERE m.issue_line_id IN (SELECT gil.id FROM stock_issue_lines gil \
@@ -2283,7 +2233,6 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         .map_err(map_sqlx_error)?;
         let unit_cost = (value.max(Decimal::ZERO) / qty_base).round_dp(6);
 
-        // ---- lô ra + phiếu nhập + bút toán
         let status = if requires_qc {
             LotStatus::Quarantine
         } else {
@@ -2456,6 +2405,7 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        notification::enqueue_recall(&mut tx, NotificationEntity::ProductionOrder, id).await?;
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(OrderWrite::Done(detail))

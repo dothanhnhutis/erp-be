@@ -1,12 +1,3 @@
-//! Đánh giá lại lô (quyền `LOT_QC`): lô chờ kiểm nghiệm lại (tới ngày kiểm lại / tới hạn dùng)
-//! hoặc lô chờ QC đã hết hạn. QC chốt kết quả kèm file bằng chứng:
-//! - Đạt → duyệt lại, kèm HSD mới (bắt buộc khi lô đã hết hạn) và / hoặc ngày kiểm lại mới.
-//! - Không đạt → loại lô.
-//!
-//! Nguyên liệu mua về: COA mới / thư gia hạn của NCC, hoặc tự kiểm / gửi kiểm nghiệm (SOP của
-//! nhà máy quyết định). Hàng tự sản xuất: tự kiểm / gửi kiểm nghiệm. Upload file trước rồi ghi
-//! DB; ghi DB thất bại → xoá ngay object vừa upload.
-
 use chrono::NaiveDate;
 use domain::{
     entities::stock::{ReevaluationMethod, ReevaluationResult},
@@ -45,8 +36,6 @@ pub const RETEST_NOT_BEFORE_NEW_EXPIRY: &str = "Ngày kiểm lại phải trư�
 pub const REEVALUATION_NOT_FOUND: &str = "Không tìm thấy lần đánh giá lại của lô";
 const STORAGE_FAILED: &str = "Không lưu được file, vui lòng thử lại sau";
 
-/// Kiểm dữ liệu không cần DB + chuẩn hoá văn bản. Lô chính đứng đầu `lot_ids`, các lô áp chung
-/// bỏ trùng (và bỏ chính lô chính).
 pub(crate) fn check_request(
     lot_id: Uuid,
     req: ReevaluateLotRequest,
@@ -168,7 +157,6 @@ where
         Self { repo, storage }
     }
 
-    /// `POST /lots/{id}/reevaluations` → chi tiết lô sau khi chốt.
     pub async fn reevaluate(
         &self,
         _granted: Granted<LotQc>,
@@ -234,7 +222,6 @@ where
         }
     }
 
-    /// `GET /lots/{lot_id}/reevaluations/{id}/file`: URL ký sống [`DOWNLOAD_TTL`].
     pub async fn download_file(
         &self,
         _granted: Granted<StockView>,
@@ -262,7 +249,6 @@ where
         Ok(url.into())
     }
 
-    /// Xoá object vừa upload nhưng không dùng được (best-effort; lỗi chỉ ghi log).
     async fn discard(&self, key: &str) {
         if let Err(e) = self.storage.delete_private(&[key.to_owned()]).await {
             tracing::warn!(%key, "không xoá được file đánh giá lại mồ côi: {e}");

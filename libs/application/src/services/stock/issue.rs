@@ -1,5 +1,3 @@
-//! Phiếu xuất kho: nháp (chọn lô FEFO) → ghi sổ (trừ tồn) → huỷ (đảo); gợi ý lô cho erp-web.
-
 use chrono::{DateTime, Duration, Utc};
 use domain::{
     entities::{stock::StockDocStatus, stock_issue::IssueType},
@@ -52,15 +50,12 @@ pub const RETURN_TARGET_REQUIRED: &str =
 pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã ghi sổ hãy huỷ";
 pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của phiếu nháp";
-/// Số dòng tối đa của một lần gợi ý lô.
 pub const MAX_SUGGESTION_LINES: usize = 100;
 pub const TOO_MANY_SUGGESTION_LINES: &str = "Gợi ý lô tối đa 100 dòng mỗi lần";
 pub const SUGGESTION_LINES_REQUIRED: &str = "Vui lòng gửi ít nhất một dòng cần gợi ý lô";
 
-/// Đồng hồ máy người dùng có thể nhanh hơn server một chút.
 const CLOCK_SKEW_MINUTES: i64 = 5;
 
-/// Khớp cột `qty NUMERIC(15, 3)`.
 const QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 3,
     int_digits: 12,
@@ -134,7 +129,6 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
     }
 }
 
-/// Thêm nhiều dòng một lần: tối đa.
 const MAX_BULK_LINES: usize = 200;
 pub const BULK_LINES_REQUIRED: &str = "Chọn ít nhất một dòng để thêm";
 
@@ -150,7 +144,6 @@ fn lines_message(rejected: &[(i32, IssueLineRejection)]) -> String {
     rejected
         .iter()
         .map(|(no, r)| match no {
-            // 0 = lỗi của cả phiếu, không của một dòng.
             0 => capitalize(&rejection_reason(r)),
             _ => format!("Dòng {no}: {}", rejection_reason(r)),
         })
@@ -296,7 +289,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp. Bỏ NCC sai luật loại phiếu → 422 (ràng buộc DB).
     pub async fn update(
         &self,
         _granted: Granted<StockIssueUpdate>,
@@ -333,7 +325,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(())
     }
 
-    /// Có thể thêm nhiều dòng (tách theo FEFO).
     pub async fn add_line(
         &self,
         _granted: Granted<StockIssueUpdate>,
@@ -352,7 +343,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
-    /// Thêm nhiều dòng một lần (vd chọn nhiều nguyên liệu trong định mức).
     pub async fn add_lines(
         &self,
         _granted: Granted<StockIssueUpdate>,
@@ -431,7 +421,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(())
     }
 
-    /// Người cân nhập số cân thực tế cho dòng phiếu xuất sản xuất (phiếu nháp).
     pub async fn weigh_line(
         &self,
         _granted: Granted<StockIssueWeigh>,
@@ -455,7 +444,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
-    /// Người xác nhận cân (khác người cân) xác nhận dòng đã cân (phiếu nháp).
     pub async fn verify_line(
         &self,
         _granted: Granted<StockIssueWeigh>,
@@ -477,7 +465,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
-    /// DRAFT → POSTED: trừ tồn.
     pub async fn post(
         &self,
         _granted: Granted<StockIssuePost>,
@@ -493,7 +480,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
-    /// POSTED → CANCELLED: hàng về lại đúng lô + vị trí.
     pub async fn cancel(
         &self,
         _granted: Granted<StockIssuePost>,
@@ -514,8 +500,6 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
-    /// Gợi ý (lô, vị trí) theo FEFO cho từng dòng; dòng sai trả `error`, không làm hỏng cả yêu
-    /// cầu. Thiếu tồn không phải lỗi (`short_qty_base` > 0).
     pub async fn suggest(
         &self,
         _granted: Granted<StockView>,

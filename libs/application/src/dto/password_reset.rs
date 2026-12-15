@@ -3,7 +3,6 @@ use validator::Validate;
 
 pub const INVALID_RESET_LINK: &str = "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn";
 
-/// User quên mật khẩu nhập email. Luôn trả cùng một kết quả dù email có tài khoản hay không.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ForgotPasswordRequest {
@@ -14,7 +13,6 @@ pub struct ForgotPasswordRequest {
     pub email: String,
 }
 
-/// Trang đặt lại mật khẩu hỏi trước: link còn hợp lệ không, và email để hiển thị.
 #[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct PasswordResetInfoRequest {
@@ -35,7 +33,6 @@ pub struct PasswordResetInfoResponse {
     pub email: String,
 }
 
-/// User mở link trong email: token + mật khẩu mới.
 #[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ResetPasswordRequest {
@@ -45,7 +42,6 @@ pub struct ResetPasswordRequest {
     pub password: String,
 }
 
-// Không derive Debug: tránh lộ token/mật khẩu khi log.
 impl std::fmt::Debug for ResetPasswordRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResetPasswordRequest")

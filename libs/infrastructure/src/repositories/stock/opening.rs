@@ -1,8 +1,3 @@
-//! Phiếu tồn đầu kỳ: nháp + dòng, ghi sổ (tạo / dùng lại lô + bút toán `OPENING`), huỷ (đảo).
-//!
-//! Alias riêng: `o` = stock_openings, `ol` = stock_opening_lines, `pl` = lô đã gắn cho dòng lúc
-//! ghi sổ. Kiểm tra dòng chạy theo lô (một câu cho mọi dòng) để phiếu 500 dòng vẫn nhanh.
-
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
@@ -64,7 +59,6 @@ use crate::{
     },
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "OB";
 const SOURCE: Source = Source::OpeningLine;
 
@@ -79,7 +73,6 @@ impl PgStockOpeningRepo {
     }
 }
 
-/// Đầu phiếu + người tạo / ghi sổ / huỷ + số dòng và tổng giá trị. Ghép thêm WHERE / ORDER BY.
 const SELECT_OPENING: &str = "SELECT o.id, o.opening_number, o.opening_date, o.status, o.notes, \
      o.posted_at, o.cancelled_at, o.cancel_reason, o.created_at, o.updated_at, \
      t.line_count, COALESCE(t.total_value_vnd, 0) AS total_value_vnd, \
@@ -129,8 +122,6 @@ const INSERT_LINE: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 "#;
 
-/// Đổi đơn vị thì đổi cả bản chụp (`$4`–`$7` cùng có hoặc cùng NULL). `$9` / `$11` / `$15` /
-/// `$17` = có đổi mã lô / lô NCC / ghi chú / số thùng không (giá trị NULL = xoá).
 const UPDATE_LINE: &str = r#"
     UPDATE stock_opening_lines
     SET storage_bin_id = COALESCE($3::UUID, storage_bin_id),
@@ -148,8 +139,6 @@ const UPDATE_LINE: &str = r#"
     WHERE id = $2 AND opening_id = $1
 "#;
 
-/// Lô đang có mã này + còn "sống" không: có bút toán KHÁC bút toán của phiếu tồn đầu đã huỷ
-/// (lô chỉ còn bút toán của phiếu đã huỷ thì tồn 0, mã được dùng lại).
 const LOT_CODE_STATE: &str = r#"
     SELECT l.lot_code, l.id, l.item_id,
            EXISTS (SELECT 1 FROM inventory_movements m
@@ -162,7 +151,6 @@ const LOT_CODE_STATE: &str = r#"
     WHERE l.lot_code = ANY($1)
 "#;
 
-/// Dùng lại lô tồn 0 của phiếu tồn đầu đã huỷ: nhận giá vốn / trạng thái / lô NCC của dòng mới.
 const RESET_LOT: &str = r#"
     UPDATE lots
     SET vendor_lot_id = $2, status = $3::VARCHAR, unit_cost_vnd = $4, received_at = $5,
@@ -347,7 +335,6 @@ fn opening_order_by(f: &StockOpeningFilter) -> String {
         |sort| match sort {
             StockOpeningSort::OpeningNumber => ("o.opening_number", ""),
             StockOpeningSort::OpeningDate => ("o.opening_date", ""),
-            // Thứ tự nghiệp vụ, không theo chữ cái.
             StockOpeningSort::Status => (
                 "CASE o.status WHEN 'DRAFT' THEN 0 WHEN 'POSTED' THEN 1 ELSE 2 END",
                 "",
@@ -387,12 +374,10 @@ async fn fetch_detail(
     }))
 }
 
-/// Đọc lại chi tiết sau khi ghi trong cùng transaction (phải còn tồn tại).
 async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<StockOpeningDetail, RepoError> {
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
 
-/// Đầu phiếu đã khoá `FOR UPDATE`.
 struct LockedOpening {
     status: StockDocStatus,
     number: String,
@@ -420,9 +405,6 @@ async fn lock_opening(
     .transpose()
 }
 
-// ---------------------------------------------------------------- kiểm tra dòng
-
-/// Các trường của một dòng cần kiểm tra (đã áp patch).
 struct LineInput<'a> {
     line_no: i32,
     item_id: Uuid,
@@ -432,23 +414,17 @@ struct LineInput<'a> {
     lot_code: Option<&'a str>,
 }
 
-/// Lô đang có mã của dòng.
 struct ExistingLot {
     id: Uuid,
     item_id: Uuid,
-    /// Có bút toán ngoài phiếu tồn đầu đã huỷ → không dùng lại được.
     live: bool,
 }
 
 struct LineChecks {
-    /// Lý do đầu tiên của mỗi dòng sai, theo `line_no`.
     rejected: Vec<(i32, OpeningLineRejection)>,
-    /// Mã lô → lô có sẵn dùng lại được (chỉ có khi mọi dòng hợp lệ).
     reusable: HashMap<String, Uuid>,
 }
 
-/// Kiểm tra hàng / vị trí / lô NCC / mã lô của các dòng. `posting`: thêm kiểm kê đang đếm và
-/// khoá lô có sẵn `FOR UPDATE` (hai phiếu cùng dùng lại một mã chạy nối tiếp).
 async fn check_lines(
     conn: &mut PgConnection,
     lines: &[LineInput<'_>],
@@ -457,7 +433,6 @@ async fn check_lines(
     let mut item_ids: Vec<Uuid> = lines.iter().map(|l| l.item_id).collect();
     item_ids.sort_unstable();
     item_ids.dedup();
-    // FOR SHARE: hàng không bị tắt / thôi quản lý tồn xen giữa lúc kiểm tra và lúc ghi.
     let items: HashMap<Uuid, (bool, bool, String)> = sqlx::query_as(
         "SELECT id, is_active, is_stock_tracked, item_type FROM items \
          WHERE id = ANY($1) ORDER BY id FOR SHARE",
@@ -546,8 +521,6 @@ async fn existing_lots(
         return Ok(HashMap::new());
     }
     if lock {
-        // Câu riêng: câu kiểm "còn sống" sau đó chạy với snapshot mới, thấy bút toán của phiếu
-        // vừa commit trước khi nhả khoá.
         sqlx::query("SELECT id FROM lots WHERE lot_code = ANY($1) ORDER BY id FOR UPDATE")
             .bind(codes)
             .execute(&mut *conn)
@@ -572,7 +545,6 @@ fn unit_rejection(r: UnitRejection) -> OpeningLineRejection {
     }
 }
 
-/// Kiểm tra dòng mới + lấy đơn vị. `Err` = lý do dòng sai.
 async fn resolve_new_line(
     conn: &mut PgConnection,
     line_no: i32,
@@ -624,9 +596,6 @@ async fn insert_line(
     Ok(())
 }
 
-// ---------------------------------------------------------------- ghi sổ
-
-/// Dòng đọc lúc ghi sổ.
 #[derive(sqlx::FromRow)]
 struct PostLine {
     id: Uuid,
@@ -641,7 +610,6 @@ struct PostLine {
     package_count: Option<i32>,
 }
 
-/// Dòng đầu tiên mang mã lô: các dòng sau cùng mã phải khớp.
 struct LotGroup {
     line_no: i32,
     item_id: Uuid,
@@ -650,7 +618,6 @@ struct LotGroup {
     unit_cost_vnd: Decimal,
 }
 
-/// Các dòng cùng mã lô gộp thành một lô: phải cùng hàng, giá vốn, trạng thái, lô NCC.
 fn check_groups(lines: &[(PostLine, LotStatus)]) -> Vec<(i32, OpeningLineRejection)> {
     let mut groups: HashMap<&str, LotGroup> = HashMap::new();
     let mut rejected = Vec::new();
@@ -733,7 +700,6 @@ impl StockOpeningRepo for PgStockOpeningRepo {
     ) -> Result<OpeningWrite<StockOpeningDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
 
-        // Kiểm tra hết các dòng trước khi lấy số phiếu, báo mọi dòng sai một lần.
         let inputs: Vec<LineInput> = (1..)
             .zip(&opening.lines)
             .map(|(line_no, l)| LineInput {
@@ -850,7 +816,6 @@ impl StockOpeningRepo for PgStockOpeningRepo {
         if locked.status != StockDocStatus::Draft {
             return Ok(OpeningWrite::WrongStatus(locked.status));
         }
-        // Phiếu đã khoá → không có dòng nào chen vào giữa lúc tính và lúc ghi.
         let line_no: i32 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(line_no), 0) + 1 FROM stock_opening_lines WHERE opening_id = $1",
         )
@@ -898,7 +863,6 @@ impl StockOpeningRepo for PgStockOpeningRepo {
             return Ok(OpeningWrite::LineNotFound);
         };
 
-        // Kiểm tra dòng sau khi áp patch: đổi trạng thái lô có thể làm vị trí cũ không hợp lệ.
         let lot_code = patch.lot_code.clone().unwrap_or(lot_code);
         let input = LineInput {
             line_no,
@@ -1017,7 +981,6 @@ impl StockOpeningRepo for PgStockOpeningRepo {
             })
             .collect::<Result<_, DomainError>>()?;
 
-        // Kiểm tra lại mọi dòng (dữ liệu danh mục có thể đã đổi từ lúc lập phiếu) + nhóm lô.
         let inputs: Vec<LineInput> = lines
             .iter()
             .map(|(l, status)| LineInput {
@@ -1037,7 +1000,6 @@ impl StockOpeningRepo for PgStockOpeningRepo {
                 .into_iter()
                 .filter(|(no, _)| !bad.contains(no)),
         );
-        // Chia thùng theo `package_count` (lượng quá nhỏ → không chia được).
         let mut packages: HashMap<Uuid, Vec<Decimal>> = HashMap::new();
         for (line, _) in &lines {
             let Some(count) = line.package_count else {
@@ -1095,7 +1057,6 @@ impl StockOpeningRepo for PgStockOpeningRepo {
                 },
                 None => create_lot(&mut tx, &lot).await?.0,
             };
-            // Dòng cùng mã lô: STT thùng nối tiếp nhau trong lô.
             if let Some(parts) = packages.get(&line.id) {
                 create_packages(&mut tx, lot_id, Some((SOURCE, line.id)), parts, user_id).await?;
             }
@@ -1177,6 +1138,7 @@ impl StockOpeningRepo for PgStockOpeningRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        notification::enqueue_recall(&mut tx, NotificationEntity::StockOpening, id).await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
@@ -1184,7 +1146,6 @@ impl StockOpeningRepo for PgStockOpeningRepo {
     }
 }
 
-/// Kèm một dòng "khởi tạo lại" (`from = None`) trong hồ sơ QC.
 async fn reset_lot(conn: &mut PgConnection, id: Uuid, lot: &NewLot<'_>) -> Result<(), RepoError> {
     sqlx::query(RESET_LOT)
         .bind(id)

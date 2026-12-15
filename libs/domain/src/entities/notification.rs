@@ -1,8 +1,3 @@
-//! Thông báo trong app: loại (khớp CHECK `chk_notifications_type`), mức độ, chứng từ gắn kèm.
-//!
-//! Mỗi loại khai báo một chỗ trong [`NotificationType`]: quyền của người nhận, mức độ, email
-//! mặc định. Thêm loại mới = thêm biến thể + nhánh ở các hàm dưới + CHECK trong migration.
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -12,30 +7,17 @@ use crate::{errors::DomainError, permissions::codes};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum NotificationType {
-    /// Có lô vào QUARANTINE: một thông báo cho mỗi phiếu, liệt kê các lô.
     LotQcPending,
-    /// PO vừa được xác nhận → kho chuẩn bị nhận hàng.
     PoConfirmed,
-    /// QC duyệt lô → cất hàng sang vị trí bảo quản.
     LotReleased,
-    /// QC loại lô → chuyển khu hàng trả về / loại bỏ, báo mua hàng.
     LotRejected,
-    /// Phiếu kiểm kê đã đếm đủ mọi dòng → chờ ghi sổ.
     StockCountCounted,
-    /// Kỳ kho đã khoá được mở lại → số liệu kỳ có thể đổi, cần khoá lại.
     InventoryPeriodReopened,
-    /// Hằng ngày: lô sắp / đã hết hạn, đến ngày kiểm lại, hàng dưới tồn tối thiểu.
     StockAlertDigest,
-    /// Công thức vừa được gửi duyệt.
     BomPendingApproval,
-    /// Lệnh SX vừa được phát → kho chuẩn bị nguyên vật liệu.
     ProductionOrderReleased,
-    /// Phát lệnh / giữ hàng còn thiếu nguyên vật liệu → mua hàng.
     ProductionShortage,
-    /// Hoá đơn NCC lệch giá / lượng so với phiếu nhập / PO → chờ duyệt.
     VendorInvoiceVariance,
-    /// Lô đã duyệt chuyển sang chờ kiểm nghiệm lại: QC bấm "kiểm lại" (một lô), hoặc worker tự
-    /// chuyển các lô tới ngày kiểm lại (một thông báo gộp mỗi ngày) → QC lấy mẫu, kho ngừng xuất.
     LotRetestDue,
 }
 
@@ -72,7 +54,6 @@ impl NotificationType {
         }
     }
 
-    /// Tên hiển thị ở trang tuỳ chọn thông báo.
     pub fn label(self) -> &'static str {
         match self {
             NotificationType::LotQcPending => "Lô chờ kiểm nghiệm (QC)",
@@ -96,7 +77,6 @@ impl NotificationType {
         }
     }
 
-    /// Người nhận = user ACTIVE có ÍT NHẤT MỘT quyền trong danh sách (trừ người thao tác).
     pub fn recipient_permissions(self) -> &'static [&'static str] {
         match self {
             NotificationType::LotQcPending => &[codes::LOT_QC],
@@ -112,12 +92,10 @@ impl NotificationType {
             NotificationType::ProductionOrderReleased => &[codes::STOCK_ISSUE_CREATE],
             NotificationType::ProductionShortage => &[codes::PURCHASE_ORDER_CREATE],
             NotificationType::VendorInvoiceVariance => &[codes::VENDOR_INVOICE_APPROVE],
-            // QC lấy mẫu kiểm; người lập phiếu xuất biết lô đang bị khoá.
             NotificationType::LotRetestDue => &[codes::LOT_QC, codes::STOCK_ISSUE_CREATE],
         }
     }
 
-    /// Mức độ mặc định; nội dung có thể nâng lên (vd cảnh báo kho có lô đã hết hạn → CRITICAL).
     pub fn severity(self) -> Severity {
         match self {
             NotificationType::LotQcPending | NotificationType::LotRetestDue => Severity::Warning,
@@ -134,7 +112,6 @@ impl NotificationType {
         }
     }
 
-    /// Gửi email khi người nhận chưa chọn bật / tắt cho loại này.
     pub fn email_by_default(self) -> bool {
         match self {
             NotificationType::LotQcPending
@@ -152,7 +129,6 @@ impl NotificationType {
         }
     }
 
-    /// Người có quyền theo `has` có nhận loại này không.
     pub fn received_by(self, has: impl Fn(&str) -> bool) -> bool {
         self.recipient_permissions().iter().any(|code| has(code))
     }
@@ -199,7 +175,6 @@ impl std::str::FromStr for Severity {
     }
 }
 
-/// Loại chứng từ gắn với thông báo (khớp CHECK `chk_notifications_entity`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum NotificationEntity {
@@ -208,9 +183,7 @@ pub enum NotificationEntity {
     StockOpening,
     PurchaseOrder,
     StockCount,
-    /// Dòng lịch sử khoá / mở lại kỳ (`inventory_period_events`).
     InventoryPeriod,
-    /// Một lần chạy cảnh báo kho hằng ngày (id sinh lúc lên lịch, không có bảng riêng).
     StockAlert,
     Bom,
     ProductionOrder,
@@ -233,9 +206,6 @@ impl NotificationEntity {
         }
     }
 
-    /// Đường dẫn trang chứng từ trên erp-web (giống đường dẫn API), dùng cho link trong email.
-    /// Kỳ kho: trang danh sách kỳ (id là dòng lịch sử, không phải đường dẫn của kỳ). Cảnh báo
-    /// kho: trang cảnh báo (id chỉ là lần chạy).
     pub fn web_path(self, id: Uuid) -> String {
         let base = match self {
             NotificationEntity::InventoryPeriod => return "/inventory-periods".to_owned(),
@@ -272,14 +242,12 @@ impl std::str::FromStr for NotificationEntity {
     }
 }
 
-/// Người thao tác gây ra thông báo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationActor {
     pub id: Uuid,
     pub username: Option<String>,
 }
 
-/// Một thông báo trong hộp thư của một người nhận.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NotificationRecord {
     pub id: Uuid,
@@ -288,22 +256,16 @@ pub struct NotificationRecord {
     pub title: String,
     pub body: String,
     pub entity: Option<(NotificationEntity, Uuid)>,
-    /// JSON object: chỉ mã để hiển thị.
     pub data: serde_json::Value,
-    /// `None` = hệ thống.
     pub created_by: Option<NotificationActor>,
     pub created_at: DateTime<Utc>,
-    /// `None` = chưa đọc (với người đang xem).
     pub read_at: Option<DateTime<Utc>>,
 }
 
-/// Message trên kênh Redis `erp:notifications` (chỉ id, không có nội dung).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NotificationEvent {
-    /// Worker vừa tạo thông báo `id` (đã commit).
     Created { id: Uuid },
-    /// User vừa đọc / đọc hết → các tab khác của người đó cập nhật số chưa đọc.
     Read { user_id: Uuid },
 }
 
@@ -375,7 +337,6 @@ mod tests {
         );
         assert!(NotificationType::LotQcPending.received_by(|c| c == codes::LOT_QC));
         assert!(!NotificationType::PoConfirmed.received_by(|c| c == codes::LOT_QC));
-        // Loại lô: thủ kho (chuyển khu) hoặc mua hàng (báo NCC) đều nhận.
         assert!(NotificationType::LotRejected.received_by(|c| c == codes::PURCHASE_ORDER_CREATE));
         assert!(NotificationType::LotRejected.received_by(|c| c == codes::STOCK_TRANSFER_CREATE));
         assert!(!NotificationType::LotReleased.received_by(|c| c == codes::PURCHASE_ORDER_CREATE));

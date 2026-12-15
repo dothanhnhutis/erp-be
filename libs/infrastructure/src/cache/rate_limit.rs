@@ -1,12 +1,3 @@
-//! Bộ đếm rate limit trên Redis (fixed window, cửa sổ bắt đầu từ lần đếm đầu tiên).
-//!
-//! Khoá đang dùng (đặt ở tầng gọi):
-//! - `rl:req:u:{user_id}` / `rl:req:ip:{ip}`: giới hạn toàn API (middleware).
-//! - `rl:login:ei:{hash}` / `rl:login:e:{hash}` / `rl:login:ip:{ip}`: đăng nhập sai.
-//!
-//! Gỡ chặn thủ công: `redis-cli DEL rl:login:ip:<ip>` (hoặc khoá tương ứng).
-//! Script nhiều key: với Redis Cluster các key phải cùng slot — hiện chạy Redis đơn.
-
 use std::sync::LazyLock;
 
 use domain::cache::{CacheError, RateCount, RateKey, RateLimiter};
@@ -14,7 +5,6 @@ use redis::{AsyncCommands, aio::ConnectionManager};
 
 use crate::persistence::error::map_redis;
 
-/// Với mỗi KEYS[i]: INCR; key mới hoặc mất TTL → EXPIRE ARGV[i]. Trả [count1, ttl1, count2, ttl2, ...].
 static HIT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
         r#"
@@ -34,7 +24,6 @@ static HIT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
-/// Với mỗi KEYS[i]: GET + TTL (không tăng). Key không tồn tại → count 0, ttl 0.
 static PEEK: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
         r#"

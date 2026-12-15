@@ -1,12 +1,3 @@
-//! Truy vết lô (`GET /lots/{id}/trace`) + lịch sử lô (`GET /lots/{id}/movements`).
-//!
-//! Kết quả truy vết là đồ thị phẳng: `lots` (lô gốc đứng đầu, `depth` = 0), `orders` (lệnh sản
-//! xuất), `links` (lô vào → lệnh → lô ra). erp-web tự dựng cây từ `links`. Không có giá trị tiền.
-//! - Ngược (`backward`): mỗi lô có `receipt` (nguồn phiếu nhập mua; lô tồn đầu kỳ / tự sản xuất:
-//!   xem `source`); `distributions` / `balances` = null.
-//! - Xuôi (`forward`): mỗi lô có `distributions` (đã xuất ra ngoài) + `balances` (tồn còn lại);
-//!   `receipt` = null.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::entities::{
     lot_trace::{
@@ -30,13 +21,11 @@ use crate::dto::{
     stock::{StockBinResponse, StockDocResponse, VendorLotRefResponse},
 };
 
-/// `GET /lots/{id}/trace?direction=backward|forward`
 #[derive(Debug, Deserialize, Validate)]
 pub struct LotTraceQuery {
     pub direction: TraceDirection,
 }
 
-/// `GET /lots/{id}/movements?page=&page_size=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct LotMovementsQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -60,8 +49,6 @@ impl From<TracePoRef> for TracePoResponse {
     }
 }
 
-/// Nguồn phiếu nhập mua (số phiếu: `source` của lô). File hoá đơn tải qua
-/// `GET /goods-receipts/{id}/invoice-file`, COA qua `GET /vendor-lots/{id}/coa`.
 #[derive(Debug, Serialize)]
 pub struct ReceiptOriginResponse {
     pub vendor: Option<VendorRefResponse>,
@@ -85,7 +72,6 @@ impl From<ReceiptOrigin> for ReceiptOriginResponse {
     }
 }
 
-/// Đã xuất ra ngoài (bán / trả NCC / huỷ / lấy mẫu), trừ phần đã huỷ phiếu.
 #[derive(Debug, Serialize)]
 pub struct TraceDistributionResponse {
     pub issue: StockDocResponse,
@@ -114,7 +100,6 @@ impl From<TraceDistribution> for TraceDistributionResponse {
 pub struct TraceBalanceResponse {
     pub bin: StockBinResponse,
     pub qty_base: Decimal,
-    /// Phần đang giữ cho lệnh sản xuất.
     pub reserved_qty_base: Decimal,
 }
 
@@ -132,24 +117,18 @@ impl From<TraceBalance> for TraceBalanceResponse {
 pub struct TraceLotResponse {
     pub id: Uuid,
     pub lot_code: String,
-    /// 0 = lô gốc; tăng dần theo số lệnh sản xuất đi qua.
     pub depth: u32,
     pub item: ItemRefResponse,
     pub vendor_lot: Option<VendorLotRefResponse>,
     pub status: LotStatus,
-    /// NSX của lô tự sản xuất (lô mua về: xem `vendor_lot`).
     pub mfg_date: Option<NaiveDate>,
     pub expiry_date: Option<PartialDate>,
     pub is_expired: bool,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub received_at: DateTime<Utc>,
-    /// Tổng tồn hiện tại mọi vị trí.
     pub qty_base: Decimal,
-    /// Chứng từ tạo ra lô (phiếu nhập / tồn đầu kỳ / nhập thành phẩm).
     pub source: Option<StockDocResponse>,
-    /// Lệnh sản xuất ra lô (lô tự sản xuất).
     pub production_order_id: Option<Uuid>,
-    /// Số lô thị trường (lô tự sản xuất).
     pub market_lot_code: Option<String>,
     pub receipt: Option<ReceiptOriginResponse>,
     pub distributions: Option<Vec<TraceDistributionResponse>>,
@@ -157,7 +136,6 @@ pub struct TraceLotResponse {
 }
 
 impl TraceLotResponse {
-    /// `outflows`: trả `distributions` + `balances` (chiều xuôi, hoặc lô gốc của số lô thị trường).
     fn new(t: TraceLot, outflows: bool) -> Self {
         let l = t.lot;
         Self {
@@ -182,8 +160,6 @@ impl TraceLotResponse {
     }
 }
 
-/// Lô vào → lệnh → lô ra (lệnh chưa hoàn thành: `output_lot_id` = null). `qty_base` = lượng
-/// tiêu hao ròng (xuất − trả) theo đơn vị chính của lô vào.
 #[derive(Debug, Serialize)]
 pub struct TraceLinkResponse {
     pub input_lot_id: Uuid,
@@ -209,7 +185,6 @@ pub struct LotTraceResponse {
     pub lots: Vec<TraceLotResponse>,
     pub production_orders: Vec<ProductionOrderResponse>,
     pub links: Vec<TraceLinkResponse>,
-    /// `true` = quá 10 cấp hoặc 1.000 lô, kết quả đã bị cắt.
     pub truncated: bool,
 }
 
@@ -230,14 +205,12 @@ impl From<LotTrace> for LotTraceResponse {
     }
 }
 
-/// `GET /market-lots?page=&page_size=&q=&item_id=&from=&to=` (`from` / `to`: ngày sản xuất).
 #[derive(Debug, Deserialize, Validate)]
 pub struct MarketLotListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số lô thị trường, mã / tên hàng.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub item_id: Option<Uuid>,
@@ -259,7 +232,6 @@ impl MarketLotListQuery {
     }
 }
 
-/// `GET /market-lots/{code}?item_id=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct MarketLotQuery {
     pub item_id: Option<Uuid>,
@@ -269,7 +241,6 @@ pub struct MarketLotQuery {
 pub struct MarketLotSummaryResponse {
     pub market_lot_code: String,
     pub item: ItemRefResponse,
-    /// Số lô nội bộ (mẻ).
     pub batch_count: i64,
     pub produced_qty_base: Decimal,
     pub on_hand_qty_base: Decimal,
@@ -293,12 +264,9 @@ impl From<MarketLotSummary> for MarketLotSummaryResponse {
     }
 }
 
-/// Chi tiết số lô thị trường: `trace` = truy ngược từ mọi lô dùng số này. Lô gốc (`depth` = 0)
-/// = các mẻ, có `distributions` (đã xuất ra ngoài) + `balances` (tồn); lô sâu hơn: null.
 #[derive(Debug, Serialize)]
 pub struct MarketLotDetailResponse {
     pub market_lot_code: String,
-    /// Một dòng mỗi mặt hàng dùng số này.
     pub summaries: Vec<MarketLotSummaryResponse>,
     pub trace: LotTraceResponse,
 }
@@ -373,6 +341,7 @@ mod tests {
                 kind: StockDocKind::ProductionReceipt,
                 id: Uuid::from_u128(3),
                 number: "PR2612-0001".into(),
+                production_order_id: Some(Uuid::from_u128(4)),
             }),
             created_at: at,
             updated_at: at,
@@ -410,6 +379,7 @@ mod tests {
                         kind: StockDocKind::Issue,
                         id: Uuid::from_u128(6),
                         number: "GI2612-0003".into(),
+                        production_order_id: None,
                     },
                     issue_type: IssueType::Sale,
                     issued_at: Utc.with_ymd_and_hms(2026, 12, 3, 2, 0, 0).unwrap(),

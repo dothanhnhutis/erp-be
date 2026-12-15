@@ -1,9 +1,3 @@
-//! Phiếu chuyển kho: nháp + dòng, ghi sổ (`TRANSFER_OUT` + `TRANSFER_IN` cùng giá vốn), huỷ (đảo).
-//!
-//! Alias riêng: `t` = stock_transfers, `tl` = stock_transfer_lines. Kiểm tra dòng chạy theo lô
-//! (một câu cho mọi dòng). Thứ tự khoá lúc ghi sổ theo [`ledger`](super::ledger): đầu phiếu →
-//! vị trí → lô (`FOR SHARE`, chặn QC đổi trạng thái xen giữa) → tồn.
-
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
@@ -57,7 +51,6 @@ use crate::{
     },
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "ST";
 const SOURCE: Source = Source::TransferLine;
 
@@ -72,7 +65,6 @@ impl PgStockTransferRepo {
     }
 }
 
-/// Đầu phiếu + người tạo / ghi sổ / huỷ + số dòng. Ghép thêm WHERE / ORDER BY.
 const SELECT_TRANSFER: &str = "SELECT t.id, t.transfer_number, t.transferred_at, t.reason, \
      t.notes, t.status, t.posted_at, t.cancelled_at, t.cancel_reason, t.created_at, t.updated_at, \
      (SELECT count(*) FROM stock_transfer_lines x WHERE x.transfer_id = t.id) AS line_count, \
@@ -85,7 +77,6 @@ const SELECT_TRANSFER: &str = "SELECT t.id, t.transfer_number, t.transferred_at,
      LEFT JOIN users pu ON pu.id = t.posted_by \
      LEFT JOIN users xu ON xu.id = t.cancelled_by";
 
-/// Dòng + hàng + lô rút gọn; vị trí đi / đến đọc riêng ([`fetch_bins`]).
 static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT tl.id, tl.transfer_id, tl.line_no, tl.from_bin_id, tl.to_bin_id, tl.uom_id, \
@@ -108,8 +99,6 @@ const INSERT_LINE: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 "#;
 
-/// Đổi đơn vị thì đổi cả bản chụp (`$5`–`$8` cùng có hoặc cùng NULL). `$10` = có đổi ghi chú
-/// không (giá trị NULL = xoá).
 const UPDATE_LINE: &str = r#"
     UPDATE stock_transfer_lines
     SET from_bin_id = COALESCE($3::UUID, from_bin_id),
@@ -123,8 +112,6 @@ const UPDATE_LINE: &str = r#"
     WHERE id = $2 AND transfer_id = $1
 "#;
 
-/// Lô của các dòng (+ hàng). `FOR SHARE` khi ghi sổ: QC (khoá lô `FOR UPDATE`) không đổi trạng
-/// thái lô giữa lúc kiểm vị trí đến và lúc commit.
 const SELECT_LOTS: &str = "SELECT l.id, l.item_id, l.status, l.received_at, i.item_type, \
      i.base_uom_id FROM lots l JOIN items i ON i.id = l.item_id WHERE l.id = ANY($1)";
 static SELECT_LOTS_LOCKED: LazyLock<String> =
@@ -268,7 +255,6 @@ fn transfer_order_by(f: &StockTransferFilter) -> String {
         |sort| match sort {
             StockTransferSort::TransferNumber => ("t.transfer_number", ""),
             StockTransferSort::TransferredAt => ("t.transferred_at", ""),
-            // Thứ tự nghiệp vụ, không theo chữ cái.
             StockTransferSort::Status => (
                 "CASE t.status WHEN 'DRAFT' THEN 0 WHEN 'POSTED' THEN 1 ELSE 2 END",
                 "",
@@ -338,12 +324,10 @@ async fn fetch_detail(
     }))
 }
 
-/// Đọc lại chi tiết sau khi ghi trong cùng transaction (phải còn tồn tại).
 async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<StockTransferDetail, RepoError> {
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
 
-/// Đầu phiếu đã khoá `FOR UPDATE`.
 struct LockedTransfer {
     status: StockDocStatus,
     number: String,
@@ -372,7 +356,6 @@ async fn lock_transfer(
     .transpose()
 }
 
-/// Khoá đầu phiếu và đòi phiếu nháp.
 async fn lock_draft(
     conn: &mut PgConnection,
     id: Uuid,
@@ -384,7 +367,6 @@ async fn lock_draft(
     })
 }
 
-/// `TransferWrite<()>` không mang dữ liệu → đổi sang kiểu kết quả khác.
 fn retype<T>(w: TransferWrite<()>) -> TransferWrite<T> {
     match w {
         TransferWrite::Done(()) => unreachable!("chỉ đổi kiểu cho kết quả lỗi"),
@@ -398,9 +380,6 @@ fn retype<T>(w: TransferWrite<()>) -> TransferWrite<T> {
     }
 }
 
-// ---------------------------------------------------------------- kiểm tra dòng
-
-/// Các trường của một dòng cần kiểm tra (đã áp patch).
 #[derive(Debug, Clone, Copy)]
 struct LineInput {
     line_no: i32,
@@ -418,13 +397,10 @@ struct LotInfo {
 }
 
 struct LineChecks {
-    /// Lý do đầu tiên của mỗi dòng sai, theo thứ tự dòng.
     rejected: Vec<(i32, TransferLineRejection)>,
     lots: HashMap<Uuid, LotInfo>,
 }
 
-/// Kiểm tra lô / vị trí của các dòng. `posting = Some(thời điểm chuyển)`: khoá vị trí rồi lô
-/// (`FOR SHARE`), thêm kiểm kê đang đếm và thời điểm nhận lô.
 async fn check_lines(
     conn: &mut PgConnection,
     lines: &[LineInput],
@@ -505,7 +481,6 @@ fn unit_rejection(r: UnitRejection) -> TransferLineRejection {
     }
 }
 
-/// Dòng đã kiểm: hàng của lô + đơn vị (vắng → đơn vị chính).
 struct ResolvedLine {
     item_id: Uuid,
     uom_id: Uuid,
@@ -528,7 +503,6 @@ async fn resolve_line_unit(
         .map_err(unit_rejection))
 }
 
-/// Kiểm tra dòng mới + lấy đơn vị. `Err` = lý do dòng sai.
 async fn resolve_new_line(
     conn: &mut PgConnection,
     line_no: i32,
@@ -574,7 +548,6 @@ async fn insert_line(
     Ok(())
 }
 
-/// Dòng đọc lúc ghi sổ.
 #[derive(sqlx::FromRow)]
 struct PostLine {
     id: Uuid,
@@ -632,7 +605,6 @@ impl StockTransferRepo for PgStockTransferRepo {
     ) -> Result<TransferWrite<StockTransferDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
 
-        // Kiểm tra hết các dòng trước khi lấy số phiếu, báo mọi dòng sai một lần.
         let inputs: Vec<LineInput> = (1..)
             .zip(&transfer.lines)
             .map(|(line_no, l)| LineInput {
@@ -744,7 +716,6 @@ impl StockTransferRepo for PgStockTransferRepo {
         if let Err(w) = lock_draft(&mut tx, transfer_id).await? {
             return Ok(retype(w));
         }
-        // Phiếu đã khoá → không có dòng nào chen vào giữa lúc tính và lúc ghi.
         let line_no: i32 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(line_no), 0) + 1 FROM stock_transfer_lines \
              WHERE transfer_id = $1",
@@ -877,7 +848,6 @@ impl StockTransferRepo for PgStockTransferRepo {
             return Ok(TransferWrite::NoLines);
         }
 
-        // Kiểm tra lại mọi dòng theo trạng thái lô / vị trí lúc ghi sổ.
         let inputs: Vec<LineInput> = lines
             .iter()
             .map(|l| LineInput {
@@ -892,7 +862,6 @@ impl StockTransferRepo for PgStockTransferRepo {
             return Ok(TransferWrite::LinesRejected(checks.rejected));
         }
 
-        // Đủ tồn ở vị trí đi sau khi gộp mọi dòng (dòng nối tiếp A→B, B→C được tính ròng).
         let mut delta: HashMap<(Uuid, Uuid), Decimal> = HashMap::new();
         for l in &lines {
             *delta.entry((l.lot_id, l.from_bin_id)).or_default() -= l.qty_base;
@@ -903,8 +872,6 @@ impl StockTransferRepo for PgStockTransferRepo {
             return Ok(TransferWrite::Shortfall(short));
         }
 
-        // Ghi mọi bút toán nhập trước, rồi mới xuất: tồn không âm giữa chừng dù dòng nối tiếp
-        // nhau theo thứ tự nào.
         let ins = lines.iter().map(|l| NewMovement {
             movement_type: MovementType::TransferIn,
             lot_id: l.lot_id,

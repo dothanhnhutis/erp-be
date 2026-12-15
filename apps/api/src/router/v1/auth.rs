@@ -19,7 +19,6 @@ where
     S: Clone + Send + Sync + 'static,
     AppState: FromRef<S>,
 {
-    // Giới hạn riêng của route (cộng dồn với giới hạn chung); ngưỡng xem ở `route_limit::policy`.
     let limit = |policy: &'static RoutePolicy| {
         from_fn_with_state(RouteLimit::new(state.clone(), policy), route_limit)
     };

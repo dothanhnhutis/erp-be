@@ -51,8 +51,6 @@ impl PgItemRepo {
     }
 }
 
-/// Hàng hoá + đơn vị chính + ảnh chính (tối đa 1: unique index `uq_item_images_one_primary`).
-/// Ghép thêm WHERE / ORDER BY.
 const SELECT_ITEM: &str = "SELECT i.id, i.code, i.name, i.alias, i.item_type, \
      i.is_lot_managed, i.requires_qc, i.is_stock_tracked, i.is_active, i.created_at, \
      i.updated_at, i.min_stock_qty_base, i.reorder_qty_base, i.expiry_warning_days, \
@@ -64,8 +62,6 @@ const SELECT_ITEM: &str = "SELECT i.id, i.code, i.name, i.alias, i.item_type, \
      LEFT JOIN item_images ii ON ii.item_id = i.id AND ii.is_primary \
      LEFT JOIN files pf ON pf.id = ii.file_id";
 
-/// `$4` = có đổi tên gọi khác không (`$5` NULL = xoá); tương tự `$10`–`$15` cho mức tồn.
-/// Không có `base_uom_id`.
 const UPDATE_ITEM: &str = r#"
     UPDATE items
     SET code = COALESCE($2::VARCHAR, code),
@@ -83,9 +79,6 @@ const UPDATE_ITEM: &str = r#"
     RETURNING id
 "#;
 
-/// Đơn vị dùng được của hàng hoá `$1`: đơn vị chính → đơn vị đang bật cùng nhóm (hệ số từ tỉ lệ)
-/// → dòng quy đổi có đơn vị đang bật. Hệ số cùng nhóm làm tròn 10 chữ số thập phân: đủ chính
-/// xác, và mọi thương của 2 số `NUMERIC(18, 6)` vẫn vừa 28 chữ số của `Decimal`.
 pub(crate) const SELECT_UNITS: &str = r#"
     SELECT u.id, u.code, u.name, u.dimension, u.is_active,
            1::NUMERIC AS factor_to_base, 'BASE' AS source, 0 AS ord
@@ -105,33 +98,26 @@ pub(crate) const SELECT_UNITS: &str = r#"
     ORDER BY ord, factor_to_base, code
 "#;
 
-/// Hệ số về đơn vị chính lưu vào `NUMERIC(18, 6)` ở dòng chứng từ.
 const FACTOR_MAX_SCALE: u32 = 6;
 
-/// Đơn vị `$2` trong các đơn vị dùng được của hàng `$1` (cùng luật với `units` của hàng hoá).
 static SELECT_UNIT_FOR_UOM: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT u.code, u.name, u.factor_to_base FROM ({SELECT_UNITS}) u WHERE u.id = $2 LIMIT 1"
     )
 });
 
-/// Đơn vị của dòng chứng từ đã kiểm tra, kèm bản chụp lưu vào dòng.
 pub(crate) struct ResolvedUnit {
     pub uom_code: String,
     pub uom_name: String,
     pub factor: Decimal,
 }
 
-/// Vì sao đơn vị không dùng được cho dòng chứng từ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnitRejection {
-    /// Không phải đơn vị chính, đơn vị chuẩn cùng nhóm đang bật, hay đơn vị có quy đổi.
     NotUsable,
-    /// Hệ số về đơn vị chính có hơn 6 chữ số thập phân.
     FactorTooPrecise,
 }
 
-/// Đơn vị phải là đơn vị dùng được của hàng; hệ số phải vừa `NUMERIC(18, 6)`.
 pub(crate) async fn resolve_unit(
     conn: &mut PgConnection,
     item_id: Uuid,
@@ -422,7 +408,6 @@ impl ItemRepo for PgItemRepo {
 
     async fn create(&self, item: NewItem, actor: &str) -> Result<ItemCreate, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // FOR SHARE: đơn vị chính không bị tắt / xoá xen giữa lúc kiểm tra và lúc ghi.
         let uom_active: Option<bool> =
             sqlx::query_scalar("SELECT is_active FROM uoms WHERE id = $1 FOR SHARE")
                 .bind(item.base_uom_id)
@@ -512,8 +497,6 @@ impl ItemRepo for PgItemRepo {
             return Ok(ItemDeletion::NotFound);
         }
 
-        // Quy đổi, danh sách NCC, ảnh và tài liệu là một phần của hàng hoá → xoá cùng (object
-        // trên storage: xếp job xoá). Bảng khác (phiếu mua hàng, tồn kho...) chặn → rollback hết.
         retire_item_files(&mut tx, id).await?;
         for sql in [
             "DELETE FROM item_uom_conversions WHERE item_id = $1",
@@ -543,7 +526,6 @@ impl ItemRepo for PgItemRepo {
         actor: &str,
     ) -> Result<ConversionWrite, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // KEY SHARE: hàng hoá không bị xoá xen giữa, nhưng vẫn sửa được thông tin khác.
         let base: Option<(Uuid, String)> = sqlx::query_as(
             "SELECT i.base_uom_id, b.dimension FROM items i \
              JOIN uoms b ON b.id = i.base_uom_id \
@@ -557,7 +539,6 @@ impl ItemRepo for PgItemRepo {
             return Ok(ConversionWrite::ItemNotFound);
         };
 
-        // FOR SHARE: đơn vị không bị tắt / xoá xen giữa.
         let uom: Option<(String, bool)> =
             sqlx::query_as("SELECT dimension, is_active FROM uoms WHERE id = $1 FOR SHARE")
                 .bind(uom_id)

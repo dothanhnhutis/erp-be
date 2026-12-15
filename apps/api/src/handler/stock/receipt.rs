@@ -1,6 +1,3 @@
-//! Phiếu nhập kho + dòng + file hoá đơn. Thứ tự extractor: `Require<P>` trước path/query/body →
-//! thiếu quyền nhận 403 trước 400/422; `Multipart` đọc body nên luôn đứng cuối.
-
 use application::{
     dto::{
         goods_receipt::{
@@ -36,7 +33,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /goods-receipts?page=&page_size=&q=&status=&source_type=&vendor_id=&po_id=&item_id=&date_from=&date_to=&sort=`
 pub async fn list_goods_receipts_handler(
     State(state): State<AppState>,
     Require(granted): Require<GoodsReceiptView>,
@@ -47,7 +43,6 @@ pub async fn list_goods_receipts_handler(
     ))
 }
 
-/// `GET /goods-receipts/{id}` — phần đầu phiếu + các dòng.
 pub async fn get_goods_receipt_handler(
     State(state): State<AppState>,
     Require(granted): Require<GoodsReceiptView>,
@@ -56,8 +51,6 @@ pub async fn get_goods_receipt_handler(
     Ok(Json(state.goods_receipt_service.get(granted, id).await?))
 }
 
-/// `POST /goods-receipts` → 201 (chi tiết phiếu). `po_ids` + `location_id` → điền sẵn phần còn
-/// lại của các dòng PO. Dòng sai → 422 liệt kê từng dòng.
 pub async fn create_goods_receipt_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -71,7 +64,6 @@ pub async fn create_goods_receipt_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /goods-receipts/{id}` — nháp: mọi trường; đã ghi sổ: hoá đơn, phiếu giao hàng, ghi chú.
 pub async fn update_goods_receipt_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -87,7 +79,6 @@ pub async fn update_goods_receipt_handler(
     ))
 }
 
-/// `DELETE /goods-receipts/{id}` — chỉ phiếu nháp → 204; đã ghi sổ → 409 (hãy huỷ).
 pub async fn delete_goods_receipt_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -101,7 +92,6 @@ pub async fn delete_goods_receipt_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /goods-receipts/{id}/lines` → 201 (chi tiết phiếu). Chỉ phiếu nháp.
 pub async fn add_goods_receipt_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -116,7 +106,6 @@ pub async fn add_goods_receipt_line_handler(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
-/// `PATCH /goods-receipts/{id}/lines/{line_id}` → chi tiết phiếu.
 pub async fn update_goods_receipt_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -132,7 +121,6 @@ pub async fn update_goods_receipt_line_handler(
     ))
 }
 
-/// `DELETE /goods-receipts/{id}/lines/{line_id}` → 204.
 pub async fn delete_goods_receipt_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -146,7 +134,6 @@ pub async fn delete_goods_receipt_line_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /goods-receipts/{id}/post` — DRAFT → POSTED: tạo lô, ghi tồn + giá vốn, cập nhật PO.
 pub async fn post_goods_receipt_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -161,8 +148,6 @@ pub async fn post_goods_receipt_handler(
     ))
 }
 
-/// `POST /goods-receipts/{id}/cancel` — `{reason}`; POSTED → CANCELLED. Lô đã xuất / chuyển bớt
-/// → 409.
 pub async fn cancel_goods_receipt_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -178,8 +163,6 @@ pub async fn cancel_goods_receipt_handler(
     ))
 }
 
-/// `PUT /goods-receipts/{id}/invoice-file` — multipart, field `file` (PDF hoặc ảnh JPG / PNG /
-/// WebP, tối đa 20 MB). Ảnh được mã hoá lại JPEG. File cũ (nếu có) bị thay.
 pub async fn upload_invoice_file_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -201,7 +184,6 @@ pub async fn upload_invoice_file_handler(
     ))
 }
 
-/// `DELETE /goods-receipts/{id}/invoice-file` → phiếu sau khi gỡ.
 pub async fn remove_invoice_file_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -216,7 +198,6 @@ pub async fn remove_invoice_file_handler(
     ))
 }
 
-/// `GET /goods-receipts/{id}/invoice-file` → `{url, expires_at}`: link tải 5 phút.
 pub async fn download_invoice_file_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

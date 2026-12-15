@@ -1,11 +1,3 @@
-//! Truy vết lô qua lệnh sản xuất (xem [`domain::entities::lot_trace`]).
-//!
-//! Duyệt theo từng cấp ([`TraceWalk`]): mỗi cấp một truy vấn liên kết cho cả frontier, tối đa
-//! [`TRACE_MAX_DEPTH`](domain::entities::lot_trace::TRACE_MAX_DEPTH) + 1 truy vấn. Lượng tiêu hao
-//! tính từ sổ kho (bút toán ISSUE của phiếu xuất gắn lệnh + PRODUCTION_RETURN, gồm cả bút toán
-//! đảo), nên phiếu đã huỷ không tạo liên kết. Mọi truy vấn trong một transaction
-//! `REPEATABLE READ READ ONLY`.
-
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
@@ -35,7 +27,6 @@ use sqlx::{
 use super::{BIN_COLUMNS, BinCols, lot::fetch_lots, vendor_ref};
 use crate::{persistence::error::map_sqlx_error, repositories::production::order::fetch_records};
 
-/// Lệnh đã tiêu hao các lô `$1` (lượng ròng > 0) + lô ra của lệnh (chưa hoàn thành: NULL).
 const FORWARD_LINKS: &str = r#"
     WITH c AS (
         SELECT m.lot_id, gi.production_order_id AS order_id, m.qty_base
@@ -58,7 +49,6 @@ const FORWARD_LINKS: &str = r#"
     ORDER BY c.lot_id, c.order_id
 "#;
 
-/// Lô vào (lượng ròng > 0) của lệnh đã sản xuất ra các lô `$1`.
 const BACKWARD_LINKS: &str = r#"
     WITH o AS (
         SELECT l.id AS output_lot_id, l.production_order_id AS order_id
@@ -88,7 +78,6 @@ const BACKWARD_LINKS: &str = r#"
 
 const LOT_ORDERS: &str = "SELECT id, production_order_id FROM lots WHERE id = ANY($1) AND production_order_id IS NOT NULL";
 
-/// Nguồn phiếu nhập mua của các lô `$1`.
 const RECEIPT_ORIGINS: &str = r#"
     SELECT grl.lot_id, gr.seller_name, gr.invoice_no, gr.invoice_date,
            gr.invoice_file_id IS NOT NULL AS has_invoice_file,
@@ -102,7 +91,6 @@ const RECEIPT_ORIGINS: &str = r#"
     WHERE grl.lot_id = ANY($1)
 "#;
 
-/// Lượng đã xuất ra ngoài (khác PRODUCTION) của các lô `$1`, trừ phần đã đảo.
 const DISTRIBUTIONS: &str = r#"
     SELECT m.lot_id, gi.id AS issue_id, gi.issue_number, gi.issue_type, gi.issued_at,
            gi.counterparty, v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name,
@@ -251,6 +239,7 @@ async fn distributions(
                 kind: StockDocKind::Issue,
                 id: r.issue_id,
                 number: r.issue_number,
+                production_order_id: None,
             },
             issue_type: IssueType::from_str(&r.issue_type)?,
             issued_at: r.issued_at,
@@ -287,7 +276,6 @@ async fn balances(
     Ok(out)
 }
 
-/// Transaction `REPEATABLE READ READ ONLY`: mọi truy vấn thấy cùng một trạng thái dữ liệu.
 pub(crate) async fn begin_read_only(
     pool: &PgPool,
 ) -> Result<sqlx::Transaction<'static, Postgres>, RepoError> {
@@ -299,7 +287,6 @@ pub(crate) async fn begin_read_only(
     Ok(tx)
 }
 
-/// Chạy trong transaction riêng (`REPEATABLE READ READ ONLY`).
 pub(crate) async fn trace(
     pool: &PgPool,
     lot_id: Uuid,
@@ -320,8 +307,6 @@ pub(crate) async fn trace(
     Ok(Some(trace))
 }
 
-/// Duyệt từ các lô gốc `roots` (đã tồn tại). `root_outflows`: lấy thêm lượng xuất ra ngoài và
-/// tồn cho các lô gốc (chiều xuôi luôn lấy cho mọi lô).
 pub(crate) async fn walk(
     conn: &mut PgConnection,
     roots: Vec<Uuid>,
@@ -351,7 +336,6 @@ pub(crate) async fn walk(
         .into_iter()
         .collect();
 
-    // Lệnh trong chuỗi + lệnh ra các lô trong chuỗi (lô gốc chiều xuôi, lô cuối chiều ngược).
     let mut order_ids = graph.order_ids.clone();
     let mut seen: HashSet<Uuid> = order_ids.iter().copied().collect();
     for (id, _) in &graph.lots {
@@ -392,7 +376,6 @@ pub(crate) async fn walk(
             balances: bals.remove(&id).unwrap_or_default(),
         });
     }
-    // Lô gốc đầu tiên, rồi theo cấp, cùng cấp theo mã lô.
     lots.sort_by(|a, b| (a.depth, &a.lot.lot_code).cmp(&(b.depth, &b.lot.lot_code)));
 
     Ok(LotTrace {

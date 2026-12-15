@@ -1,6 +1,3 @@
-//! Chặn migration quên `SELECT sync_updated_at_triggers(); SELECT sync_audit_triggers();`.
-//! Chạy: cargo test -p infrastructure --test trigger_coverage  (cần DATABASE_URL, user có quyền CREATE DATABASE)
-
 use infrastructure::postgres::coverage::missing_triggers;
 use sqlx::PgPool;
 
@@ -67,7 +64,6 @@ async fn audit_masks_secrets_and_skips_noop_updates(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    // UPDATE không đổi dữ liệu → không ghi log
     sqlx::query("UPDATE users SET status = status").execute(&pool).await.unwrap();
     sqlx::query("UPDATE users SET username = 'a', password_hash = 'phc-new'")
         .execute(&pool)

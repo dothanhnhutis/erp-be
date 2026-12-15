@@ -1,8 +1,3 @@
-//! Phiếu kiểm kê: nháp → bắt đầu đếm (khoá vị trí, chụp tồn sổ) → nhập số đếm → ghi sổ / huỷ.
-//!
-//! Đếm mù: người không có `STOCK_COUNT_POST` không thấy tồn sổ và chênh lệch trong mọi phản
-//! hồi chi tiết.
-
 use domain::{
     entities::stock_count::CountStatus,
     permissions::{
@@ -52,7 +47,6 @@ pub const LOT_NOT_FOUND: &str = "Không tìm thấy lô";
 pub const BIN_NOT_FOUND: &str = "Vị trí không tồn tại";
 pub const BIN_OUT_OF_SCOPE: &str = "Vị trí nằm ngoài phạm vi của phiếu kiểm kê";
 
-/// Khớp cột `counted_qty_base NUMERIC(18, 6)`, ≥ 0.
 const COUNTED_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 6,
     int_digits: 12,
@@ -162,7 +156,6 @@ fn counted(value: Decimal) -> Result<Decimal, AppError> {
     check_decimal(value, COUNTED_LIMIT, INVALID_COUNTED_QTY)
 }
 
-/// Người xem thấy tồn sổ + chênh lệch không (đếm mù).
 fn shows_book(actor: &Actor) -> bool {
     actor.has(codes::STOCK_COUNT_POST)
 }
@@ -224,7 +217,6 @@ impl<R: StockCountRepo> StockCountService<R> {
         Ok(StockCountDetailResponse::new(detail, shows_book(actor)))
     }
 
-    /// Chỉ phiếu nháp.
     pub async fn update(
         &self,
         _granted: Granted<StockCountUpdate>,
@@ -265,7 +257,6 @@ impl<R: StockCountRepo> StockCountService<R> {
         Ok(())
     }
 
-    /// DRAFT → COUNTING: khoá vị trí trong phạm vi, chụp tồn sổ thành dòng.
     pub async fn start(
         &self,
         _granted: Granted<StockCountUpdate>,
@@ -312,7 +303,6 @@ impl<R: StockCountRepo> StockCountService<R> {
         Ok(StockCountDetailResponse::new(detail, shows_book(actor)))
     }
 
-    /// Lô tìm thấy ngoài danh sách.
     pub async fn add_line(
         &self,
         _granted: Granted<StockCountUpdate>,
@@ -337,7 +327,6 @@ impl<R: StockCountRepo> StockCountService<R> {
         Ok(StockCountDetailResponse::new(detail, shows_book(actor)))
     }
 
-    /// COUNTING → POSTED: dòng lệch sinh bút toán điều chỉnh.
     pub async fn post(
         &self,
         _granted: Granted<StockCountPost>,
@@ -353,7 +342,6 @@ impl<R: StockCountRepo> StockCountService<R> {
         Ok(StockCountDetailResponse::new(detail, true))
     }
 
-    /// COUNTING → CANCELLED (mở khoá vị trí) / POSTED → CANCELLED (đảo bút toán).
     pub async fn cancel(
         &self,
         _granted: Granted<StockCountPost>,
@@ -667,7 +655,6 @@ mod tests {
                 .unwrap_err();
             assert_eq!(validation(err), INVALID_COUNTED_QTY, "{bad}");
         }
-        // Số đếm 0 hợp lệ (vị trí trống).
         let err = svc
             .update_line(
                 grant(),

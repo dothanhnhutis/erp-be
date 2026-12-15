@@ -1,8 +1,3 @@
-//! Cảnh báo kho + lịch chạy hằng ngày: lô sắp / đã hết hạn (ngưỡng theo hàng, theo tham số,
-//! theo kho), ngày kiểm lại, tồn dưới mức tối thiểu (tính lô chờ QC + PO đang về), số đếm, dữ
-//! kiện thông báo hằng ngày, khoá lần chạy khi nhiều worker, dọn thông báo cũ.
-//! Chạy: cargo test -p infrastructure --test stock_alerts  (cần DATABASE_URL)
-
 use chrono::{Duration, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -46,7 +41,6 @@ fn dec(s: &str) -> Decimal {
     s.parse().unwrap()
 }
 
-/// Dòng tồn đầu: (hàng, vị trí, lượng kg, mã lô, lô NCC, trạng thái).
 type OpeningSeed<'a> = (Uuid, &'a str, &'a str, &'a str, Option<Uuid>, LotStatus);
 
 struct Fx {
@@ -71,9 +65,6 @@ async fn id(pool: &PgPool, sql: &'static str, bind: &str) -> Uuid {
 }
 
 impl Fx {
-    /// Kho K1 (A01 bảo quản, T01 tạm trữ, R01 hàng trả) và K2 (B01 bảo quản), khu nguyên liệu.
-    /// GLY: tồn tối thiểu 100, đặt gợi ý 250. NIA: báo trước hạn 30 ngày, tối thiểu 3. BOT (bao
-    /// bì): tối thiểu 1, chưa có tồn. OLD: tối thiểu nhưng đã tắt.
     async fn new(pool: PgPool) -> Self {
         sync_system(&pool).await.unwrap();
         let user: Uuid = sqlx::query_scalar(
@@ -85,7 +76,6 @@ impl Fx {
         .unwrap();
         let kg = id(&pool, "SELECT id FROM uoms WHERE code = $1", "KG").await;
         let pcs = id(&pool, "SELECT id FROM uoms WHERE code = $1", "PCS").await;
-        // (mã, loại, đơn vị, tối thiểu, đặt gợi ý, ngày báo trước hạn, đang bật)
         type ItemSeed<'a> = (
             &'a str,
             &'a str,
@@ -201,7 +191,6 @@ impl Fx {
         id(&self.pool, "SELECT id FROM lots WHERE lot_code = $1", code).await
     }
 
-    /// Lô NCC hạn `expiry_in` ngày nữa (âm = đã hết hạn).
     async fn vendor_lot(&self, item: Uuid, code: &str, expiry_in: i64) -> Uuid {
         sqlx::query_scalar(
             "INSERT INTO vendor_lots (item_id, vendor_lot_code, expiry_date, expiry_date_precision) \
@@ -215,7 +204,6 @@ impl Fx {
         .unwrap()
     }
 
-    /// Ghi sổ một phiếu tồn đầu.
     async fn opening(&self, lines: &[OpeningSeed<'_>]) -> Uuid {
         let mut new_lines = Vec::new();
         for (item, bin, qty, lot_code, vendor_lot_id, status) in lines {
@@ -255,7 +243,6 @@ impl Fx {
         }
     }
 
-    /// PO trạng thái `status`, một dòng `item` đặt `ordered` kg, đã nhận `received` kg.
     async fn purchase_order(
         &self,
         number: &str,
@@ -317,14 +304,6 @@ impl Fx {
             .unwrap();
     }
 
-    /// Dữ liệu chung:
-    /// - L-1 GLY 10 kg đã duyệt, hết hạn 3 ngày trước.
-    /// - L-2 GLY 20 kg (K1) + 5 kg (K2) đã duyệt, còn 60 ngày.
-    /// - L-3 GLY 30 kg chờ QC, còn 200 ngày.
-    /// - L-4 NIA 4 kg đã duyệt, còn 60 ngày (NIA báo trước 30 ngày).
-    /// - L-5 GLY 7 kg bị loại, không có hạn.
-    /// - L-6 GLY hết hạn nhưng phiếu tồn đầu đã huỷ → tồn 0.
-    /// - PO: GLY đã xác nhận đặt 40 nhận 10; nháp 1000; huỷ 1000.
     async fn seed(&self) {
         let v1 = self.vendor_lot(self.gly, "V1", -3).await;
         let v2 = self.vendor_lot(self.gly, "V2", 60).await;
@@ -395,8 +374,6 @@ async fn expiring_lots_use_item_threshold_location_and_filters(pool: PgPool) {
     let fx = Fx::new(pool).await;
     fx.seed().await;
 
-    // Mặc định: GLY 90 ngày, NIA 30 ngày → L-1 (đã hết hạn) + L-2. Không có L-6 (tồn 0), L-5
-    // (không có hạn), L-3 (200 ngày), L-4 (60 > 30).
     let page = fx
         .alerts
         .expiring(&ExpiringFilter::default(), SETTINGS, PAGE)
@@ -415,7 +392,6 @@ async fn expiring_lots_use_item_threshold_location_and_filters(pool: PgPool) {
     let bins: Vec<_> = l2.balances.iter().map(|b| b.bin.code.as_str()).collect();
     assert_eq!(bins, ["A01", "B01"]);
 
-    // Ngưỡng theo tham số áp cho mọi hàng: thêm L-4.
     assert_eq!(
         fx.expiring_codes(ExpiringFilter {
             within_days: Some(90),
@@ -424,7 +400,6 @@ async fn expiring_lots_use_item_threshold_location_and_filters(pool: PgPool) {
         .await,
         ["L-1", "L-2", "L-4"]
     );
-    // Theo kho: chỉ phần tồn ở K2.
     let k2 = fx
         .alerts
         .expiring(
@@ -440,7 +415,6 @@ async fn expiring_lots_use_item_threshold_location_and_filters(pool: PgPool) {
     assert_eq!(k2.total, 1);
     assert_eq!(k2.items[0].qty_base, dec("5"));
     assert_eq!(k2.items[0].balances.len(), 1);
-    // Trạng thái + chỉ đã / chưa hết hạn + theo hàng.
     assert_eq!(
         fx.expiring_codes(ExpiringFilter {
             within_days: Some(365),
@@ -468,7 +442,6 @@ async fn expiring_lots_use_item_threshold_location_and_filters(pool: PgPool) {
         .await,
         ["L-2", "L-3"]
     );
-    // Phân trang: tổng vẫn đủ.
     let first = fx
         .alerts
         .expiring(
@@ -492,8 +465,6 @@ async fn low_stock_counts_quarantine_and_open_purchase_orders(pool: PgPool) {
     let fx = Fx::new(pool).await;
     fx.seed().await;
 
-    // GLY: đã duyệt còn hạn 25 (L-2) + chờ QC 30 (L-3) + PO đang về 30 = 85 < 100. Không tính
-    // L-1 (hết hạn), L-5 (bị loại), PO nháp / huỷ. NIA: 4 ≥ 3 → đủ. BOT: chưa có tồn. OLD: tắt.
     let page = fx
         .alerts
         .low_stock(&LowStockFilter::default(), PAGE)
@@ -516,7 +487,6 @@ async fn low_stock_counts_quarantine_and_open_purchase_orders(pool: PgPool) {
     assert_eq!(bot.available_qty_base(), Decimal::ZERO);
     assert_eq!(bot.suggested_order_qty_base(), dec("1"));
 
-    // Theo kho K2: chỉ 5 kg của L-2; PO đang về vẫn tính.
     let k2 = fx
         .alerts
         .low_stock(
@@ -549,8 +519,6 @@ async fn retest_dates_follow_qc_and_drive_alerts_counts_and_digest(pool: PgPool)
             .await
             .unwrap()
     };
-    // Chưa có gì để cảnh báo (BOT / GLY / NIA chưa có tồn nhưng có tồn tối thiểu → có cảnh báo
-    // tồn thấp) → bỏ tồn tối thiểu thì không còn gì.
     sqlx::query("UPDATE items SET min_stock_qty_base = NULL, reorder_qty_base = NULL")
         .execute(&fx.pool)
         .await
@@ -578,7 +546,6 @@ async fn retest_dates_follow_qc_and_drive_alerts_counts_and_digest(pool: PgPool)
     };
     assert_eq!(detail.lot.retest_date, Some(fx.today + Duration::days(10)));
     set(l4, Some(100)).await;
-    // Lô chưa duyệt không có ngày kiểm lại.
     assert_eq!(
         set(l3, Some(10)).await,
         LotQcWrite::WrongStatus(LotStatus::Quarantine)
@@ -596,7 +563,6 @@ async fn retest_dates_follow_qc_and_drive_alerts_counts_and_digest(pool: PgPool)
         (10, dec("25"))
     );
 
-    // Duyệt kèm ngày kiểm lại; tạm giữ giữ nguyên; duyệt lại không kèm → bỏ.
     let qc = async |action: QcAction, retest: Option<i64>| match fx
         .lots
         .change_status(
@@ -622,15 +588,12 @@ async fn retest_dates_follow_qc_and_drive_alerts_counts_and_digest(pool: PgPool)
         qc(QcAction::Hold, None).await,
         Some(fx.today + Duration::days(5))
     );
-    // Đang chờ QC → không còn trong cảnh báo kiểm lại.
     assert_eq!(fx.retest_codes(None).await, ["L-2"]);
     assert_eq!(qc(QcAction::Release, None).await, None);
-    // Bỏ ngày kiểm lại.
     set(l2, None).await;
     assert!(fx.retest_codes(None).await.is_empty());
     set(l2, Some(0)).await;
 
-    // GLY: 25 + 30 (L-3 đã duyệt lại) + 30 PO = 85 < 100.
     let counts = fx.alerts.counts(SETTINGS).await.unwrap();
     assert_eq!(
         counts,
@@ -665,7 +628,6 @@ async fn daily_runs_are_claimed_once_and_old_notifications_purged(pool: PgPool) 
     let repo = PgScheduledJobRepo::new(pool.clone());
     let day = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
 
-    // Hai worker cùng lúc: chỉ một bên xếp được job.
     let (a, b) = tokio::join!(
         repo.start_stock_alert_digest(day),
         repo.start_stock_alert_digest(day)
@@ -690,7 +652,6 @@ async fn daily_runs_are_claimed_once_and_old_notifications_purged(pool: PgPool) 
     assert_eq!(job.entity_type, NotificationEntity::StockAlert);
     assert_eq!(job.actor_id, None);
 
-    // Việc dọn có khoá riêng.
     assert!(
         repo.claim(ScheduledJob::NotificationPurge, day)
             .await
@@ -703,7 +664,6 @@ async fn daily_runs_are_claimed_once_and_old_notifications_purged(pool: PgPool) 
             .unwrap()
     );
 
-    // Dọn: chỉ thông báo cũ hơn mốc, người nhận xoá theo.
     let user: Uuid = sqlx::query_scalar(
         "INSERT INTO users (email, username, status, password_hash) \
          VALUES ('qc@test.vn', 'qc', 'ACTIVE', 'x') RETURNING id",

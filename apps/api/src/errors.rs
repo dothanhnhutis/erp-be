@@ -16,25 +16,25 @@ use validator::ValidationErrors;
 #[derive(Debug, Error)]
 pub enum ApiError {
     #[error(transparent)]
-    JsonRejection(#[from] JsonRejection), // input: body hỏng / sai content-type / sai kiểu
+    JsonRejection(#[from] JsonRejection),
 
     #[error(transparent)]
-    PathRejection(#[from] PathRejection), // input: tham số path sai kiểu (vd id không phải UUID)
+    PathRejection(#[from] PathRejection),
 
     #[error(transparent)]
-    QueryRejection(#[from] QueryRejection), // input: query string sai kiểu (vd page=abc)
+    QueryRejection(#[from] QueryRejection),
 
     #[error(transparent)]
-    MultipartRejection(#[from] MultipartRejection), // input: không phải multipart/form-data
+    MultipartRejection(#[from] MultipartRejection),
 
     #[error(transparent)]
-    Multipart(#[from] MultipartError), // input: body multipart hỏng / vượt giới hạn (413)
+    Multipart(#[from] MultipartError),
 
     #[error(transparent)]
     Validation(#[from] ValidationErrors),
 
     #[error(transparent)]
-    Domain(#[from] AppError), // nghiệp vụ bubble từ use case lên // input: fail rule validator (email, length...)
+    Domain(#[from] AppError),
 }
 
 impl From<DomainError> for ApiError {
@@ -46,7 +46,6 @@ impl From<DomainError> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
-            // JsonRejection tự biết status: 400 syntax / 415 content-type / 422 sai kiểu
             ApiError::JsonRejection(rejection) => {
                 let status = rejection.status();
                 (status, Json(json!({ "error": rejection.body_text() }))).into_response()
@@ -72,7 +71,6 @@ impl IntoResponse for ApiError {
                 };
                 (status, Json(json!({ "error": message }))).into_response()
             }
-            // field-level errors → FE map được vào từng input (kiểu Zod)
             ApiError::Validation(errors) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({ "errors": fields_to_json(&errors) })),
@@ -121,8 +119,8 @@ fn domain_to_response(err: AppError) -> Response {
         AppError::Validation(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg),
         AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
         AppError::Internal(msg) => {
-            tracing::error!("Internal error: {msg}"); // log đầy đủ phía server
-            (StatusCode::INTERNAL_SERVER_ERROR, "Lỗi hệ thống".to_owned()) // client nhận câu chung
+            tracing::error!("Internal error: {msg}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Lỗi hệ thống".to_owned())
         }
         AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
 

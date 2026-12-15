@@ -1,7 +1,3 @@
-//! Phiên đăng nhập (thiết bị): của tôi (`/users/me/sessions`) và của user khác (admin có
-//! `USER_SESSION_REVOKE`). Sau mỗi lần thu hồi: ghi tombstone cache để access token đang dùng
-//! trên thiết bị đó bị chặn ngay, không đợi token hết hạn.
-
 use application::dto::session::RevokedSessionsResponse;
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::UserSessionRevoke;
@@ -17,7 +13,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /users/me/sessions`
 pub async fn list_my_sessions_handler(
     State(state): State<AppState>,
     UserSession(session): UserSession,
@@ -29,7 +24,6 @@ pub async fn list_my_sessions_handler(
     Ok(Json(list))
 }
 
-/// `DELETE /users/me/sessions/{session_id}` → 204.
 pub async fn revoke_my_session_handler(
     State(state): State<AppState>,
     UserSession(session): UserSession,
@@ -46,7 +40,6 @@ pub async fn revoke_my_session_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /users/me/sessions/revoke-others` — đăng xuất mọi thiết bị khác.
 pub async fn revoke_my_other_sessions_handler(
     State(state): State<AppState>,
     UserSession(session): UserSession,
@@ -64,7 +57,6 @@ pub async fn revoke_my_other_sessions_handler(
     }))
 }
 
-/// `GET /users/{id}/sessions`
 pub async fn list_user_sessions_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -78,7 +70,6 @@ pub async fn list_user_sessions_handler(
     Ok(Json(list))
 }
 
-/// `DELETE /users/{id}/sessions/{session_id}` → 204.
 pub async fn revoke_user_session_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -96,7 +87,6 @@ pub async fn revoke_user_session_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `DELETE /users/{id}/sessions` — đăng xuất user khỏi mọi thiết bị.
 pub async fn revoke_all_user_sessions_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

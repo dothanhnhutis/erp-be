@@ -1,9 +1,3 @@
-//! Khoá sổ kho theo tháng: luật khoá / mở lại, chặn bút toán vào kỳ đã khoá, ảnh chụp tồn cuối
-//! kỳ, báo cáo lấy tồn đầu từ ảnh chụp, khoá kỳ chờ chứng từ đang ghi sổ.
-//! Chạy: cargo test -p infrastructure --test inventory_period  (cần DATABASE_URL)
-//!
-//! Tháng tính theo đồng hồ thật: kỳ dùng trong test là 1–3 tháng trước tháng hiện tại.
-
 use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate};
@@ -69,7 +63,6 @@ struct Fx {
     a01: Uuid,
     a02: Uuid,
     k2a: Uuid,
-    /// Tháng hiện tại (giờ Việt Nam) và 1, 2, 3 tháng trước.
     cur: PeriodMonth,
     m1: PeriodMonth,
     m2: PeriodMonth,
@@ -157,7 +150,6 @@ impl Fx {
         }
     }
 
-    /// Phiếu tồn đầu nháp: GLY `qty` kg ở `bin`, giá vốn 10.000 / kg, lô đã duyệt.
     async fn draft_opening(&self, date: NaiveDate, bin: Uuid, qty: &str) -> Uuid {
         match self
             .openings
@@ -193,7 +185,6 @@ impl Fx {
         self.openings.post(id, self.user, &self.actor).await
     }
 
-    /// Ghi sổ tồn đầu → (phiếu, lô).
     async fn opening(&self, date: NaiveDate, bin: Uuid, qty: &str) -> (Uuid, Uuid) {
         let id = self.draft_opening(date, bin, qty).await;
         match self.post_opening(id).await.unwrap() {
@@ -213,7 +204,6 @@ impl Fx {
         }
     }
 
-    /// Tồn cuối kỳ đã chụp: (lô, vị trí, lượng, giá trị), theo lô rồi vị trí.
     async fn snapshot(&self, p: PeriodMonth) -> Vec<(Uuid, Uuid, Decimal, Decimal)> {
         sqlx::query_as(
             "SELECT lot_id, storage_bin_id, qty_base, value_vnd FROM inventory_period_balances \
@@ -276,7 +266,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
     let fx = Fx::new(pool).await;
     let (m1, m2, m3, cur) = (fx.m1, fx.m2, fx.m3, fx.cur);
 
-    // Sổ trống: chưa có kỳ để khoá.
     let list = fx.periods.list().await.unwrap();
     assert!(list.items.is_empty() && list.state.latest_closed.is_none());
     assert_eq!(list.state.current, cur);
@@ -289,7 +278,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
     let (ob2, l2) = fx.opening(day(m2, 5), fx.a02, "5").await;
     fx.opening(day(m1, 1), fx.a01, "2").await;
 
-    // Tuần tự từ tháng có phát sinh đầu tiên; chỉ tháng đã qua.
     assert_eq!(
         fx.close(m2).await,
         CloseWrite::Blocked(CloseBlocker::OutOfOrder { expected: m3 })
@@ -318,12 +306,10 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
         CloseWrite::Blocked(CloseBlocker::AlreadyClosed)
     );
 
-    // Ghi sổ vào kỳ đã khoá (và tháng trước đó) bị trigger chặn; kỳ sau vẫn ghi được.
     for date in [day(m3, 28), day(m3.prev(), 1)] {
         let id = fx.draft_opening(date, fx.a01, "1").await;
         assert!(period_closed(fx.post_opening(id).await), "{date}");
     }
-    // Phiếu nháp ngày trong kỳ m2 → cảnh báo khi xem / khoá m2.
     let late = fx.draft_opening(day(m2, 20), fx.a01, "3").await;
     let d = fx.periods.find(m2).await.unwrap();
     assert_eq!(d.status(), PeriodStatus::Open);
@@ -339,7 +325,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
             .any(|x| x.id == late && x.doc_date == day(m2, 20))
     );
 
-    // Kiểm kê đang đếm, bắt đầu trước cuối kỳ → chặn; bắt đầu sau cuối kỳ → không chặn.
     let counts = PgStockCountRepo::new(fx.pool.clone());
     let count = match counts
         .create(
@@ -390,7 +375,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
     );
     assert_eq!(fx.snapshot(m2).await.len(), 2);
 
-    // Huỷ phiếu đã ghi sổ trong kỳ đã khoá: bút toán đảo đặt hôm nay → được; ảnh chụp giữ nguyên.
     assert!(matches!(
         fx.openings
             .cancel(ob2, fx.user, "nhập nhầm".into(), &fx.actor)
@@ -404,7 +388,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
             .contains(&(l2, fx.a02, dec("5"), dec("50000")))
     );
 
-    // Chỉ mở lại kỳ khoá gần nhất.
     assert_eq!(
         fx.periods
             .reopen(m3, "x", fx.user, &fx.actor)
@@ -446,7 +429,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
     assert!(fx.snapshot(m2).await.is_empty());
     assert_eq!(d.state.latest_closed, Some(m3));
 
-    // Thông báo: một job, dữ kiện đọc từ dòng lịch sử mở lại.
     let event = d.events.last().unwrap();
     assert_eq!(event.action, PeriodAction::Reopen);
     let jobs: i64 = sqlx::query_scalar(
@@ -478,7 +460,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
         })
     );
 
-    // Kỳ mở lại: ghi được phiếu ngày trong kỳ; khoá lại chụp cả bút toán mới.
     assert!(matches!(
         fx.post_opening(late).await.unwrap(),
         OpeningWrite::Done(_)
@@ -495,7 +476,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
         ]
     );
     assert_eq!(d.events[1].reason.as_deref(), Some("Hoá đơn về muộn"));
-    // l1@A01 10 + l2@A02 5 + lô mới @A01 3 (bút toán huỷ phiếu nằm ở tháng hiện tại).
     assert_eq!(fx.snapshot(m2).await.len(), 3);
     match facts().await {
         Some(NotificationFacts::InventoryPeriodReopened { still_open, .. }) => {
@@ -513,7 +493,6 @@ async fn close_in_order_block_closed_dates_and_reopen(pool: PgPool) {
         (list.state.latest_closed, list.state.next_to_close()),
         (Some(m2), Some(m1))
     );
-    // Lịch sử khoá sổ chỉ ghi thêm.
     assert!(
         sqlx::query("DELETE FROM inventory_period_events")
             .execute(&fx.pool)
@@ -530,7 +509,6 @@ async fn reports_start_from_latest_snapshot(pool: PgPool) {
 
     let (_, l1) = fx.opening(day(m3, 10), fx.a01, "10").await;
     fx.opening(day(m2, 5), fx.k2a, "4").await;
-    // Chuyển nội bộ K1 (m2) rồi chuyển sang K2 (m1); thêm một lô ở m1.
     fx.transfer(day(m2, 20), l1, fx.a01, fx.a02, "3").await;
     fx.transfer(day(m1, 3), l1, fx.a02, fx.k2a, "2").await;
     fx.opening(day(m1, 10), fx.a01, "1").await;
@@ -608,8 +586,6 @@ async fn reports_start_from_latest_snapshot(pool: PgPool) {
     fx.closed(m2).await;
     assert_eq!(report().await, before, "khoá sổ không đổi số liệu báo cáo");
 
-    // Báo cáo từ m1 đọc tồn đầu từ ảnh chụp m2 (sửa tay ảnh chụp → số đổi); báo cáo từ giữa m2
-    // đọc ảnh chụp m3 + bút toán đầu m2 (không đổi).
     sqlx::query(
         "UPDATE inventory_period_balances SET qty_base = qty_base + 1000 \
          WHERE period = $1 AND lot_id = $2 AND storage_bin_id = $3",
@@ -646,7 +622,6 @@ async fn reports_start_from_latest_snapshot(pool: PgPool) {
     );
     assert_eq!(card(day(m2, 10)).await, before[2 * 6].0);
 
-    // Mở lại m2: báo cáo quay về ảnh chụp m3 + bút toán, đúng như trước.
     assert!(matches!(
         fx.periods
             .reopen(m2, "kiểm tra", fx.user, &fx.actor)
@@ -677,7 +652,6 @@ async fn close_waits_for_postings_in_flight(pool: PgPool) {
          VALUES ('ADJUSTMENT', $1, $2, $3, $4, 1, 10000, $5, $6)";
     let at = day(m3, 20).and_hms_opt(3, 0, 0).unwrap().and_utc();
 
-    // Chứng từ đang ghi sổ vào m3 (chưa commit) → khoá m3 phải chờ nó.
     let mut posting = fx.pool.begin().await.unwrap();
     sqlx::query(insert)
         .bind(at)
@@ -713,7 +687,6 @@ async fn close_waits_for_postings_in_flight(pool: PgPool) {
         "ảnh chụp có cả bút toán vừa commit"
     );
 
-    // Ghi sau khi khoá → bị chặn, kể cả khi transaction bắt đầu trước lúc khoá.
     let err = sqlx::query(insert)
         .bind(at)
         .bind(fx.gly)
@@ -728,7 +701,6 @@ async fn close_waits_for_postings_in_flight(pool: PgPool) {
         err.as_database_error().and_then(|e| e.constraint()),
         Some(CHK_INVENTORY_MOVEMENTS_PERIOD_CLOSED)
     );
-    // Ngày ngay sau kỳ (00:00 giờ Việt Nam ngày 01 tháng sau) vẫn ghi được.
     let next_start = m3
         .next()
         .first_day()

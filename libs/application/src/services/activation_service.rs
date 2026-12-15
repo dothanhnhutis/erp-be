@@ -45,9 +45,6 @@ where
         }
     }
 
-    /// (worker) Sinh token INIT mới cho user đang chờ kích hoạt.
-    /// `None` nếu user không còn tồn tại / đã kích hoạt → bỏ qua, không gửi mail.
-    /// Gọi lại nhiều lần (retry) tạo nhiều token cùng hợp lệ; kích hoạt sẽ vô hiệu tất cả.
     pub async fn issue_token(
         &self,
         user_id: Uuid,
@@ -77,7 +74,6 @@ where
         }))
     }
 
-    /// (api) Trang kích hoạt hỏi trước: link còn dùng được không + email/tên để điền sẵn.
     pub async fn inspect(
         &self,
         req: ActivationInfoRequest,
@@ -89,13 +85,9 @@ where
         })
     }
 
-    /// (api) Đặt mật khẩu + tên hiển thị bằng token trong email → user ACTIVE.
-    /// Tên: lấy từ request; bỏ trống → giữ tên admin đã nhập; cả hai đều trống → 422
-    /// (token chưa bị dùng, user nhập tên rồi gửi lại bằng chính link đó).
     pub async fn activate(&self, req: ActivateAccountRequest) -> Result<(), AppError> {
         let token_hash = hash_secret(req.token.trim());
 
-        // Kiểm tra rẻ trước: token sai / thiếu tên thì không tốn CPU hash argon2.
         let user = self.pending_user(&token_hash).await?;
         let Some(username) = normalize_display_name(req.username).or(user.username) else {
             return Err(AppError::Validation(DISPLAY_NAME_REQUIRED.into()));
@@ -106,7 +98,6 @@ where
             .await
             .map_err(|e| AppError::Internal(format!("tác vụ hash mật khẩu lỗi: {e}")))??;
 
-        // Kiểm tra lại trong transaction (token có thể vừa bị dùng bởi request song song).
         if self
             .token_repo
             .activate_with_init_token(&token_hash, &password_hash, &username)
@@ -168,8 +159,6 @@ mod tests {
         }
     }
 
-    /// `pending`: user mà token trỏ tới (None = token sai/hết hạn).
-    /// `activated_with`: tên đã truyền vào `activate_with_init_token` (None = chưa gọi).
     #[derive(Default)]
     struct Tokens {
         pending: Option<User>,
@@ -264,7 +253,6 @@ mod tests {
             let err = service.activate(req(missing)).await.unwrap_err();
             assert!(is_validation(&err, DISPLAY_NAME_REQUIRED), "{err:?}");
         }
-        // Chưa gọi kích hoạt → token chưa bị dùng, user gửi lại kèm tên được.
         assert_eq!(service.token_repo.activated_with(), None);
     }
 

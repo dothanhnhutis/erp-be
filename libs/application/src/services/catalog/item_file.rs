@@ -1,10 +1,3 @@
-//! Ảnh (bucket public) và tài liệu (bucket private) của hàng hoá.
-//!
-//! Upload: kiểm tra nội dung (ảnh: xử lý lại trong `spawn_blocking`, giới hạn số ảnh xử lý cùng
-//! lúc; tài liệu: nhận dạng PDF / Word, chặn macro) → đưa object lên storage → ghi DB. Ghi DB
-//! thất bại hoặc bị từ chối → xoá ngay object vừa upload để không để lại file mồ côi.
-//! Xoá: repo xoá dòng + xếp job xoá object trong cùng transaction.
-
 use std::time::Duration;
 
 use domain::{
@@ -44,7 +37,6 @@ use crate::{
 
 pub use crate::media::document::MAX_DOCUMENT_BYTES;
 
-/// Kích thước file ảnh tối đa (API chặn body lớn hơn trước khi tới đây).
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 pub const IMAGE_TOO_LARGE: &str = "Ảnh tối đa 10 MB";
 pub const DOCUMENT_TOO_LARGE: &str = "Tài liệu tối đa 20 MB";
@@ -53,9 +45,7 @@ pub const DOCUMENT_NOT_FOUND: &str = "Không tìm thấy tài liệu của hàng
 pub const DOCUMENT_TITLE_REQUIRED: &str = "Tiêu đề tài liệu không được để trống (tối đa 255 ký tự)";
 pub const USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới upload được ảnh và tài liệu";
 const STORAGE_FAILED: &str = "Không lưu được file, vui lòng thử lại sau";
-/// Hạn của URL tải tài liệu: đủ để mở, ngắn để link lỡ chia sẻ cũng sớm vô dụng.
 pub const DOWNLOAD_TTL: Duration = Duration::from_secs(5 * 60);
-/// Số ảnh được xử lý cùng lúc: upload dồn dập không chiếm hết CPU của API.
 const MAX_CONCURRENT_PROCESSING: usize = 2;
 
 pub fn too_many_images() -> String {
@@ -93,9 +83,6 @@ where
         }
     }
 
-    // ------------------------------------------------------------ ảnh
-
-    /// `POST /items/{id}/images`. Ảnh đầu tiên tự thành ảnh chính.
     pub async fn upload_image(
         &self,
         _granted: Granted<ItemUpdate>,
@@ -161,7 +148,6 @@ where
         Err(failure)
     }
 
-    /// `PUT /items/{id}/images/{image_id}/primary`
     pub async fn set_primary_image(
         &self,
         _granted: Granted<ItemUpdate>,
@@ -178,7 +164,6 @@ where
         Ok(ItemImageResponse::new(record, &self.urls))
     }
 
-    /// `DELETE /items/{id}/images/{image_id}`. Object bị xoá sau (job), ảnh khác lên làm ảnh chính.
     pub async fn delete_image(
         &self,
         _granted: Granted<ItemUpdate>,
@@ -197,9 +182,6 @@ where
         Ok(())
     }
 
-    // ------------------------------------------------------------ tài liệu
-
-    /// `GET /items/{id}/documents`
     pub async fn documents(
         &self,
         _granted: Granted<ItemView>,
@@ -216,7 +198,6 @@ where
             .collect())
     }
 
-    /// `POST /items/{id}/documents`. `req` đã qua `validate()` (độ dài).
     pub async fn upload_document(
         &self,
         _granted: Granted<ItemUpdate>,
@@ -230,7 +211,6 @@ where
         if bytes.len() > MAX_DOCUMENT_BYTES {
             return Err(AppError::Validation(DOCUMENT_TOO_LARGE.into()));
         }
-        // Quét cả file (tới 20 MB) → không chặn luồng async.
         let (kind, bytes) =
             tokio::task::spawn_blocking(move || document::detect(&bytes).map(|kind| (kind, bytes)))
                 .await
@@ -289,7 +269,6 @@ where
         Err(failure)
     }
 
-    /// `PATCH /items/{id}/documents/{document_id}`. `req` đã qua `validate()` (độ dài).
     pub async fn update_document(
         &self,
         _granted: Granted<ItemUpdate>,
@@ -306,7 +285,6 @@ where
                 .as_deref()
                 .map(|t| normalize_name(t, DOCUMENT_TITLE_MAX_CHARS, DOCUMENT_TITLE_REQUIRED))
                 .transpose()?,
-            // "" → xoá.
             version: req.version.as_deref().map(normalize_optional_text),
             issued_on: req.issued_on,
             expires_on: req.expires_on,
@@ -324,7 +302,6 @@ where
         Ok(record)
     }
 
-    /// `DELETE /items/{id}/documents/{document_id}`: chỉ khi upload nhầm (có audit).
     pub async fn delete_document(
         &self,
         _granted: Granted<ItemUpdate>,
@@ -343,8 +320,6 @@ where
         Ok(())
     }
 
-    /// `GET /items/{id}/documents/{document_id}/download`: URL ký sống [`DOWNLOAD_TTL`].
-    /// PDF mở ngay trên trình duyệt, Word tải về; tên file = tên gốc (đuôi đúng nội dung).
     pub async fn download_document(
         &self,
         _granted: Granted<ItemView>,
@@ -373,9 +348,6 @@ where
         Ok(url.into())
     }
 
-    // ------------------------------------------------------------ dọn object
-
-    /// Xoá object vừa upload nhưng không dùng được (best-effort; lỗi chỉ ghi log).
     async fn discard_public(&self, keys: &[String]) {
         if let Err(e) = self.storage.delete_public(keys).await {
             tracing::warn!(?keys, "không xoá được ảnh hàng hoá mồ côi: {e}");
@@ -403,7 +375,6 @@ fn document_write(
         DocumentWrite::Done(record) => Ok((*record).into()),
         DocumentWrite::ItemNotFound => Err(AppError::NotFound(ITEM_NOT_FOUND.into())),
         DocumentWrite::DocumentNotFound => Err(AppError::NotFound(DOCUMENT_NOT_FOUND.into())),
-        // NCC nằm trong dữ liệu gửi lên → lỗi dữ liệu (như đơn vị chính của hàng hoá).
         DocumentWrite::VendorNotFound => Err(AppError::Validation(VENDOR_NOT_FOUND.into())),
         DocumentWrite::VendorInactive => Err(AppError::Conflict(VENDOR_INACTIVE.into())),
     }
@@ -436,7 +407,6 @@ mod tests {
         deleted_public: Mutex<Vec<String>>,
         deleted_private: Mutex<Vec<String>>,
         presigned: Mutex<Vec<(String, Duration, String, String)>>,
-        /// Ghi object có key chứa chuỗi này → lỗi.
         fail_on: Option<&'static str>,
     }
 
@@ -512,7 +482,6 @@ mod tests {
         }
     }
 
-    /// `image` / `document`: kết quả ghi (Err = DB lỗi).
     #[derive(Default)]
     struct FakeRepo {
         image: Option<Result<ImageWrite, ()>>,
@@ -772,7 +741,6 @@ mod tests {
 
     #[tokio::test]
     async fn image_checks_happen_before_storage() {
-        // Storage lỗi → không ghi DB, xoá phần đã lên.
         let svc = service(
             FakeRepo::default(),
             FakeStorage {
@@ -834,7 +802,6 @@ mod tests {
     async fn document_upload_detects_type_and_fixes_name_and_title() {
         let svc = service(FakeRepo::default(), FakeStorage::default());
         let item = Uuid::now_v7();
-        // Nội dung PDF nhưng tên `.docx` → lưu `.pdf`.
         svc.upload_document(
             update_grant(),
             &actor(),
@@ -865,7 +832,6 @@ mod tests {
             )]
         );
 
-        // DOCX, tiêu đề do người dùng đặt.
         let mut req = msds_request();
         req.title = Some("  Thành phần v2 ".into());
         svc.upload_document(update_grant(), &actor(), item, None, docx(&[]), req)

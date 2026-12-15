@@ -1,10 +1,3 @@
-//! Công thức (BOM): nháp + pha + dòng, gửi duyệt, duyệt (cắt hiệu lực bản ACTIVE trước), trả
-//! lại, ngưng, chép sang version mới.
-//!
-//! Alias: `b` = boms, `bl` = bom_lines, `ph` = bom_phases, `i` / `bu` = hàng ra / thành phần + đơn
-//! vị chính. Mọi thao tác ghi khoá đầu BOM `FOR UPDATE`; tạo / duyệt / chép khoá thêm hàng ra
-//! `FOR NO KEY UPDATE` để version và hiệu lực của cùng hàng được tính tuần tự.
-
 use std::{collections::HashMap, str::FromStr};
 
 use domain::{
@@ -343,7 +336,6 @@ async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<BomDetail, RepoErr
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
 
-/// Đầu BOM đã khoá `FOR UPDATE`.
 struct LockedBom {
     item_id: Uuid,
     production_type: ProductionType,
@@ -389,7 +381,6 @@ async fn lock_bom(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedBom>
     .transpose()
 }
 
-/// Khoá đầu BOM và đòi nháp.
 async fn lock_draft(
     conn: &mut PgConnection,
     id: Uuid,
@@ -416,7 +407,6 @@ fn retype<T>(w: BomWrite<()>) -> BomWrite<T> {
     }
 }
 
-/// Vòng công thức (trigger) → kết quả `Cycle`; lỗi khác giữ nguyên.
 fn cycle_or<T>(e: RepoError) -> Result<BomWrite<T>, RepoError> {
     match e {
         RepoError::CheckViolation(c) if c == CHK_BOM_LINES_NO_CYCLE => Ok(BomWrite::Cycle),
@@ -424,8 +414,6 @@ fn cycle_or<T>(e: RepoError) -> Result<BomWrite<T>, RepoError> {
     }
 }
 
-/// Khoá hàng ra (`FOR NO KEY UPDATE`: khoá ngoại tới hàng vẫn ghi được) → `(loại, đang bật,
-/// quản lý tồn, đơn vị chính)`.
 async fn lock_output_item(
     conn: &mut PgConnection,
     item_id: Uuid,
@@ -443,7 +431,6 @@ async fn lock_output_item(
         .map_err(|e: DomainError| RepoError::from(e))
 }
 
-/// Đơn vị của lượng quy chiếu (vắng → đơn vị chính) → `(uom_id, mã, tên, hệ số)`.
 async fn output_unit(
     conn: &mut PgConnection,
     item_id: Uuid,
@@ -456,7 +443,6 @@ async fn output_unit(
     })
 }
 
-/// Dòng đã kiểm, sẵn sàng ghi.
 struct ResolvedLine {
     phase_code: Option<String>,
     component_item_id: Uuid,
@@ -469,7 +455,6 @@ struct ResolvedLine {
     notes: Option<String>,
 }
 
-/// Kiểm thành phần + đơn vị + luật pha rồi thay toàn bộ pha + dòng của BOM.
 async fn write_content(
     tx: &mut Transaction<'_, Postgres>,
     bom_id: Uuid,
@@ -527,7 +512,6 @@ async fn write_content(
             }
         }
     }
-    // Luật pha chỉ xét khi mọi thành phần tra được (thứ tự dòng mới khớp).
     if structure.len() == content.lines.len() {
         let codes: Vec<&str> = content.phases.iter().map(|p| p.code.as_str()).collect();
         problems.extend(check_bom_structure(production_type, &codes, &structure));
@@ -591,7 +575,6 @@ async fn write_content(
     Ok(Ok(()))
 }
 
-/// Version kế tiếp của hàng (gọi sau khi đã khoá hàng).
 async fn next_version(conn: &mut PgConnection, item_id: Uuid) -> Result<i32, RepoError> {
     sqlx::query_scalar("SELECT COALESCE(max(version), 0) + 1 FROM boms WHERE item_id = $1")
         .bind(item_id)
@@ -846,8 +829,6 @@ impl BomRepo for PgBomRepo {
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // Khoá hàng ra trước BOM (cùng thứ tự với tạo / chép): các lần duyệt của cùng hàng chạy
-        // nối tiếp → hiệu lực tính trên dữ liệu mới nhất.
         let item_id: Option<Uuid> = sqlx::query_scalar("SELECT item_id FROM boms WHERE id = $1")
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -867,8 +848,6 @@ impl BomRepo for PgBomRepo {
         if locked.created_by == user_id {
             return Ok(BomWrite::SelfApproval);
         }
-        // Bản ACTIVE chồng hiệu lực: bắt đầu trước → cắt `to` về ngày bắt đầu của bản này; bắt
-        // đầu từ ngày đó trở đi → không tự xử lý được.
         let overlapping: Vec<(Uuid, NaiveDate)> = sqlx::query_as(
             "SELECT id, effective_from FROM boms WHERE item_id = $1 AND status = 'ACTIVE' \
              AND daterange(effective_from, effective_to, '[)') && daterange($2, $3, '[)') \

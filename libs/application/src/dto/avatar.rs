@@ -3,12 +3,9 @@ use serde::Serialize;
 
 use crate::media::PublicUrls;
 
-/// Ảnh đại diện: URL công khai, đổi ảnh = URL mới (cache trình duyệt / CDN không bị lẫn).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AvatarResponse {
-    /// Ảnh vuông 512px.
     pub url: String,
-    /// Ảnh vuông 128px (danh sách, menu).
     pub thumbnail_url: String,
 }
 

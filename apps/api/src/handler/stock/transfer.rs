@@ -1,6 +1,3 @@
-//! Phiếu chuyển kho + dòng. Thứ tự extractor: `Require<P>` trước path/query/body → thiếu quyền
-//! nhận 403 trước 400/422.
-
 use application::dto::{
     stock::CancelStockDocRequest,
     stock_transfer::{
@@ -26,7 +23,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /stock-transfers?page=&page_size=&q=&status=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
 pub async fn list_stock_transfers_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockTransferView>,
@@ -37,7 +33,6 @@ pub async fn list_stock_transfers_handler(
     ))
 }
 
-/// `GET /stock-transfers/{id}` — phần đầu phiếu + các dòng.
 pub async fn get_stock_transfer_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockTransferView>,
@@ -46,7 +41,6 @@ pub async fn get_stock_transfer_handler(
     Ok(Json(state.stock_transfer_service.get(granted, id).await?))
 }
 
-/// `POST /stock-transfers` → 201 (chi tiết phiếu). Dòng sai → 422 liệt kê từng dòng.
 pub async fn create_stock_transfer_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -60,8 +54,6 @@ pub async fn create_stock_transfer_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /stock-transfers/{id}` — `{transferred_at?, reason?, notes?}`; chỉ phiếu nháp
-/// (khác → 409).
 pub async fn update_stock_transfer_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -77,7 +69,6 @@ pub async fn update_stock_transfer_handler(
     ))
 }
 
-/// `DELETE /stock-transfers/{id}` — chỉ phiếu nháp → 204; đã ghi sổ → 409 (hãy huỷ).
 pub async fn delete_stock_transfer_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -91,7 +82,6 @@ pub async fn delete_stock_transfer_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /stock-transfers/{id}/lines` → 201 (chi tiết phiếu). Chỉ phiếu nháp.
 pub async fn add_stock_transfer_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -106,7 +96,6 @@ pub async fn add_stock_transfer_line_handler(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
-/// `PATCH /stock-transfers/{id}/lines/{line_id}` → chi tiết phiếu.
 pub async fn update_stock_transfer_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -122,7 +111,6 @@ pub async fn update_stock_transfer_line_handler(
     ))
 }
 
-/// `DELETE /stock-transfers/{id}/lines/{line_id}` → 204.
 pub async fn delete_stock_transfer_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -136,8 +124,6 @@ pub async fn delete_stock_transfer_line_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /stock-transfers/{id}/post` — DRAFT → POSTED: `TRANSFER_OUT` + `TRANSFER_IN`. Vị trí
-/// đến không hợp trạng thái QC hiện tại của lô → 422; vị trí đi không đủ tồn → 409.
 pub async fn post_stock_transfer_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -152,8 +138,6 @@ pub async fn post_stock_transfer_handler(
     ))
 }
 
-/// `POST /stock-transfers/{id}/cancel` — `{reason}`; POSTED → CANCELLED (hàng về lại vị trí đi).
-/// Hàng ở vị trí đến đã xuất / chuyển tiếp → 409.
 pub async fn cancel_stock_transfer_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

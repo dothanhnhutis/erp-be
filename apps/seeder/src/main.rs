@@ -1,10 +1,3 @@
-//! CLI migrate + seed database.
-//!
-//! Production (mỗi lần deploy):  erp-seeder all      (= migrate → system → admin)
-//! Dev:  cargo run -p erp-seeder --features dev-fixtures -- all
-//!       cargo run -p erp-seeder --features dev-fixtures -- dev --reset
-//!       erp-seeder storage   (tạo bucket trên emulator S3 — production tạo bucket R2 trên dashboard)
-
 mod admin;
 #[cfg(feature = "dev-fixtures")]
 mod dev;
@@ -29,36 +22,42 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Chạy các migration chưa áp dụng
+    #[command(about = "Chạy các migration chưa áp dụng")]
     Migrate {
-        /// Revert migration gần nhất (cấm khi APP_ENV=production)
-        #[arg(long)]
+        #[arg(long, help = "Revert migration gần nhất (cấm khi APP_ENV=production)")]
         revert: bool,
     },
-    /// Đồng bộ permission, role hệ thống và đơn vị tính chuẩn (idempotent, chạy mỗi lần deploy)
+    #[command(
+        about = "Đồng bộ permission, role hệ thống và đơn vị tính chuẩn (idempotent, chạy mỗi lần deploy)"
+    )]
     System,
-    /// Tạo super admin đầu tiên nếu chưa có (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD)
+    #[command(
+        about = "Tạo super admin đầu tiên nếu chưa có (SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD)"
+    )]
     Admin,
-    /// Tạo bucket public và private nếu chưa có (STORAGE_*). Dành cho emulator S3 khi dev; trên
-    /// R2 bucket tạo ở dashboard và token chỉ có quyền đọc/ghi object.
+    #[command(about = "Tạo bucket public và private nếu chưa có (STORAGE_*). \
+        Dành cho emulator S3 khi dev; trên R2 bucket tạo ở dashboard và token chỉ có quyền \
+        đọc/ghi object")]
     Storage,
-    /// Dữ liệu giả cho dev (cấm khi APP_ENV=production)
     #[cfg(feature = "dev-fixtures")]
+    #[command(about = "Dữ liệu giả cho dev (cấm khi APP_ENV=production)")]
     Dev {
-        /// Xoá sạch dữ liệu (TRUNCATE) rồi seed lại từ đầu
-        #[arg(long)]
+        #[arg(long, help = "Xoá sạch dữ liệu (TRUNCATE) rồi seed lại từ đầu")]
         reset: bool,
-        /// Cho phép chạy khi DATABASE_URL không trỏ tới localhost
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Cho phép chạy khi DATABASE_URL không trỏ tới localhost"
+        )]
         force: bool,
     },
-    /// migrate → system → admin (→ dev nếu build kèm feature dev-fixtures và không phải production)
+    #[command(
+        about = "migrate → system → admin (→ dev nếu build kèm feature dev-fixtures và không phải production)"
+    )]
     All,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // .env là tuỳ chọn: ở production biến môi trường đến từ secret store / orchestrator.
     let _ = dotenvy::dotenv();
 
     tracing_subscriber::fmt()
@@ -138,8 +137,6 @@ async fn migrate(pool: &PgPool) -> Result<()> {
     warn_missing_triggers(pool).await
 }
 
-/// Cảnh báo bảng thiếu trigger audit / updated_at (migration quên gọi sync_*).
-/// Chỉ cảnh báo, không tự sửa: trigger là schema, phải nằm trong migration.
 async fn warn_missing_triggers(pool: &PgPool) -> Result<()> {
     let missing = missing_triggers(pool)
         .await
@@ -169,7 +166,6 @@ async fn revert_last(pool: &PgPool, env: AppEnv) -> Result<()> {
     .await
     .context("không đọc được bảng _sqlx_migrations")?;
 
-    // undo(target) revert mọi migration có version > target.
     let (last, target) = match applied.as_slice() {
         [] => {
             tracing::info!("chưa có migration nào để revert");

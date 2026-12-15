@@ -1,8 +1,3 @@
-//! Đánh giá lại lô: worker chuyển lô tới hạn dùng sang chờ kiểm nghiệm lại; QC chốt kết quả kèm
-//! file bằng chứng — đạt thì duyệt lại + gia hạn HSD (lô mua về có HSD riêng, lô cùng lô NCC
-//! không chọn vẫn hết hạn), không đạt thì loại; hồ sơ chỉ ghi thêm.
-//! Chạy: cargo test -p infrastructure --test lot_reevaluation  (cần DATABASE_URL)
-
 use chrono::{Duration, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -101,7 +96,6 @@ impl Fx {
         .fetch_one(&pool)
         .await
         .unwrap();
-        // Hạn còn xa lúc nhập; test kéo hạn về quá khứ sau.
         let vendor_lot: Uuid = sqlx::query_scalar(
             "INSERT INTO vendor_lots (item_id, vendor_lot_code, expiry_date, \
              expiry_date_precision) VALUES ($1, 'NCC-01', '2030-01-01', 'DAY') RETURNING id",
@@ -124,7 +118,6 @@ impl Fx {
         }
     }
 
-    /// Tồn đầu kỳ ETH đã duyệt ở A01: (mã lô, có gắn lô NCC NCC-01) → id lô theo thứ tự.
     async fn released_lots(&self, lots: &[(&str, bool)]) -> Vec<Uuid> {
         let repo = PgStockOpeningRepo::new(self.pool.clone());
         let lines = lots
@@ -319,7 +312,6 @@ async fn expired_lots_move_to_retest_with_the_reason(pool: PgPool) {
     assert_eq!(last.notes.as_deref(), Some(note.as_str()));
     assert!(last.created_by.is_none());
 
-    // Thông báo gộp: lô hết hạn, ngày tới hạn = hạn dùng.
     let job: Uuid = sqlx::query_scalar(
         "SELECT (payload->>'entity_id')::UUID FROM outbox_events \
          WHERE topic = 'notification.create' AND payload->>'type' = 'LOT_RETEST_DUE'",
@@ -378,7 +370,6 @@ async fn passing_extends_only_the_chosen_lots_of_a_vendor_lot(pool: PgPool) {
         assert_eq!(d.lot.expiry.unwrap().date(), new_expiry);
         assert_eq!(d.lot.retest_date, new_retest);
         assert_eq!(d.lot.released_by.as_ref().unwrap().id, fx.qc);
-        // HSD gốc của NCC giữ nguyên.
         assert_eq!(
             d.lot.vendor_lot.as_ref().unwrap().expiry.unwrap().date(),
             old_expiry
@@ -406,7 +397,6 @@ async fn passing_extends_only_the_chosen_lots_of_a_vendor_lot(pool: PgPool) {
             last.notes
         );
     }
-    // Một file dùng chung cho 2 lô; lô không chọn vẫn hết hạn, vẫn chờ.
     assert_eq!(fx.count("SELECT count(*) FROM lot_reevaluations").await, 2);
     assert_eq!(
         fx.count("SELECT count(DISTINCT file_id) FROM lot_reevaluations")
@@ -418,11 +408,9 @@ async fn passing_extends_only_the_chosen_lots_of_a_vendor_lot(pool: PgPool) {
     assert!(other.lot.is_expired);
     assert!(!other.lot.expiry_extended);
 
-    // Lô đã gia hạn xuất bán được; lô chưa thì không.
     assert!(fx.sell(a).await);
     assert!(!fx.sell(c).await);
 
-    // Hết hạn theo lô NCC nhưng đã gia hạn: tạm giữ rồi duyệt thường vẫn được.
     let qc = |action| {
         fx.lots
             .change_status(a, action, fx.qc, Some("Khiếu nại".into()), None, &fx.actor)
@@ -435,7 +423,6 @@ async fn passing_extends_only_the_chosen_lots_of_a_vendor_lot(pool: PgPool) {
         qc(QcAction::Release).await.unwrap(),
         LotQcWrite::Done(_)
     ));
-    // Không đổi / gỡ lô NCC của lô đã gia hạn (kể cả khi về chờ QC).
     assert!(matches!(
         qc(QcAction::Hold).await.unwrap(),
         LotQcWrite::Done(_)
@@ -445,7 +432,6 @@ async fn passing_extends_only_the_chosen_lots_of_a_vendor_lot(pool: PgPool) {
         LotWrite::ExpiryExtended
     );
 
-    // Lô chưa gia hạn: duyệt thường vẫn bị chặn vì hết hạn.
     assert!(matches!(
         fx.lots
             .change_status(c, QcAction::Release, fx.qc, None, None, &fx.actor)
@@ -454,7 +440,6 @@ async fn passing_extends_only_the_chosen_lots_of_a_vendor_lot(pool: PgPool) {
         LotQcWrite::Expired(_)
     ));
 
-    // Tải file: chỉ theo đúng lô.
     let id = fx.detail(b).await.reevaluations[0].id;
     assert!(fx.lots.find_reevaluation(b, id).await.unwrap().is_some());
     assert!(fx.lots.find_reevaluation(c, id).await.unwrap().is_none());
@@ -482,7 +467,6 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
         .await
         .unwrap();
 
-    // Lô đã duyệt, còn hạn: không đánh giá lại.
     assert_eq!(
         fx.reevaluate(fx.input(vec![fresh], ReevaluationMethod::InHouse))
             .await,
@@ -491,7 +475,6 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
             status: LotStatus::Released
         }
     );
-    // Đạt mà không gia hạn lô đã hết hạn.
     let mut keep = fx.input(vec![bought], ReevaluationMethod::InHouse);
     keep.new_expiry_date = None;
     keep.new_retest_date = None;
@@ -499,7 +482,6 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
         fx.reevaluate(keep).await,
         ReevaluationWrite::ExpiryRequired { lot_code, .. } if lot_code == "L-MUA"
     ));
-    // HSD mới không sau HSD cũ.
     let mut shorter = fx.input(vec![bought], ReevaluationMethod::InHouse);
     shorter.new_expiry_date = Some(old_expiry);
     shorter.new_retest_date = None;
@@ -507,7 +489,6 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
         fx.reevaluate(shorter).await,
         ReevaluationWrite::ExpiryNotExtended { .. }
     ));
-    // COA NCC cho lô không có lô NCC.
     assert_eq!(
         fx.reevaluate(fx.input(vec![own], ReevaluationMethod::VendorCoa))
             .await,
@@ -515,7 +496,6 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
             lot_code: "L-SX".into()
         }
     );
-    // Áp chung lô khác lô NCC → huỷ cả lần (lô hợp lệ đứng trước cũng không được ghi).
     assert_eq!(
         fx.reevaluate(fx.input(
             vec![bought, other_bought, own],
@@ -541,7 +521,6 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
     assert_eq!(fx.count("SELECT count(*) FROM files").await, 0);
     assert_eq!(fx.detail(bought).await.lot.status, LotStatus::Retest);
 
-    // Không đạt (gửi kiểm nghiệm) → loại lô.
     let mut fail = fx.input(vec![own], ReevaluationMethod::ExternalLab);
     fail.lab_name = Some("Viện Kiểm nghiệm".into());
     fail.result = ReevaluationResult::Fail;
@@ -561,7 +540,6 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
         Some("Viện Kiểm nghiệm")
     );
 
-    // Hồ sơ chỉ ghi thêm.
     for sql in [
         "UPDATE lot_reevaluations SET notes = 'sửa'",
         "DELETE FROM lot_reevaluations",

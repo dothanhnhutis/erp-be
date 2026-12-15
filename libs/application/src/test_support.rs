@@ -1,11 +1,8 @@
-//! Fake dùng chung cho unit test của các service.
-
 use std::{collections::HashMap, sync::Mutex};
 
 use domain::cache::{CacheError, PermissionCache, RateCount, RateKey, RateLimiter};
 use uuid::Uuid;
 
-/// Ghi lại các lần xoá cache quyền để test kiểm tra.
 #[derive(Default)]
 pub struct FakePermCache {
     pub invalidated: Mutex<Vec<Uuid>>,
@@ -42,7 +39,6 @@ impl PermissionCache for FakePermCache {
     }
 }
 
-/// Bộ đếm in-memory; TTL giả = window. `down` → mọi lệnh lỗi như Redis sập.
 #[derive(Default)]
 pub struct MemoryRateLimiter {
     pub counts: Mutex<HashMap<String, RateCount>>,

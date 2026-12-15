@@ -46,7 +46,6 @@ impl PermissionCache for RedisPermissionCache {
         ttl_secs: u64,
     ) -> Result<(), CacheError> {
         let mut conn = self.conn.clone();
-        // Lưu JSON (kể cả "[]") để cache được user không có quyền nào.
         let json = serde_json::to_string(codes).map_err(map_json)?;
         let _: () = conn
             .set_ex(perm_key(version, user_id), json, ttl_secs.max(1))

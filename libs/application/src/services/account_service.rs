@@ -1,8 +1,3 @@
-//! Tài khoản của tôi: user tự đổi tên hiển thị, đổi mật khẩu.
-//!
-//! Không phụ thuộc cache phiên: `change_password` trả id các phiên vừa thu hồi, API gọi
-//! `AuthService::evict_sessions` (chặn ngay token của thiết bị khác) và `refresh_cached_user`.
-
 use chrono::Utc;
 use domain::{
     cache::RateLimiter,
@@ -32,7 +27,6 @@ pub const SAME_PASSWORD: &str = "Mật khẩu mới phải khác mật khẩu hi
 pub const PASSWORD_JUST_CHANGED: &str =
     "Mật khẩu vừa được thay đổi ở nơi khác, vui lòng thử lại";
 
-/// Đổi mật khẩu thành công: các phiên (thiết bị khác) vừa bị thu hồi trong DB.
 #[derive(Debug)]
 pub struct PasswordChanged {
     pub revoked_session_ids: Vec<Uuid>,
@@ -44,8 +38,6 @@ where
     RL: RateLimiter,
 {
     user_repo: UR,
-    /// Dùng chung bộ đếm với đăng nhập: nhập sai mật khẩu hiện tại = một lần đăng nhập sai
-    /// → kẻ giữ access token bị lộ không có thêm lượt đoán mật khẩu.
     throttle: LoginThrottle<RL>,
 }
 
@@ -61,7 +53,6 @@ where
         }
     }
 
-    /// Role ACTIVE của user (cho `GET|PATCH /users/me`), theo tên.
     pub async fn roles(&self, user_id: Uuid) -> Result<Vec<RoleRefResponse>, AppError> {
         Ok(self
             .user_repo
@@ -72,7 +63,6 @@ where
             .collect())
     }
 
-    /// `PATCH /users/me`
     pub async fn update_me(
         &self,
         user_id: Uuid,
@@ -92,8 +82,6 @@ where
         Ok(user.into())
     }
 
-    /// `PUT /users/me/password`: giữ phiên `session_id` (thiết bị đang dùng), đăng xuất mọi
-    /// thiết bị khác, huỷ link đặt lại mật khẩu còn hạn, xếp email báo đã đổi mật khẩu.
     pub async fn change_password(
         &self,
         user_id: Uuid,
@@ -105,7 +93,6 @@ where
             return Err(AppError::Validation(SAME_PASSWORD.into()));
         }
 
-        // Đọc từ DB, không dùng bản user trong cache phiên (có thể giữ hash cũ).
         let user = self
             .user_repo
             .find_by_id(user_id)
@@ -164,7 +151,6 @@ where
     }
 }
 
-/// Thông báo của throttle viết cho màn đăng nhập → đổi lời cho màn đổi mật khẩu.
 fn as_password_throttle(err: AppError) -> AppError {
     match err {
         AppError::TooManyRequests {
@@ -203,7 +189,6 @@ mod tests {
 
     struct FakeUsers {
         user: Mutex<Option<User>>,
-        /// `change_password` trả `None` (mật khẩu vừa đổi ở nơi khác).
         stale: bool,
         revoked: Vec<Uuid>,
         changes: Mutex<Vec<ChangeCall>>,
@@ -382,7 +367,6 @@ mod tests {
                 .unwrap_err();
             assert!(is(&err, validation, WRONG_CURRENT_PASSWORD), "{err:?}");
         }
-        // Lần 6: bị chặn ngay, kể cả khi nhập đúng; cùng bộ đếm với đăng nhập.
         let err = svc
             .change_password(id, Uuid::now_v7(), "1.1.1.1", change(CURRENT, "MatKhauMoi@2"))
             .await

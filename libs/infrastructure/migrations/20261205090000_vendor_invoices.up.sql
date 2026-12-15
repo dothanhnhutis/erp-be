@@ -1,46 +1,30 @@
--- ==========================================================
--- ĐỢT 12: HOÁ ĐƠN NCC, ĐỐI CHIẾU 3 BÊN, ĐIỀU CHỈNH GIÁ VỐN
---
--- - vendor_invoices + vendor_invoice_lines: hoá đơn của NCC (trục tài chính). Dòng hàng (GOODS)
---   trỏ dòng phiếu nhập đã ghi sổ theo PO; dòng FREIGHT (chi phí mua NCC tính thêm) phân bổ vào
---   giá vốn các dòng hàng; dòng OTHER không vào giá vốn.
--- - Trạng thái: DRAFT → (PENDING_APPROVAL khi lệch, chờ người duyệt) → POSTED → CANCELLED.
---   Lệch giá / lượng mà chưa có người duyệt (khác người lập) thì DB không cho POSTED.
--- - Ghi sổ hoá đơn: mỗi lô có dòng hàng → một dòng lot_cost_adjustments (giá cũ → giá mới) + bút
---   toán COST_ADJUSTMENT CHỈ CÓ GIÁ TRỊ (lượng 0) cho từng (lô, vị trí) còn tồn. Báo cáo / khoá
---   sổ cộng giá trị từ sổ kho nên tự gồm phần điều chỉnh. Phần đã xuất chỉ ghi số liệu (kế toán
---   xử lý), không sửa bút toán cũ. Huỷ hoá đơn = điều chỉnh ngược.
--- - inventory_movements.value_vnd thôi là cột generated: trigger tính round(qty × giá, 2) cho
---   mọi loại khác COST_ADJUSTMENT; CHECK vẫn ép đúng công thức đó.
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     vendor_invoices (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        invoice_number VARCHAR(20) NOT NULL, -- số nội bộ VI{YYMM}-0001 (số của NCC có thể trùng giữa các NCC)
+        invoice_number VARCHAR(20) NOT NULL,
         vendor_id UUID NOT NULL,
-        series VARCHAR(20), -- ký hiệu hoá đơn, vd 1C26TAA
-        number VARCHAR(50) NOT NULL, -- số hoá đơn của NCC
+        series VARCHAR(20),
+        number VARCHAR(50) NOT NULL,
         invoice_date DATE NOT NULL,
-        received_date DATE, -- ngày mình nhận được hoá đơn
-        due_date DATE, -- hạn thanh toán
-        currency VARCHAR(3) NOT NULL DEFAULT 'VND', -- VND | USD; trùng tiền của phiếu nhập
-        exchange_rate NUMERIC(15, 6) NOT NULL DEFAULT 1, -- 1 currency = exchange_rate VND
-        subtotal NUMERIC(15, 2) NOT NULL DEFAULT 0, -- = SUM(line_amount) (trigger)
-        tax_amount NUMERIC(15, 2) NOT NULL DEFAULT 0, -- = SUM(line_vat_amount) (trigger)
+        received_date DATE,
+        due_date DATE,
+        currency VARCHAR(3) NOT NULL DEFAULT 'VND',
+        exchange_rate NUMERIC(15, 6) NOT NULL DEFAULT 1,
+        subtotal NUMERIC(15, 2) NOT NULL DEFAULT 0,
+        tax_amount NUMERIC(15, 2) NOT NULL DEFAULT 0,
         total_amount NUMERIC(15, 2) GENERATED ALWAYS AS (subtotal + tax_amount) STORED,
         total_amount_vnd NUMERIC(20, 2) GENERATED ALWAYS AS ((subtotal + tax_amount) * exchange_rate) STORED,
-        file_id UUID, -- PDF / ảnh hoá đơn (files, PRIVATE)
-        xml_file_id UUID, -- XML hoá đơn điện tử (files, PRIVATE)
-        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT', -- DRAFT | PENDING_APPROVAL | POSTED | CANCELLED
-        -- Kết quả đối chiếu lần gửi ghi sổ gần nhất: MATCHED | VARIANCE; nháp thì NULL.
+        file_id UUID,
+        xml_file_id UUID,
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         match_status VARCHAR(20),
         notes TEXT,
         created_by UUID NOT NULL,
-        submitted_at TIMESTAMPTZ (3), -- lần gửi ghi sổ gần nhất
+        submitted_at TIMESTAMPTZ (3),
         submitted_by UUID,
-        approved_at TIMESTAMPTZ (3), -- người duyệt phần lệch
+        approved_at TIMESTAMPTZ (3),
         approved_by UUID,
-        rejected_at TIMESTAMPTZ (3), -- lần trả lại gần nhất
+        rejected_at TIMESTAMPTZ (3),
         rejected_by UUID,
         reject_reason VARCHAR(500),
         posted_at TIMESTAMPTZ (3),
@@ -52,7 +36,6 @@ CREATE TABLE IF NOT EXISTS
         updated_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         CONSTRAINT pk_vendor_invoices PRIMARY KEY (id),
         CONSTRAINT uq_vendor_invoices_invoice_number UNIQUE (invoice_number),
-        -- Ký hiệu bỏ trống vẫn không lách được trùng.
         CONSTRAINT uq_vendor_invoices_vendor_number UNIQUE NULLS NOT DISTINCT (vendor_id, series, number),
         CONSTRAINT chk_vendor_invoices_number CHECK (
             btrim(number) <> ''
@@ -92,7 +75,6 @@ CREATE TABLE IF NOT EXISTS
                 OR submitted_at IS NOT NULL
             )
         ),
-        -- Hoá đơn lệch chỉ ghi sổ được khi có người duyệt, và người duyệt khác người lập.
         CONSTRAINT chk_vendor_invoices_approved CHECK (
             (approved_at IS NULL) = (approved_by IS NULL)
             AND (approved_at IS NOT NULL) = (
@@ -132,20 +114,18 @@ CREATE TABLE IF NOT EXISTS
     vendor_invoice_lines (
         id UUID NOT NULL DEFAULT uuidv7 (),
         invoice_id UUID NOT NULL,
-        line_no INT NOT NULL, -- STT trong hoá đơn: app đánh max + 1
-        line_type VARCHAR(10) NOT NULL, -- GOODS | FREIGHT | OTHER
-        -- Dòng hàng: dòng phiếu nhập + hàng + đơn vị (chụp từ dòng phiếu nhập).
+        line_no INT NOT NULL,
+        line_type VARCHAR(10) NOT NULL,
         gr_line_id UUID,
         item_id UUID,
         uom_id UUID,
-        uom_code VARCHAR(20), -- SNAPSHOT
-        uom_name VARCHAR(100), -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6), -- SNAPSHOT
-        -- Dòng phí / khác: nội dung.
+        uom_code VARCHAR(20),
+        uom_name VARCHAR(100),
+        conversion_factor NUMERIC(18, 6),
         description VARCHAR(255),
-        qty NUMERIC(15, 3) NOT NULL, -- dòng hàng: theo đơn vị nhận
+        qty NUMERIC(15, 3) NOT NULL,
         qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (qty * conversion_factor) STORED,
-        unit_price NUMERIC(15, 4) NOT NULL, -- theo tiền hoá đơn, chưa VAT
+        unit_price NUMERIC(15, 4) NOT NULL,
         vat_rate_pct NUMERIC(5, 2) NOT NULL DEFAULT 0,
         line_amount NUMERIC(15, 2) GENERATED ALWAYS AS (qty * unit_price) STORED,
         line_vat_amount NUMERIC(15, 2) GENERATED ALWAYS AS (qty * unit_price * vat_rate_pct / 100) STORED,
@@ -154,7 +134,6 @@ CREATE TABLE IF NOT EXISTS
         updated_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         CONSTRAINT pk_vendor_invoice_lines PRIMARY KEY (id),
         CONSTRAINT uq_vendor_invoice_lines_invoice_id_line_no UNIQUE (invoice_id, line_no),
-        -- Một dòng phiếu nhập chỉ một dòng trong mỗi hoá đơn.
         CONSTRAINT uq_vendor_invoice_lines_invoice_id_gr_line_id UNIQUE (invoice_id, gr_line_id),
         CONSTRAINT chk_vendor_invoice_lines_line_no CHECK (line_no > 0),
         CONSTRAINT chk_vendor_invoice_lines_line_type CHECK (line_type IN ('GOODS', 'FREIGHT', 'OTHER')),
@@ -217,7 +196,6 @@ ADD CONSTRAINT fk_vendor_invoice_lines_gr_line FOREIGN KEY (gr_line_id) REFERENC
 ADD CONSTRAINT fk_vendor_invoice_lines_item_id FOREIGN KEY (item_id) REFERENCES items (id) ON DELETE RESTRICT ON UPDATE CASCADE,
 ADD CONSTRAINT fk_vendor_invoice_lines_uom_id FOREIGN KEY (uom_id) REFERENCES uoms (id) ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- Tổng tiền hoá đơn = tổng các dòng (cùng khuôn với PO). Chỉ ghi khi giá trị đổi.
 CREATE
 OR REPLACE FUNCTION sync_vendor_invoice_totals () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -245,15 +223,6 @@ unit_price,
 vat_rate_pct ON vendor_invoice_lines FOR EACH ROW
 EXECUTE FUNCTION sync_vendor_invoice_totals ();
 
--- ==========================================================
--- ĐIỀU CHỈNH GIÁ VỐN LÔ (chỉ ghi thêm)
--- ==========================================================
--- Mỗi (hoá đơn, lô) một dòng lúc ghi sổ hoá đơn; huỷ hoá đơn thêm một dòng đảo (−chênh lệch).
---   amount_vnd          = tổng chênh lệch của lô (giá HĐ − giá phiếu nhập, kể cả tỷ giá; + phí
---                         vận chuyển phân bổ)
---   unit_cost_delta_vnd = round(amount_vnd / lot_qty_base, 6); giá mới = giá cũ + chênh lệch
---   remaining_*         = phần còn tồn lúc điều chỉnh (đã ghi bút toán COST_ADJUSTMENT)
---   consumed_value_vnd  = amount_vnd − remaining_value_vnd: phần của hàng đã ra khỏi lô, kế toán xử lý
 CREATE TABLE IF NOT EXISTS
     lot_cost_adjustments (
         id UUID NOT NULL DEFAULT uuidv7 (),
@@ -262,7 +231,7 @@ CREATE TABLE IF NOT EXISTS
         invoice_id UUID NOT NULL,
         reverses_adjustment_id UUID,
         adjusted_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
-        lot_qty_base NUMERIC(18, 6) NOT NULL, -- lượng nhập của lô (mẫu số)
+        lot_qty_base NUMERIC(18, 6) NOT NULL,
         amount_vnd NUMERIC(20, 2) NOT NULL,
         unit_cost_delta_vnd NUMERIC(18, 6) NOT NULL,
         old_unit_cost_vnd NUMERIC(18, 6) NOT NULL,
@@ -273,7 +242,6 @@ CREATE TABLE IF NOT EXISTS
         consumed_value_vnd NUMERIC(20, 2) NOT NULL,
         created_by UUID NOT NULL,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
-        -- CỐ Ý KHÔNG CÓ updated_at: bảng bất biến.
         CONSTRAINT pk_lot_cost_adjustments PRIMARY KEY (id),
         CONSTRAINT uq_lot_cost_adjustments_reverses UNIQUE (reverses_adjustment_id),
         CONSTRAINT chk_lot_cost_adjustments_qty CHECK (
@@ -291,7 +259,6 @@ CREATE TABLE IF NOT EXISTS
         )
     );
 
--- Mỗi hoá đơn điều chỉnh một lô đúng một lần (chưa tính dòng đảo).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_lot_cost_adjustments_invoice_lot ON lot_cost_adjustments (invoice_id, lot_id)
 WHERE
     reverses_adjustment_id IS NULL;
@@ -321,7 +288,6 @@ UPDATE
 OR DELETE ON lot_cost_adjustments FOR EACH ROW
 EXECUTE FUNCTION protect_lot_cost_adjustments ();
 
--- Ngày điều chỉnh không được rơi vào kỳ kho đã khoá (cùng khoá advisory với sổ kho).
 CREATE
 OR REPLACE FUNCTION check_lot_cost_adjustment_period () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
@@ -342,13 +308,9 @@ VALUES
     )
 ON CONFLICT (table_name) DO NOTHING;
 
--- ==========================================================
--- Sổ kho: bút toán COST_ADJUSTMENT chỉ có giá trị (lượng 0) + cột nguồn cost_adjustment_id.
--- ==========================================================
 ALTER TABLE inventory_movements
 ADD COLUMN IF NOT EXISTS cost_adjustment_id UUID;
 
--- Giữ nguyên dữ liệu; từ nay trigger check_inventory_movement tính giá trị.
 ALTER TABLE inventory_movements
 ALTER COLUMN value_vnd
 DROP EXPRESSION;
@@ -377,15 +339,12 @@ ADD CONSTRAINT chk_inventory_movements_type CHECK (
     )
 );
 
--- Lượng 0 chỉ cho điều chỉnh giá; mọi loại khác phải có lượng.
 ALTER TABLE inventory_movements
 DROP CONSTRAINT IF EXISTS chk_inventory_movements_qty;
 
 ALTER TABLE inventory_movements
 ADD CONSTRAINT chk_inventory_movements_qty CHECK ((qty_base = 0) = (movement_type = 'COST_ADJUSTMENT'));
 
--- Giá trị = lượng × giá (làm tròn 2 số) với mọi loại trừ điều chỉnh giá; điều chỉnh giá không
--- đảo (huỷ hoá đơn = điều chỉnh ngược) và phải khác 0.
 ALTER TABLE inventory_movements
 ADD CONSTRAINT chk_inventory_movements_value CHECK (
     CASE
@@ -421,7 +380,6 @@ WHERE
 ALTER TABLE inventory_movements
 ADD CONSTRAINT fk_inventory_movements_cost_adjustment_id FOREIGN KEY (cost_adjustment_id) REFERENCES lot_cost_adjustments (id) ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- Tính giá trị (trừ điều chỉnh giá) + bút toán đảo phải khớp cả cột nguồn mới.
 CREATE
 OR REPLACE FUNCTION check_inventory_movement () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -464,9 +422,6 @@ BEGIN
 END;
 $$;
 
--- ==========================================================
--- Loại thông báo / chứng từ mới
--- ==========================================================
 ALTER TABLE notifications
 DROP CONSTRAINT IF EXISTS chk_notifications_type;
 
@@ -530,9 +485,6 @@ ADD CONSTRAINT chk_notification_preferences_type CHECK (
     )
 );
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

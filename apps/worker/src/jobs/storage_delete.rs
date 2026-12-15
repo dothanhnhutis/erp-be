@@ -5,8 +5,6 @@ use domain::{
 
 use super::{JobContext, JobError};
 
-/// Xoá object khỏi bucket public (avatar cũ, avatar của user bị xoá, ảnh hàng hoá đã xoá).
-/// Object không còn → vẫn thành công; storage lỗi → thử lại (lỗi tạm thời).
 pub async fn handle(ctx: &JobContext, job: DeletePublicObjectsJob) -> Result<(), JobError> {
     ctx.storage
         .delete_public(&job.keys)
@@ -16,7 +14,6 @@ pub async fn handle(ctx: &JobContext, job: DeletePublicObjectsJob) -> Result<(),
     Ok(())
 }
 
-/// Xoá object khỏi bucket private (tài liệu hàng hoá đã xoá). Như [`handle`].
 pub async fn handle_private(
     ctx: &JobContext,
     job: DeletePrivateObjectsJob,

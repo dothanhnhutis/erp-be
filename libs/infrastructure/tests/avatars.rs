@@ -1,7 +1,3 @@
-//! Avatar: thay ảnh (xoá mềm ảnh cũ + xếp job xoá object có hẹn giờ), xoá ảnh, xoá user,
-//! avatar hiện trong danh sách user.
-//! Chạy: cargo test -p infrastructure --test avatars  (cần DATABASE_URL)
-
 use domain::{
     outbox::DeletePublicObjectsJob,
     repositories::{AvatarRepo, NewAvatar, UserAdminRepo, UserChange},
@@ -34,7 +30,6 @@ fn new_avatar(user: Uuid) -> NewAvatar {
     }
 }
 
-/// (keys, giây còn lại tới lúc relay được publish) của các job xoá object.
 async fn delete_jobs(pool: &PgPool) -> Vec<(Vec<String>, i64)> {
     let rows: Vec<(sqlx::types::Json<DeletePublicObjectsJob>, i64)> = sqlx::query_as(
         "SELECT payload, EXTRACT(EPOCH FROM available_at - NOW())::BIGINT FROM outbox_events \
@@ -87,7 +82,6 @@ async fn replace_retires_old_avatar_and_schedules_object_cleanup(pool: PgPool) {
     assert_eq!(keys, &[format!("{}/512.jpg", first.destination), format!("{}/128.jpg", first.destination)]);
     assert!((3590..=3600).contains(due_in), "hẹn giờ ~1 giờ, còn {due_in}s");
 
-    // Xoá ảnh: không còn avatar, job xoá ảnh thứ hai; xoá lần nữa → false.
     assert!(repo.remove(user, 60).await.unwrap());
     assert!(repo.current(user).await.unwrap().is_none());
     assert!(!repo.remove(user, 60).await.unwrap());

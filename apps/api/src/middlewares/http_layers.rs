@@ -1,8 +1,3 @@
-//! Layer HTTP dùng chung: CORS và nén response. Gắn ở [`crate::router::create_routes`],
-//! thứ tự từ ngoài vào: CORS → nén → (`/api`: rate limit → auth → giới hạn route → handler).
-//! CORS ngoài cùng: preflight `OPTIONS` được trả lời ngay (không tính rate limit, không chạm
-//! auth) và mọi response — kể cả 401/429 — đều có header CORS để frontend đọc được lỗi.
-
 use std::time::Duration;
 
 use axum::http::{HeaderName, HeaderValue, Method, header};
@@ -16,20 +11,12 @@ use tower_http::{
 
 use crate::middlewares::rate_limit::{LIMIT_HEADER, REMAINING_HEADER, RESET_HEADER};
 
-/// Response nhỏ hơn mức này không nén: lợi ích không đáng, và response chứa token
-/// (login/refresh, ~500 byte) không bị nén → tránh rủi ro kiểu BREACH.
 pub const MIN_COMPRESS_BYTES: u64 = 1024;
 
-/// Preflight được trình duyệt cache trong bao lâu.
 const PREFLIGHT_MAX_AGE: Duration = Duration::from_secs(3600);
 
-/// Header mobile/desktop gửi refresh token (xem `extractors::refresh_token`).
 const REFRESH_TOKEN_HEADER: HeaderName = HeaderName::from_static("x-refresh-token");
 
-/// CORS cho đúng danh sách origin (đã kiểm tra ở `parse_cors_origins`). Rỗng → `None` (tắt CORS:
-/// chỉ cùng origin gọi được, vd frontend và `/api` cùng domain qua nginx).
-///
-/// `allow_credentials(true)` vì web dùng cookie httpOnly → không dùng được wildcard ở bất kỳ đâu.
 pub fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     let origins: Vec<HeaderValue> = origins
         .iter()
@@ -55,7 +42,6 @@ pub fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
                 header::ACCEPT,
                 REFRESH_TOKEN_HEADER,
             ])
-            // Không thuộc nhóm header an toàn mặc định → phải expose thì JS mới đọc được.
             .expose_headers([
                 LIMIT_HEADER,
                 REMAINING_HEADER,
@@ -66,8 +52,6 @@ pub fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     )
 }
 
-/// Nén gzip / br / zstd / deflate theo `Accept-Encoding`; bỏ qua ảnh, SSE, gRPC và response
-/// dưới [`MIN_COMPRESS_BYTES`]. Tự thêm `Vary: accept-encoding`.
 pub fn compression_layer() -> CompressionLayer<And<DefaultPredicate, SizeAbove>> {
     CompressionLayer::new()
         .compress_when(DefaultPredicate::new().and(SizeAbove::new(MIN_COMPRESS_BYTES)))

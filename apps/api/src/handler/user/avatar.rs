@@ -1,5 +1,3 @@
-//! Ảnh đại diện của tôi: upload (multipart, field `file`), xoá.
-
 use application::{errors::AppError, services::avatar_service::MAX_UPLOAD_BYTES};
 use axum::{
     Json,
@@ -13,8 +11,6 @@ use crate::{errors::ApiError, extractors::user::Me, state::AppState};
 const FILE_FIELD: &str = "file";
 const MISSING_FILE: &str = "Thiếu file ảnh (field `file`)";
 
-/// `PUT /users/me/avatar` — `multipart/form-data`, field `file` (JPG/PNG/WebP, tối đa 5 MB).
-/// Không tin `Content-Type` / tên file client gửi: service tự nhận dạng và mã hoá lại ảnh.
 pub async fn upload_avatar_handler(
     State(state): State<AppState>,
     Me(user): Me,
@@ -44,7 +40,6 @@ pub async fn upload_avatar_handler(
     Ok(Json(avatar))
 }
 
-/// `DELETE /users/me/avatar` → 204.
 pub async fn delete_avatar_handler(
     State(state): State<AppState>,
     Me(user): Me,

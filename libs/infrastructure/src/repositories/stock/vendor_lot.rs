@@ -1,8 +1,3 @@
-//! Lô NCC (theo COA) + file COA (bucket private, `vendor-lots/{id}/coa/{file_id}.{ext}`).
-//!
-//! Ghi: khoá dòng `vendor_lots` `FOR UPDATE` trước — gắn / gỡ COA, sửa và xoá cùng lô NCC chạy
-//! tuần tự; chứng từ đang trỏ tới lô NCC (khoá `FOR KEY SHARE` khi INSERT) chặn được việc xoá.
-
 use std::sync::LazyLock;
 
 use domain::{
@@ -75,7 +70,6 @@ pub(crate) const INSERT_FILE: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PRIVATE')
 "#;
 
-/// `$3`..`$12`: từng cặp (có đổi không, giá trị mới — NULL = xoá) cho trường xoá được.
 const UPDATE_VENDOR_LOT: &str = r#"
     UPDATE vendor_lots
     SET vendor_lot_code = COALESCE($2::VARCHAR, vendor_lot_code),
@@ -234,7 +228,6 @@ async fn fetch(conn: &mut PgConnection, id: Uuid) -> Result<Option<VendorLotReco
     Ok(row.map(VendorLotRecord::try_from).transpose()?)
 }
 
-/// Khoá lô NCC; `None` nếu không có. Trả về COA hiện tại.
 async fn lock(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -255,7 +248,6 @@ async fn refetch(
     Ok(VendorLotWrite::Done(record))
 }
 
-/// Trường có thể xoá: (có đổi không, giá trị mới).
 fn change<T>(value: Option<Option<T>>) -> (bool, Option<T>) {
     match value {
         Some(v) => (true, v),
@@ -309,7 +301,6 @@ impl VendorLotRepo for PgVendorLotRepo {
         actor: &str,
     ) -> Result<VendorLotWrite<VendorLotRecord>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // Khoá `FOR SHARE`: hàng hoá / NCC không bị tắt, xoá giữa lúc kiểm tra và lúc ghi.
         let item: Option<(bool, bool)> =
             sqlx::query_as("SELECT is_active, is_stock_tracked FROM items WHERE id = $1 FOR SHARE")
                 .bind(lot.item_id)

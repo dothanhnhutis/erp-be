@@ -1,14 +1,3 @@
-//! Danh mục đơn vị tính chuẩn (đơn vị đo lường, không phụ thuộc doanh nghiệp).
-//!
-//! - `erp-seeder system` (mỗi lần deploy, mọi môi trường) thêm các đơn vị còn thiếu với
-//!   `is_system = TRUE`; trigger `trg_uoms_protect_system` chặn xoá và đổi mã / nhóm / tỉ lệ.
-//! - Không ghi đè tên (admin có thể đổi) và không bật lại đơn vị admin đã tắt.
-//! - Thêm đơn vị chuẩn: thêm MỘT dòng vào [`STANDARD_UOMS`] rồi deploy.
-//! - Đơn vị bao bì (thùng, hộp, chai...) không nằm ở đây: người dùng tự tạo.
-//!
-//! Mỗi nhóm có đúng 1 đơn vị mốc (tỉ lệ 1) là đơn vị nhỏ thường dùng — g, mL, mm, cái — để
-//! mọi tỉ lệ vừa `NUMERIC(18, 6)` (mốc kg thì mg = 0,000001 đã chạm giới hạn 6 chữ số thập phân).
-
 use rust_decimal::Decimal;
 
 use crate::entities::item::UomDimension;
@@ -16,14 +5,11 @@ use crate::entities::item::UomDimension;
 #[derive(Debug, Clone, Copy)]
 pub struct StandardUom {
     pub code: &'static str,
-    /// Tên mặc định khi tạo lần đầu.
     pub name: &'static str,
     pub dimension: UomDimension,
-    /// Số đơn vị mốc trong 1 đơn vị này.
     pub ratio_to_anchor: Decimal,
 }
 
-/// `mantissa × 10^-scale`.
 const fn ratio(mantissa: u32, scale: u32) -> Decimal {
     Decimal::from_parts(mantissa, 0, 0, false, scale)
 }
@@ -68,7 +54,6 @@ mod tests {
         let mut codes = HashSet::new();
         for u in STANDARD_UOMS {
             assert!(codes.insert(u.code), "trùng mã: {}", u.code);
-            // Khớp uoms.code VARCHAR(20) + chk_uoms_code, uoms.name VARCHAR(100).
             assert!(u.code.len() <= 20, "{}", u.code);
             assert!(
                 u.code
@@ -80,7 +65,6 @@ mod tests {
                 u.code
             );
             assert!(u.name.chars().count() <= 100, "{}", u.code);
-            // chk_uoms_ratio_to_anchor + NUMERIC(18, 6).
             assert!(
                 u.dimension.has_ratio(),
                 "{}: PACK không có tỉ lệ chung",

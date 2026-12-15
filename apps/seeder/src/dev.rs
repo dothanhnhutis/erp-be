@@ -1,6 +1,3 @@
-//! Dữ liệu giả cho dev (chỉ biên dịch khi bật feature `dev-fixtures`).
-//! Sinh theo chỉ số → mọi máy dev có cùng dữ liệu; chạy lại không tạo trùng.
-
 use anyhow::{Context, Result, bail};
 use application::security::password::hash_password;
 use domain::{
@@ -15,7 +12,6 @@ use sqlx::{PgPool, postgres::PgConnectOptions};
 use std::str::FromStr;
 use uuid::Uuid;
 
-/// Mật khẩu chung của mọi user giả.
 pub const DEV_PASSWORD: &str = "Password@123";
 const USER_COUNT: usize = 20;
 
@@ -25,8 +21,6 @@ struct SampleRole {
     permissions: &'static [&'static str],
 }
 
-/// Danh sách "vai trò được gán" mẫu (theo tên): Nhân sự gán được mọi vai trò nghiệp vụ dù không
-/// có quyền nghiệp vụ nào, nhưng không gán được Nhân sự (hai Nhân sự không quản lý được nhau).
 const SAMPLE_GRANTS: &[(&str, &[&str])] = &[(
     "Nhân sự",
     &[
@@ -52,9 +46,6 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::USER_SESSION_REVOKE,
         ],
     },
-    // Kế toán ghi sổ tồn đầu kỳ (giá vốn); thủ kho lập phiếu. Phiếu nhập: thủ kho lập + ghi sổ
-    // (nhận hàng thực tế), kế toán xem (giá vốn, hoá đơn). Điều chỉnh / kiểm kê: thủ kho lập +
-    // đếm (đếm mù), kế toán duyệt ghi sổ. Kế toán khoá sổ kho theo tháng.
     SampleRole {
         name: "Kế toán",
         description: "Phòng kế toán",
@@ -127,7 +118,6 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::PRODUCTION_ORDER_VIEW,
         ],
     },
-    // Không có PURCHASE_ORDER_CONFIRM: người lập phiếu khác người duyệt.
     SampleRole {
         name: "Mua hàng",
         description: "Nhân viên mua hàng: quản lý nhà cung cấp, lập phiếu mua hàng",
@@ -147,8 +137,6 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::PRODUCTION_ORDER_VIEW,
         ],
     },
-    // Nhận thông báo lô chờ kiểm nghiệm; duyệt / loại / tạm giữ lô; in nhãn trạng thái QC. Không
-    // chuyển kho: thủ kho cất hàng sau khi nhận thông báo lô đã duyệt / không đạt.
     SampleRole {
         name: "QC",
         description: "Kiểm soát chất lượng: kiểm nghiệm, duyệt / loại lô, xác nhận cân",
@@ -167,8 +155,6 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::STOCK_ISSUE_WEIGH,
         ],
     },
-    // Lập công thức (QC duyệt), lập / phát / hoàn thành lệnh; nhập số cân thực tế + xác nhận cân
-    // dòng phiếu xuất do thủ kho lập (người xác nhận khác người cân). Không tự xuất / ghi sổ kho.
     SampleRole {
         name: "Sản xuất",
         description: "Phòng sản xuất: công thức, lệnh sản xuất, cân nguyên vật liệu",
@@ -190,9 +176,6 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::LABEL_PRINT,
         ],
     },
-    // Duyệt hoá đơn NCC lệch giá / lượng do kế toán lập (người duyệt khác người lập). Để cuối
-    // danh sách: user mẫu nhận role theo thứ tự (`i % số role`), thêm ở giữa sẽ đổi role của
-    // user01..05.
     SampleRole {
         name: "Kế toán trưởng",
         description: "Duyệt hoá đơn nhà cung cấp lệch so với phiếu nhập / PO",
@@ -219,7 +202,6 @@ struct SampleZone {
     code: &'static str,
     name: &'static str,
     zone_type: &'static str,
-    /// (mã vị trí, loại vị trí)
     bins: &'static [(&'static str, &'static str)],
 }
 
@@ -282,7 +264,6 @@ const SAMPLE_WAREHOUSES: &[SampleWarehouse] = &[
     },
 ];
 
-/// Đơn vị bao bì mẫu (PACK). Đơn vị chuẩn (KG, G, L, PCS...) do bước `system` tạo.
 const SAMPLE_PACK_UOMS: &[(&str, &str)] = &[
     ("THUNG", "Thùng"),
     ("HOP", "Hộp"),
@@ -291,14 +272,12 @@ const SAMPLE_PACK_UOMS: &[(&str, &str)] = &[
     ("HU", "Hũ"),
 ];
 
-/// Tồn tối thiểu + lượng đặt gợi ý mẫu (đơn vị chính): (mã hàng, tối thiểu, đặt gợi ý).
 const SAMPLE_STOCK_LEVELS: &[(&str, &str, &str)] = &[
     ("NL-GLY", "50", "200"),
     ("NL-NIA", "5", "25"),
     ("BB-CHAI50", "2000", "10000"),
 ];
 
-/// Số tháng hạn dùng của hàng tự sản xuất mẫu (HSD lô ra = NSX + số tháng).
 const SAMPLE_SHELF_LIFE: &[(&str, i32)] = &[("BTP-SERUM", 12), ("TP-SERUM30", 24)];
 
 struct SampleItem {
@@ -308,14 +287,11 @@ struct SampleItem {
     item_type: &'static str,
     base_uom: &'static str,
     is_lot_managed: bool,
-    /// `false` = không nhập / xuất kho (vd nước RO): không lô, không kiểm nhập, không mua.
     stock_tracked: bool,
-    /// (mã đơn vị, hệ số về đơn vị chính) — chỉ PACK hoặc khác nhóm.
     conversions: &'static [(&'static str, &'static str)],
 }
 
 const SAMPLE_ITEMS: &[SampleItem] = &[
-    // Nhà máy tự lọc, dùng thẳng trong sản xuất: không nhập kho, không mua.
     SampleItem {
         code: "NL-RO",
         name: "Nước RO (nước tinh khiết)",
@@ -353,7 +329,6 @@ const SAMPLE_ITEMS: &[SampleItem] = &[
         item_type: "SOLVENT",
         base_uom: "KG",
         is_lot_managed: true,
-        // Khối lượng riêng ≈ 0,79 kg/L.
         stock_tracked: true,
         conversions: &[("L", "0.79")],
     },
@@ -407,11 +382,9 @@ struct SampleVendor {
     address: Option<&'static str>,
     phone: Option<&'static str>,
     email: Option<&'static str>,
-    /// Mã hàng NCC được cung cấp (`vendor_items`).
     items: &'static [&'static str],
 }
 
-/// Tên công ty là giả. NCC-BAOBI chưa có phiếu nào → xoá thử được.
 const SAMPLE_VENDORS: &[SampleVendor] = &[
     SampleVendor {
         code: "NCC-HOACHAT",
@@ -459,7 +432,6 @@ struct SamplePurchaseOrder {
     exchange_rate: &'static str,
     shipping_fee: &'static str,
     notes: &'static str,
-    /// Xác nhận sau khi tạo.
     confirm: bool,
     lines: &'static [SamplePoLine],
 }
@@ -480,7 +452,6 @@ const SAMPLE_PURCHASE_ORDERS: &[SamplePurchaseOrder] = &[
                 price: "85000",
                 vat: "8",
             },
-            // Ethanol mua theo lít, tồn kho theo kg (1 L = 0,79 kg).
             SamplePoLine {
                 item: "DM-ETH",
                 uom: "L",
@@ -507,7 +478,6 @@ const SAMPLE_PURCHASE_ORDERS: &[SamplePurchaseOrder] = &[
     },
 ];
 
-/// Chặn chạy nhầm vào DB thật.
 pub fn guard(env: AppEnv, db_url: &str, force: bool) -> Result<()> {
     if env.is_production() {
         bail!("từ chối seed dữ liệu giả khi APP_ENV=production");
@@ -521,8 +491,6 @@ pub fn guard(env: AppEnv, db_url: &str, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Xoá sạch dữ liệu (giữ schema). TRUNCATE không kích hoạt trigger bảo vệ role / đơn vị tính
-/// hệ thống; bước `system` chạy ngay sau sẽ tạo lại chúng.
 pub async fn reset(pool: &PgPool) -> Result<()> {
     sqlx::query(
         r#"
@@ -551,7 +519,6 @@ pub async fn reset(pool: &PgPool) -> Result<()> {
 }
 
 pub async fn seed_fixtures(pool: &PgPool) -> Result<()> {
-    // argon2 chậm → hash 1 lần, dùng cho mọi user.
     let password_hash = tokio::task::spawn_blocking(|| hash_password(DEV_PASSWORD))
         .await
         .context("tác vụ hash mật khẩu bị huỷ")??;
@@ -615,7 +582,6 @@ pub async fn seed_fixtures(pool: &PgPool) -> Result<()> {
     for i in 1..=USER_COUNT {
         let email = format!("user{i:02}@erp.local");
         let username = format!("user{i:02}");
-        // Đủ các trạng thái để test nhánh lỗi của login.
         let (status, hash): (&str, Option<&str>) = match i % 10 {
             9 => ("DEACTIVATED", Some(&password_hash)),
             0 => ("PENDING_PASSWORD", None),
@@ -658,7 +624,6 @@ pub async fn seed_fixtures(pool: &PgPool) -> Result<()> {
     seed_vendors(&mut tx).await?;
 
     tx.commit().await?;
-    // Phiếu đi qua repo (tự mở transaction) → chạy sau khi NCC / hàng hoá đã commit.
     let purchase_orders = seed_purchase_orders(pool).await?;
     tracing::info!(
         roles = SAMPLE_ROLES.len(),
@@ -675,7 +640,6 @@ pub async fn seed_fixtures(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Kho → khu vực → vị trí mẫu. Chạy lại không tạo trùng (khoá theo mã). Trả số vị trí mẫu.
 async fn seed_warehouses(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<usize> {
     let mut bins = 0usize;
     for warehouse in SAMPLE_WAREHOUSES {
@@ -741,7 +705,6 @@ async fn seed_warehouses(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Resu
     Ok(bins)
 }
 
-/// Đơn vị bao bì + hàng hoá + quy đổi mẫu. Chạy lại không tạo trùng (khoá theo mã).
 async fn seed_items(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
     for (code, name) in SAMPLE_PACK_UOMS {
         sqlx::query(
@@ -780,7 +743,6 @@ async fn seed_items(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()
         .bind(item.item_type)
         .bind(base_uom_id)
         .bind(item.is_lot_managed)
-        // Hàng có tồn kho: kiểm nhập như mặc định; không tồn kho: không kiểm nhập (CHECK).
         .bind(item.stock_tracked)
         .execute(&mut **tx)
         .await?;
@@ -803,7 +765,6 @@ async fn seed_items(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()
         }
     }
 
-    // Chỉ đặt khi chưa có: chạy lại không ghi đè mức người dùng đã sửa.
     for (code, min, reorder) in SAMPLE_STOCK_LEVELS {
         sqlx::query(
             "UPDATE items SET min_stock_qty_base = $2::NUMERIC, reorder_qty_base = $3::NUMERIC \
@@ -827,7 +788,6 @@ async fn seed_items(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()
     Ok(())
 }
 
-/// Nhà cung cấp + danh sách hàng mẫu. Chạy lại không tạo trùng (khoá theo mã).
 async fn seed_vendors(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
     for vendor in SAMPLE_VENDORS {
         let vendor_id: Uuid = sqlx::query_scalar(
@@ -888,8 +848,6 @@ async fn id_by_code(pool: &PgPool, table: &str, code: &str) -> Result<Uuid> {
         .with_context(|| format!("thiếu {table}.{code}"))
 }
 
-/// Phiếu mua hàng mẫu, tạo qua repo (cùng luật với API: số phiếu, hệ số, kiểm tra danh sách hàng
-/// của NCC). Chỉ chạy khi chưa có phiếu nào; người lập user01, người duyệt user02.
 async fn seed_purchase_orders(pool: &PgPool) -> Result<usize> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM purchase_orders)")
         .fetch_one(pool)

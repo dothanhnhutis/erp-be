@@ -1,10 +1,3 @@
-//! Đồng bộ đơn vị tính chuẩn (`domain::uoms::STANDARD_UOMS`) — một bước của `sync_system`.
-//!
-//! - Thêm đơn vị còn thiếu với `is_system = TRUE` (trigger `trg_uoms_protect_system` khoá lại).
-//! - Không ghi đè tên (admin có thể đổi) và không bật lại đơn vị admin đã tắt.
-//! - Lệch với code (mã đã bị người dùng chiếm, khác nhóm / tỉ lệ) hoặc đơn vị hệ thống không còn
-//!   trong code → chỉ cảnh báo, không tự sửa: đổi tỉ lệ khi đã có tồn kho làm sai số liệu.
-
 use domain::uoms::STANDARD_UOMS;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};

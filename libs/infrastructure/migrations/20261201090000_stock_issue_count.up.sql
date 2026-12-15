@@ -1,14 +1,3 @@
--- ==========================================================
--- ĐỢT 7: XUẤT KHO (GI), ĐIỀU CHỈNH (SA), KIỂM KÊ (SC)
---
--- Bảng chứng từ đã có từ migration kho; ở đây chỉ thêm:
--- - loại thông báo STOCK_COUNT_COUNTED (phiếu kiểm kê đã đếm đủ, chờ ghi sổ) + chứng từ
---   STOCK_COUNT;
--- - index tra cứu danh sách phiếu + tìm phiếu kiểm kê đang đếm khi khoá vị trí.
--- ==========================================================
--- ==========================================================
--- Loại thông báo / chứng từ mới
--- ==========================================================
 ALTER TABLE notifications
 DROP CONSTRAINT IF EXISTS chk_notifications_type;
 
@@ -55,14 +44,10 @@ ADD CONSTRAINT chk_notification_preferences_type CHECK (
     )
 );
 
--- ==========================================================
--- Tra cứu phiếu xuất kho
--- ==========================================================
 CREATE INDEX IF NOT EXISTS idx_stock_issues_status ON stock_issues (status);
 
 CREATE INDEX IF NOT EXISTS idx_stock_issues_issued_at ON stock_issues (issued_at DESC);
 
--- Khoá ngoại RESTRICT: xoá NCC phải tìm phiếu trả hàng.
 CREATE INDEX IF NOT EXISTS idx_stock_issues_vendor_id ON stock_issues (vendor_id)
 WHERE
     vendor_id IS NOT NULL;
@@ -71,9 +56,6 @@ CREATE INDEX IF NOT EXISTS idx_stock_issue_lines_lot_id ON stock_issue_lines (lo
 
 CREATE INDEX IF NOT EXISTS idx_stock_issue_lines_item_id ON stock_issue_lines (item_id);
 
--- ==========================================================
--- Tra cứu phiếu điều chỉnh
--- ==========================================================
 CREATE INDEX IF NOT EXISTS idx_stock_adjustments_status ON stock_adjustments (status);
 
 CREATE INDEX IF NOT EXISTS idx_stock_adjustments_adjusted_at ON stock_adjustments (adjusted_at DESC);
@@ -82,14 +64,10 @@ CREATE INDEX IF NOT EXISTS idx_stock_adjustment_lines_lot_id ON stock_adjustment
 
 CREATE INDEX IF NOT EXISTS idx_stock_adjustment_lines_item_id ON stock_adjustment_lines (item_id);
 
--- ==========================================================
--- Kiểm kê
--- ==========================================================
 CREATE INDEX IF NOT EXISTS idx_stock_counts_status ON stock_counts (status);
 
 CREATE INDEX IF NOT EXISTS idx_stock_counts_created_at ON stock_counts (created_at DESC);
 
--- Mọi lần khoá vị trí để ghi sổ đều hỏi "vị trí có nằm trong phiếu đang đếm không".
 CREATE INDEX IF NOT EXISTS idx_stock_counts_counting ON stock_counts (location_id)
 WHERE
     status = 'COUNTING';

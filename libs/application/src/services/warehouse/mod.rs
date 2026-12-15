@@ -1,9 +1,3 @@
-//! Quản lý kho 3 cấp: kho → khu vực → vị trí.
-//!
-//! - Mã: trim + viết hoa, chỉ chữ cái không dấu / số / `.` `_` `-`, tối đa 20 ký tự.
-//! - Không chuyển cấp cha. Tạo con / bật lại con: mọi cấp trên phải đang bật.
-//! - Xoá thật, chỉ khi chưa có con và chưa bị tham chiếu; đã có lịch sử thì tắt `is_active`.
-
 pub mod bin;
 pub mod location;
 pub mod zone;
@@ -12,22 +6,17 @@ use domain::repositories::warehouse::{ChildWrite, WarehouseDeletion};
 
 use crate::{errors::AppError, services::master_data};
 
-/// Khớp cột `code VARCHAR(20)`.
 pub const CODE_MAX_CHARS: usize = 20;
-/// Khớp cột `name VARCHAR(150)`.
 pub const NAME_MAX_CHARS: usize = 150;
 
-/// Mã kho / khu vực / vị trí: tối đa [`CODE_MAX_CHARS`].
 pub(crate) fn normalize_code(code: &str) -> Result<String, AppError> {
     master_data::normalize_code(code, CODE_MAX_CHARS)
 }
 
-/// Tên kho / khu vực / vị trí: tối đa [`NAME_MAX_CHARS`].
 pub(crate) fn normalize_name(name: &str, required_message: &str) -> Result<String, AppError> {
     master_data::normalize_name(name, NAME_MAX_CHARS, required_message)
 }
 
-/// Thông báo cho từng kết quả ghi của một cấp có cha.
 pub(crate) struct ChildMessages {
     pub not_found: &'static str,
     pub parent_not_found: &'static str,
@@ -41,13 +30,11 @@ pub(crate) fn child_result<T, R: From<T>>(
     match write {
         ChildWrite::Done(record) => Ok(record.into()),
         ChildWrite::NotFound => Err(AppError::NotFound(msg.not_found.into())),
-        // Cấp cha nằm trong body → lỗi dữ liệu gửi lên.
         ChildWrite::ParentNotFound => Err(AppError::Validation(msg.parent_not_found.into())),
         ChildWrite::ParentInactive => Err(AppError::Conflict(msg.parent_inactive.into())),
     }
 }
 
-/// Thông báo cho từng kết quả xoá. `has_children` nhận số bản ghi con.
 pub(crate) struct DeletionMessages {
     pub not_found: &'static str,
     pub has_children: fn(u64) -> String,

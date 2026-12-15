@@ -1,5 +1,3 @@
-//! Phiếu tồn đầu kỳ: nháp → ghi sổ (tạo lô + tồn + giá vốn) → huỷ (đảo bút toán).
-
 use domain::{
     entities::stock::{LotStatus, StockDocStatus},
     permissions::{
@@ -55,10 +53,8 @@ pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã ghi sổ hãy huỷ";
 pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của phiếu nháp";
 
-/// Mã lô: khớp CHECK `chk_lots_lot_code` / `chk_stock_opening_lines_lot_code`, `VARCHAR(50)`.
 const LOT_CODE_MAX_CHARS: usize = 50;
 
-/// Khớp cột: `qty NUMERIC(15, 3)`, `unit_cost_vnd NUMERIC(18, 6)`.
 const QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 3,
     int_digits: 12,
@@ -70,7 +66,6 @@ const UNIT_COST_LIMIT: DecimalLimit = DecimalLimit {
     allow_zero: true,
 };
 
-/// Thao tác đang làm — chọn thông báo khi trạng thái phiếu không cho phép.
 #[derive(Debug, Clone, Copy)]
 enum Op {
     Update,
@@ -127,7 +122,6 @@ fn rejection_reason(r: OpeningLineRejection) -> String {
     }
 }
 
-/// `"Dòng 1: …; Dòng 3: …"`.
 fn lines_message(rejected: &[(i32, OpeningLineRejection)]) -> String {
     rejected
         .iter()
@@ -157,8 +151,6 @@ fn user_id(actor: &Actor) -> Result<Uuid, AppError> {
         .ok_or_else(|| AppError::Forbidden(USER_REQUIRED.into()))
 }
 
-/// Mã lô dạng hệ thống cấp (`LOT2611-0001`): người dùng nhập trùng dạng này thì phiếu nhập sau
-/// có thể được cấp đúng mã đó → chặn.
 fn is_system_lot_code(code: &str) -> bool {
     let Some(rest) = code.strip_prefix("LOT") else {
         return false;
@@ -171,7 +163,6 @@ fn is_system_lot_code(code: &str) -> bool {
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Trim + viết hoa; `""` → `None` (hệ thống cấp mã). Sai định dạng / trùng dạng mã hệ thống → 422.
 pub fn normalize_lot_code(code: &str) -> Result<Option<String>, AppError> {
     let code = code.trim().to_ascii_uppercase();
     if code.is_empty() {
@@ -193,7 +184,6 @@ pub fn normalize_lot_code(code: &str) -> Result<Option<String>, AppError> {
 pub const INVALID_MARKET_LOT_CODE: &str = "Số lô thị trường chỉ gồm chữ in hoa, số và . _ / - \
      (bắt đầu bằng chữ hoặc số), tối đa 50 ký tự";
 
-/// Số lô thị trường: cùng dạng mã lô (in hoa), không cấm mẫu mã hệ thống. Trống → `None`.
 pub fn normalize_market_lot_code(code: &str) -> Result<Option<String>, AppError> {
     let code = code.trim().to_ascii_uppercase();
     if code.is_empty() {
@@ -305,7 +295,6 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
                 .map(new_line)
                 .collect::<Result<_, _>>()?,
         };
-        // Phiếu mới không có trạng thái cũ → không bao giờ `WrongStatus`.
         let detail = map_write(
             self.repo.create(opening, &actor.audit_id()).await?,
             Op::Update,
@@ -318,7 +307,6 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp.
     pub async fn update(
         &self,
         _granted: Granted<StockOpeningUpdate>,
@@ -341,7 +329,6 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp; xoá kèm các dòng.
     pub async fn delete(
         &self,
         _granted: Granted<StockOpeningDelete>,
@@ -373,7 +360,6 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
         Ok(detail.into())
     }
 
-    /// Không đổi được hàng của dòng; đổi đơn vị → lấy lại hệ số.
     pub async fn update_line(
         &self,
         _granted: Granted<StockOpeningUpdate>,
@@ -436,7 +422,6 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
         Ok(())
     }
 
-    /// DRAFT → POSTED: tạo lô, ghi tồn và giá vốn.
     pub async fn post(
         &self,
         _granted: Granted<StockOpeningPost>,
@@ -452,7 +437,6 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
         Ok(detail.into())
     }
 
-    /// POSTED → CANCELLED: đảo bút toán (hàng phải còn nguyên ở các vị trí).
     pub async fn cancel(
         &self,
         _granted: Granted<StockOpeningPost>,
@@ -490,7 +474,6 @@ mod tests {
 
     use super::*;
 
-    /// Ghi lại dữ liệu nhận được; mọi thao tác trả `result` (mặc định `NotFound`).
     #[derive(Default)]
     struct FakeOpenings {
         created: Mutex<Vec<NewStockOpening>>,
@@ -645,7 +628,6 @@ mod tests {
                 LOT_CODE_RESERVED
             );
         }
-        // Gần giống nhưng không phải dạng hệ thống → được dùng.
         for ok in [
             "LOT26-0001",
             "LOT2611-",
@@ -667,7 +649,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(&err, AppError::Forbidden(m) if m == USER_REQUIRED));
 
-        // Repo giả trả NotFound → 404, nhưng dữ liệu đã chuẩn hoá được ghi lại.
         let err = svc
             .create(
                 grant(),
@@ -735,7 +716,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(validation(err), TOO_MANY_LINES);
-        // Giá vốn 0 (hàng tặng / mẫu) vẫn hợp lệ.
         let _ = svc
             .create(
                 grant(),

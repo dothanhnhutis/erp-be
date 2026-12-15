@@ -1,11 +1,3 @@
-//! Nhận file XML hoá đơn điện tử: chỉ lưu để tải lại, không phân tích. Vẫn chặn những gì có thể
-//! gây hại khi một công cụ khác mở file: DTD / thực thể (XXE, "billion laughs").
-//!
-//! - Tối đa [`MAX_XML_BYTES`]; UTF-8 hợp lệ (BOM được bỏ qua); ký tự đầu (sau khoảng trắng)
-//!   là `<`.
-//! - Không có `<!DOCTYPE` / `<!ENTITY` (không phân biệt hoa thường).
-
-/// Dung lượng tối đa của file XML gửi lên.
 pub const MAX_XML_BYTES: usize = 5 * 1024 * 1024;
 pub const XML_MIME_TYPE: &str = "application/xml";
 pub const XML_EXTENSION: &str = "xml";
@@ -20,7 +12,6 @@ pub enum XmlError {
     Doctype,
 }
 
-/// Kiểm tra rồi trả lại nguyên nội dung sẽ lưu.
 pub fn check(bytes: Vec<u8>) -> Result<Vec<u8>, XmlError> {
     if bytes.len() > MAX_XML_BYTES {
         return Err(XmlError::TooLarge);

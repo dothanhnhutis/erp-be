@@ -1,21 +1,9 @@
-//! Nhận file COA (Certificate of Analysis) của lô NCC: chỉ tin nội dung, không tin tên /
-//! `Content-Type` client gửi.
-//!
-//! - PDF (bắt đầu bằng `%PDF-`): giữ nguyên.
-//! - Ảnh chụp / scan (JPEG / PNG / WebP): qua phần nhận ảnh chung ([`super::upload_image`]) rồi
-//!   mã hoá lại JPEG, cạnh dài ≤ [`COA_IMAGE_MAX_SIDE`] (đủ đọc chữ nhỏ trên COA) → không còn
-//!   EXIF / GPS, không thể là file "polyglot".
-//!
-//! CPU-bound → gọi trong `spawn_blocking`.
-
 use super::{
     item_image::fit,
     upload_image::{UploadImageError, decode_untrusted, encode_jpeg, flatten_on_white},
 };
 
-/// Dung lượng tối đa của file COA gửi lên.
 pub const MAX_COA_BYTES: usize = 20 * 1024 * 1024;
-/// Cạnh dài tối đa của ảnh COA sau khi mã hoá lại.
 pub const COA_IMAGE_MAX_SIDE: u32 = 3000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +36,6 @@ pub enum CoaError {
     Image(UploadImageError),
 }
 
-/// Trả về loại + nội dung sẽ lưu.
 pub fn process(bytes: Vec<u8>) -> Result<(CoaKind, Vec<u8>), CoaError> {
     if bytes.starts_with(b"%PDF-") {
         return Ok((CoaKind::Pdf, bytes));

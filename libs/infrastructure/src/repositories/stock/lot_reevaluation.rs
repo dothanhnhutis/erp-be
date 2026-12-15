@@ -1,6 +1,3 @@
-//! Đánh giá lại lô (gia hạn HSD / kết luận kiểm nghiệm lại): ghi `lot_reevaluations` + đổi
-//! trạng thái lô trong một transaction. File bằng chứng do application upload trước.
-
 use std::{fmt::Write as _, str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -34,18 +31,14 @@ use crate::{
     persistence::error::map_sqlx_error, postgres::tx::begin_as, repositories::notification,
 };
 
-/// Ghi chú QC tối đa (`lots.qc_notes`, `lot_status_events.notes`).
 const NOTES_MAX_CHARS: usize = 1000;
 
-/// Khoá các lô theo thứ tự id (tránh deadlock giữa hai lần ghi chồng lô).
 const LOCK_LOTS: &str =
     "SELECT id, vendor_lot_id FROM lots WHERE id = ANY($1) ORDER BY id FOR UPDATE";
 
-/// Lô NCC khoá `FOR SHARE`: COA / hạn không bị gỡ / sửa giữa lúc kiểm và lúc ghi.
 const LOCK_VENDOR_LOTS: &str =
     "SELECT id FROM vendor_lots WHERE id = ANY($1) ORDER BY id FOR SHARE";
 
-/// Trạng thái + HSD hiệu lực của các lô đã khoá.
 static LOT_STATES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT l.id, l.lot_code, l.status, l.item_id, l.vendor_lot_id, i.is_lot_managed, \
@@ -68,7 +61,6 @@ const INSERT_REEVALUATION: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 "#;
 
-/// Đạt: duyệt lại + ngày kiểm lại mới (NULL = bỏ) + HSD mới (nếu có).
 const PASS_LOT: &str = r#"
     UPDATE lots
     SET status = 'RELEASED',
@@ -81,14 +73,12 @@ const PASS_LOT: &str = r#"
     WHERE id = $1
 "#;
 
-/// Không đạt: loại; ngày kiểm lại giữ nguyên như khi loại thường.
 const FAIL_LOT: &str = r#"
     UPDATE lots
     SET status = 'REJECTED', rejected_at = now(), rejected_by = $2, qc_notes = $3
     WHERE id = $1
 "#;
 
-/// Cột một lần đánh giá lại + file + người chốt.
 const REEVALUATION_COLUMNS: &str = "r.id, r.lot_id, r.method, r.lab_name, \
      r.report_no, r.tested_on, r.result, r.old_expiry_date, r.new_expiry_date, \
      r.new_retest_date, r.notes, r.created_at, \
@@ -177,7 +167,6 @@ impl TryFrom<ReevaluationRow> for LotReevaluation {
     }
 }
 
-/// Các lần đánh giá lại của một lô, cũ nhất trước.
 pub(crate) async fn fetch_reevaluations(
     conn: &mut PgConnection,
     lot_id: Uuid,
@@ -201,7 +190,6 @@ fn method_label(method: ReevaluationMethod) -> &'static str {
     }
 }
 
-/// Ghi chú QC của lô / hồ sơ QC: tóm tắt lần đánh giá lại + ghi chú của QC (cắt 1000 ký tự).
 pub(crate) fn event_notes(input: &NewReevaluation) -> String {
     let mut s = String::from(match input.result {
         ReevaluationResult::Pass => "Đánh giá lại đạt",
@@ -231,7 +219,6 @@ pub(crate) fn event_notes(input: &NewReevaluation) -> String {
     s
 }
 
-/// Kiểm một lô; `main` = lô chính (để so hàng / lô NCC của lô áp chung).
 fn check_lot(
     lot: &LotState,
     main: &LotState,
@@ -284,7 +271,6 @@ fn check_lot(
         }
         _ => {}
     }
-    // Lô chờ QC (chưa từng duyệt) phải đủ điều kiện như khi duyệt thường.
     if status == LotStatus::Quarantine && !lot.produced && lot.is_lot_managed {
         if lot.vendor_lot_id.is_none() {
             return Ok(Some(ReevaluationWrite::VendorLotMissing {
@@ -300,7 +286,6 @@ fn check_lot(
     Ok(None)
 }
 
-/// Đổi kiểu lỗi kiểm tra sang kiểu kết quả của lần ghi.
 fn reject<T>(w: ReevaluationWrite<()>) -> ReevaluationWrite<T> {
     match w {
         ReevaluationWrite::Done(()) | ReevaluationWrite::NotFound => ReevaluationWrite::NotFound,
@@ -377,7 +362,6 @@ impl LotReevaluationRepo for PgLotRepo {
             .iter()
             .find(|s| s.id == main_id)
             .ok_or(RepoError::NotFound)?;
-        // Theo thứ tự gửi lên: lỗi báo lô đầu tiên sai.
         let mut ordered = Vec::with_capacity(input.lot_ids.len());
         for id in &input.lot_ids {
             let lot = states
@@ -572,12 +556,10 @@ mod tests {
             Some(ReevaluationWrite::NoVendorLot { .. })
         ));
 
-        // Không đạt: không xét HSD.
         let mut fail = no_expiry.clone();
         fail.result = ReevaluationResult::Fail;
         assert_eq!(check_lot(&lot, &lot, &fail).unwrap(), None);
 
-        // Lô áp chung phải cùng lô NCC với lô chính (lô chính không có lô NCC → không áp chung).
         let mut other = state("RETEST", true);
         other.id = Uuid::from_u128(1);
         assert!(matches!(

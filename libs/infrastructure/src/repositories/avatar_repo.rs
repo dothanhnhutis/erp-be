@@ -1,7 +1,3 @@
-//! Avatar của user (bucket public): bảng `files` (visibility PUBLIC) + `user_avatars`.
-//! Object trên storage do application upload trước; repo chỉ ghi DB và xếp job xoá object cũ
-//! trong cùng transaction (không bao giờ mất dấu file cần xoá).
-
 use domain::{
     outbox::{DeletePublicObjectsJob, OutboxMessage, STORAGE_DELETE_PUBLIC},
     repositories::{AVATAR_MAIN_FILE, AVATAR_THUMB_FILE, AvatarRef, AvatarRepo, NewAvatar, RepoError},
@@ -27,7 +23,6 @@ const SELECT_CURRENT: &str = r#"
     WHERE ua.user_id = $1 AND ua.is_primary AND ua.deleted_at IS NULL AND f.deleted_at IS NULL
 "#;
 
-/// Xoá mềm avatar đang dùng; trả thư mục object của file vừa xoá.
 const RETIRE_CURRENT: &str = r#"
     WITH old AS (
         UPDATE user_avatars SET is_primary = FALSE, deleted_at = NOW()
@@ -54,8 +49,6 @@ const INSERT_AVATAR: &str = r#"
     VALUES ($1, $2, $3, $3, TRUE)
 "#;
 
-/// Xoá mềm avatar đang dùng của user (nếu có) và xếp job xoá object sau `delay_secs` — trong
-/// transaction `tx` của tầng gọi (thay ảnh, xoá ảnh, xoá user). `false` nếu không có avatar.
 pub(crate) async fn retire_current(
     tx: &mut Transaction<'_, Postgres>,
     user_id: Uuid,
@@ -104,11 +97,9 @@ impl AvatarRepo for PgAvatarRepo {
         avatar: NewAvatar,
         cleanup_delay_secs: u32,
     ) -> Result<bool, RepoError> {
-        // Trả về trước commit → `tx` bị drop → rollback.
         let mut tx = begin_as(&self.pool, &user_id.to_string())
             .await
             .map_err(map_sqlx_error)?;
-        // Khoá dòng user: 2 lần upload cùng lúc chạy tuần tự, lần sau thay ảnh của lần trước.
         let status: Option<String> = sqlx::query_scalar(LOCK_USER_STATUS)
             .bind(user_id)
             .fetch_optional(&mut *tx)

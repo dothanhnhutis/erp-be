@@ -1,5 +1,3 @@
-//! Thông báo trong app: hộp thư của chính user + tuỳ chọn email.
-
 use chrono::{DateTime, Utc};
 use domain::{
     entities::notification::{
@@ -14,7 +12,6 @@ use validator::Validate;
 
 use super::pagination::page_request;
 
-/// `GET /notifications?page=&page_size=&unread_only=&type=` — mới nhất trước.
 #[derive(Debug, Deserialize, Validate)]
 pub struct NotificationListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -53,7 +50,6 @@ impl From<NotificationActor> for NotificationActorResponse {
     }
 }
 
-/// Cũng là `data` của sự kiện SSE `notification`.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NotificationResponse {
     pub id: Uuid,
@@ -62,12 +58,9 @@ pub struct NotificationResponse {
     pub severity: Severity,
     pub title: String,
     pub body: String,
-    /// Chứng từ để mở: `GOODS_RECEIPT` → `/goods-receipts/{entity_id}`...
     pub entity_type: Option<NotificationEntity>,
     pub entity_id: Option<Uuid>,
-    /// Mã để hiển thị (số phiếu, mã lô), theo loại.
     pub data: serde_json::Value,
-    /// `null` = hệ thống.
     pub created_by: Option<NotificationActorResponse>,
     pub created_at: DateTime<Utc>,
     pub read_at: Option<DateTime<Utc>>,
@@ -91,28 +84,22 @@ impl From<NotificationRecord> for NotificationResponse {
     }
 }
 
-/// `GET /notifications/unread-count`; cũng là `data` của sự kiện SSE `unread_count`.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct UnreadCountResponse {
     pub count: u64,
 }
 
-/// `POST /notifications/read-all`.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct MarkAllReadResponse {
-    /// Số thông báo vừa đánh dấu đọc.
     pub updated: u64,
 }
 
-/// Một loại thông báo mà user nhận được.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct NotificationPreferenceResponse {
     #[serde(rename = "type")]
     pub kind: NotificationType,
     pub label: &'static str,
-    /// Trong app luôn bật; đây chỉ là email.
     pub email_enabled: bool,
-    /// Giá trị khi user chưa tự chọn.
     pub email_default: bool,
 }
 
@@ -124,8 +111,6 @@ pub struct NotificationPreferenceItem {
     pub email_enabled: bool,
 }
 
-/// `PUT /notifications/preferences` `{"items": [{"type": "PO_CONFIRMED", "email_enabled": true}]}`
-/// — chỉ các loại gửi lên bị đổi.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateNotificationPreferencesRequest {

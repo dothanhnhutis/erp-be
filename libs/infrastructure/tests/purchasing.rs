@@ -1,7 +1,3 @@
-//! Nhà cung cấp + phiếu mua hàng: danh sách hàng của NCC, số phiếu theo tháng, bản chụp đơn vị /
-//! hệ số của dòng, tổng tiền do trigger tính, chuyển trạng thái, CHECK của bảng, chặn xoá.
-//! Chạy: cargo test -p infrastructure --test purchasing  (cần DATABASE_URL)
-
 use std::{collections::HashMap, str::FromStr};
 
 use domain::{
@@ -35,7 +31,17 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// Loại thông báo của các job `notification.create` đã xếp cho chứng từ `entity_id`.
+async fn recall_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload->>'entity_type' FROM outbox_events \
+         WHERE topic = 'notification.recall' AND payload->>'entity_id' = $1::TEXT",
+    )
+    .bind(entity_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 async fn notification_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT payload->>'type' FROM outbox_events \
@@ -70,24 +76,15 @@ struct Fx {
     orders: PgPurchaseOrderRepo,
     items: PgItemRepo,
     uoms: HashMap<String, Uuid>,
-    /// Người lập phiếu (actor audit = id dạng chuỗi).
     user: Uuid,
     approver: Uuid,
-    /// NCC có danh sách hàng: GLY, ETH, CHAI, HEAVY, OFF.
     v1: VendorRecord,
-    /// NCC chưa có hàng nào.
     v2: VendorRecord,
-    /// Đơn vị chính KG.
     gly: ItemRecord,
-    /// Đơn vị chính KG, quy đổi 1 L = 0,79 kg.
     eth: ItemRecord,
-    /// Đơn vị chính PCS, quy đổi 1 THUNG = 200 cái.
     chai: ItemRecord,
-    /// Đơn vị chính T (tấn): MG quá nhỏ so với T.
     heavy: ItemRecord,
-    /// Có trong danh sách của v1 nhưng đang tắt.
     off: ItemRecord,
-    /// Không có trong danh sách của NCC nào.
     unlisted: ItemRecord,
 }
 
@@ -271,7 +268,6 @@ async fn sql_err(pool: &PgPool, sql: &'static str, id: Uuid) -> RepoError {
 async fn vendors_items_and_delete_rules(pool: PgPool) {
     let fx = Fx::new(pool.clone()).await;
 
-    // Mã trùng; sửa: "" ở tầng app thành None → xoá giá trị.
     let err = fx
         .vendors
         .create(
@@ -319,7 +315,6 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
     assert_eq!(cleared.email, None);
     assert_eq!(cleared.tax_code.as_deref(), Some("0312345678"));
 
-    // Lọc: theo MST, theo hàng được cung cấp.
     let filter = |q: Option<&str>, item_id: Option<Uuid>| VendorFilter {
         q: q.map(Into::into),
         is_active: None,
@@ -353,7 +348,6 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
         ["V1"]
     );
 
-    // Danh sách hàng: thêm lần 2 = đã có; hàng đang tắt không thêm mới được.
     assert!(matches!(
         fx.vendors
             .put_item(fx.v2.id, fx.gly.id, &VendorItemNames::default(), "TEST")
@@ -375,7 +369,6 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
             .unwrap(),
         VendorItemWrite::ItemInactive
     );
-    // Hàng đã có trong danh sách rồi mới tắt → vẫn trả Done.
     assert!(matches!(
         fx.vendors
             .put_item(fx.v1.id, fx.off.id, &VendorItemNames::default(), "TEST")
@@ -407,7 +400,6 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
             .unwrap(),
         VendorItemWrite::ItemNotFound
     );
-    // Hàng không quản lý tồn kho (nước RO tự sản xuất) không mua → không vào danh sách.
     let ItemCreate::Done(ro) = fx
         .items
         .create(
@@ -491,7 +483,6 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
             .unwrap()
     );
 
-    // Xoá: NCC chưa có phiếu → xoá kèm danh sách hàng; đã có phiếu → InUse.
     fx.vendors
         .put_item(fx.v2.id, fx.chai.id, &VendorItemNames::default(), "TEST")
         .await
@@ -516,7 +507,6 @@ async fn vendors_items_and_delete_rules(pool: PgPool) {
         VendorDeletion::NotFound
     );
 
-    // Xoá hàng hoá: danh sách NCC mất theo; hàng đã nằm trong phiếu → Referenced.
     assert_eq!(
         fx.items.delete(fx.eth.id, "TEST").await.unwrap(),
         ItemDeletion::Deleted
@@ -546,7 +536,6 @@ async fn vendor_item_code_and_name(pool: PgPool) {
         other => panic!("{other:?}"),
     };
 
-    // Hàng đã có trong danh sách: PUT thay mã / tên của NCC, vẫn là "đã có".
     let (gly, created) = record(
         fx.vendors
             .put_item(
@@ -562,7 +551,6 @@ async fn vendor_item_code_and_name(pool: PgPool) {
     assert_eq!(gly.vendor_item_code.as_deref(), Some("SUP-001"));
     assert_eq!(gly.vendor_item_name.as_deref(), Some("Glycerin USP"));
 
-    // Mã trùng trong cùng NCC → lỗi unique; khác NCC thì được, kể cả khi thêm mới.
     let err = fx
         .vendors
         .put_item(fx.v1.id, fx.eth.id, &names("SUP-001", "Ethanol"), "TEST")
@@ -581,7 +569,6 @@ async fn vendor_item_code_and_name(pool: PgPool) {
     assert!(created);
     assert_eq!(other.vendor_item_code.as_deref(), Some("SUP-001"));
 
-    // `q` tìm cả theo mã / tên của NCC.
     let by_code = fx
         .vendors
         .list_items(
@@ -602,7 +589,6 @@ async fn vendor_item_code_and_name(pool: PgPool) {
         Some("Glycerin USP")
     );
 
-    // PUT không kèm mã / tên → xoá giá trị cũ; mã được dùng lại cho hàng khác.
     let (cleared, _) = record(
         fx.vendors
             .put_item(fx.v1.id, fx.gly.id, &VendorItemNames::default(), "TEST")
@@ -620,7 +606,6 @@ async fn vendor_item_code_and_name(pool: PgPool) {
             .unwrap(),
     );
 
-    // DB chặn chuỗi rỗng (tầng app đã đổi "" thành NULL).
     let err = sqlx::query("UPDATE vendor_items SET vendor_item_name = '  ' WHERE vendor_id = $1")
         .bind(fx.v1.id)
         .execute(&pool)
@@ -650,7 +635,6 @@ async fn po_numbers_are_monthly_sequences_without_gaps_from_errors(pool: PgPool)
             .unwrap();
     assert_eq!(first.order.order_date, today);
 
-    // Dòng sai → không tạo, không lấy số. NCC tắt / không tồn tại cũng vậy.
     let bad = fx.order(&fx.v1, vec![fx.line(&fx.unlisted, "KG", "1", "1", "0")]);
     assert_eq!(
         fx.orders.create(bad, &fx.actor()).await.unwrap(),
@@ -682,12 +666,10 @@ async fn po_numbers_are_monthly_sequences_without_gaps_from_errors(pool: PgPool)
     );
     assert_eq!(fx.counter().await, Some(1));
 
-    // Phiếu không có dòng vẫn tạo được (nháp, thêm dòng sau).
     let second = fx.create(fx.order(&fx.v1, vec![])).await;
     assert_eq!(second.order.po_number, format!("PO{period}-0002"));
     assert!(second.lines.is_empty());
 
-    // Bộ đếm không bị audit; phiếu thì có, ghi đúng người lập.
     let counter_audits: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_logs WHERE table_name = 'document_number_counters'",
     )
@@ -710,7 +692,6 @@ async fn po_numbers_are_monthly_sequences_without_gaps_from_errors(pool: PgPool)
 async fn lines_snapshot_unit_and_factor_and_reject_bad_units(pool: PgPool) {
     let fx = Fx::new(pool.clone()).await;
 
-    // Mọi dòng sai được báo một lần, theo thứ tự dòng.
     let bad = fx.order(
         &fx.v1,
         vec![
@@ -738,7 +719,6 @@ async fn lines_snapshot_unit_and_factor_and_reject_bad_units(pool: PgPool) {
         ])
     );
 
-    // Hệ số lấy từ đơn vị chuẩn cùng nhóm / bảng quy đổi / đơn vị chính.
     let po = fx
         .create(fx.order(
             &fx.v1,
@@ -772,13 +752,11 @@ async fn lines_snapshot_unit_and_factor_and_reject_bad_units(pool: PgPool) {
         ]
     );
     assert_eq!(po.lines[0].item.base_uom_code, "KG");
-    // 120 đ/g = 120.000 đ/kg.
     assert_eq!(
         po.lines[0].unit_price_base.normalize().to_string(),
         "120000"
     );
 
-    // Sửa quy đổi / đổi tên đơn vị sau đó: dòng đã ghi giữ nguyên bản chụp.
     fx.items
         .put_conversion(fx.chai.id, fx.uoms["THUNG"], dec("100"), "TEST")
         .await
@@ -795,7 +773,6 @@ async fn lines_snapshot_unit_and_factor_and_reject_bad_units(pool: PgPool) {
     assert_eq!(again.lines[2].uom_code, "THUNG");
     assert_eq!(again.lines[2].uom_name, "Thùng");
 
-    // Đổi đơn vị của dòng → lấy lại hệ số mới; thêm dòng → line_no tiếp theo, không đánh lại.
     let changed = done(
         fx.orders
             .update_line(
@@ -864,7 +841,6 @@ async fn totals_follow_lines_through_trigger(pool: PgPool) {
     let mut order = fx.order(
         &fx.v1,
         vec![
-            // 3 × 10,005 = 30,015 → 30,02; VAT 3,0015 → 3,00; có VAT = 33,02 (khớp tổng phiếu).
             fx.line(&fx.gly, "KG", "3", "10.005", "10"),
             fx.line(&fx.eth, "KG", "2", "100", "8"),
         ],
@@ -879,7 +855,6 @@ async fn totals_follow_lines_through_trigger(pool: PgPool) {
         (l.line_amount, l.line_vat_amount, l.line_amount_with_vat),
         (dec("30.02"), dec("3.00"), dec("33.02"))
     );
-    // 0,124 → 0,12; VAT 0,0124 → 0,01; có VAT = 0,13 (làm tròn cả cụm 0,1364 sẽ ra 0,14).
     let tiny = fx
         .create(fx.order(&fx.v1, vec![fx.line(&fx.gly, "KG", "1", "0.124", "10")]))
         .await;
@@ -921,7 +896,6 @@ async fn totals_follow_lines_through_trigger(pool: PgPool) {
         (dec("100"), dec("0"))
     );
 
-    // Cập nhật không đổi tiền (nhận hàng, ghi chú dòng) → không ghi lại phần đầu phiếu.
     let header_audits = async || -> i64 {
         sqlx::query_scalar(
             "SELECT count(*) FROM audit_logs WHERE table_name = 'purchase_orders' AND record_id = $1",
@@ -937,7 +911,6 @@ async fn totals_follow_lines_through_trigger(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    // PATCH chỉ ghi chú: câu UPDATE vẫn gán lại số lượng / giá → trigger chạy nhưng không ghi.
     done(
         fx.orders
             .update_line(
@@ -954,7 +927,6 @@ async fn totals_follow_lines_through_trigger(pool: PgPool) {
     );
     assert_eq!(header_audits().await, before);
 
-    // Tràn NUMERIC(15, 2) của thành tiền → NumericOverflow, không lấy số phiếu.
     let counter = fx.counter().await;
     let huge = fx.order(
         &fx.v1,
@@ -985,7 +957,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
             .unwrap(),
     );
 
-    // NCC tắt; hàng bị bỏ khỏi danh sách NCC; hàng bị tắt → không xác nhận được.
     let set_vendor = async |active| {
         fx.vendors
             .update(
@@ -1015,7 +986,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
         .await
         .unwrap();
 
-    // Chiết khấu lớn hơn tổng → tổng âm.
     let discount = |d: &str| PurchaseOrderPatch {
         discount_amount: Some(dec(d)),
         ..Default::default()
@@ -1037,7 +1007,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
     assert!(notification_jobs(&fx.pool, id).await.is_empty());
     let confirmed = done(confirm().await);
     assert_eq!(confirmed.order.status, PoStatus::Confirmed);
-    // Báo kho chuẩn bị nhận hàng (worker tạo thông báo sau commit).
     assert_eq!(notification_jobs(&fx.pool, id).await, ["PO_CONFIRMED"]);
     assert_eq!(
         confirmed.order.confirmed_by.as_ref().map(|u| u.id),
@@ -1045,7 +1014,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
     );
     assert!(confirmed.order.confirmed_at.is_some());
 
-    // Đã xác nhận: không sửa dòng / tiền, không xoá; vẫn sửa ngày giao và ghi chú.
     let status = PoWrite::WrongStatus(PoStatus::Confirmed);
     assert_eq!(
         fx.orders
@@ -1090,7 +1058,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
     );
     assert_eq!(edited.order.expected_delivery_date, Some(delivery));
 
-    // Huỷ: đã nhận hàng → chặn; chưa nhận → ghi đủ người, giờ, lý do.
     sqlx::query("UPDATE purchase_order_lines SET received_qty = 1 WHERE po_id = $1")
         .bind(id)
         .execute(&pool)
@@ -1113,8 +1080,10 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    assert!(recall_jobs(&pool, id).await.is_empty());
     let cancelled = done(cancel().await);
     assert_eq!(cancelled.order.status, PoStatus::Cancelled);
+    assert_eq!(recall_jobs(&pool, id).await, ["PURCHASE_ORDER"]);
     assert_eq!(
         cancelled.order.cancel_reason.as_deref(),
         Some("NCC ngừng cung cấp")
@@ -1143,7 +1112,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
         PoWrite::WrongStatus(PoStatus::Cancelled)
     );
 
-    // Phiếu nháp: xoá thật kèm dòng.
     let draft = fx.draft().await;
     done(fx.orders.delete(draft.order.id, &fx.actor()).await.unwrap());
     assert!(fx.orders.find(draft.order.id).await.unwrap().is_none());
@@ -1159,7 +1127,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
         PoWrite::NotFound
     );
 
-    // VND kèm tỉ giá khác 1 → CHECK; đổi sang VND không gửi tỉ giá → về 1.
     let draft = fx.draft().await;
     let err = fx
         .orders
@@ -1209,7 +1176,6 @@ async fn status_transitions_and_db_checks(pool: PgPool) {
         (Currency::Vnd, Decimal::ONE)
     );
 
-    // Lớp chặn cuối ở DB: trạng thái phải khớp thông tin xác nhận / huỷ.
     for (sql, constraint) in [
         (
             "UPDATE purchase_orders SET status = 'CONFIRMED' WHERE id = $1",
@@ -1323,7 +1289,6 @@ async fn list_filters_and_sorts(pool: PgPool) {
         .await
         .is_empty()
     );
-    // Thứ tự nghiệp vụ của trạng thái: DRAFT trước CONFIRMED.
     assert_eq!(
         numbers(PurchaseOrderFilter {
             sort: vec![SortKey::new(PurchaseOrderSort::Status, SortOrder::Asc)],

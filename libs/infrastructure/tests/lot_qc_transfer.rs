@@ -1,7 +1,3 @@
-//! QC lô (duyệt / loại / tạm giữ + hồ sơ QC + thông báo) và phiếu chuyển kho (kiểm dòng theo
-//! trạng thái lô, ghi sổ TRANSFER_OUT / TRANSFER_IN, thiếu tồn, dòng nối tiếp, huỷ, kiểm kê).
-//! Chạy: cargo test -p infrastructure --test lot_qc_transfer  (cần DATABASE_URL)
-
 use chrono::{DateTime, TimeZone, Utc};
 use domain::{
     entities::{
@@ -46,7 +42,6 @@ fn dec(s: &str) -> Decimal {
     s.parse().unwrap()
 }
 
-/// Loại thông báo của các job `notification.create` đã xếp cho `entity_id`.
 async fn notification_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT payload->>'type' FROM outbox_events \
@@ -63,16 +58,12 @@ struct Fx {
     pool: PgPool,
     lots: PgLotRepo,
     transfers: PgStockTransferRepo,
-    /// Thủ kho.
     user: Uuid,
     actor: String,
-    /// Nhân viên QC.
     qc: Uuid,
     kg: Uuid,
     g: Uuid,
-    /// Hàng quản lý theo lô (cần lô NCC + COA để duyệt).
     gly: Uuid,
-    /// Hàng không quản lý theo lô.
     eth: Uuid,
     k2: Uuid,
     tt: Uuid,
@@ -83,7 +74,6 @@ struct Fx {
     huy: Uuid,
     x01: Uuid,
     p01: Uuid,
-    /// Vị trí bảo quản ở kho K2.
     k2a: Uuid,
 }
 
@@ -185,7 +175,6 @@ impl Fx {
                 }
             }
         }
-        // bins: [K1, TT, TT2, A01, A02, TRA, HUY, X01, P01, K2, K2/A01]
         Self {
             lots: PgLotRepo::new(pool.clone()),
             transfers: PgStockTransferRepo::new(pool.clone()),
@@ -210,7 +199,6 @@ impl Fx {
         }
     }
 
-    /// Phiếu tồn đầu kỳ ngày 01/11/2026, mỗi hàng một dòng chờ QC ở TT, giá vốn 25.000.
     async fn opening(&self, lines: &[(Uuid, &str)]) -> StockOpeningDetail {
         let repo = PgStockOpeningRepo::new(self.pool.clone());
         let lines = lines
@@ -367,7 +355,6 @@ async fn qc_follows_rules_and_keeps_an_append_only_history(pool: PgPool) {
     let ob = fx.opening(&[(fx.gly, "100"), (fx.eth, "50")]).await;
     let (gly, eth) = (lot_of(&ob, 0), lot_of(&ob, 1));
 
-    // Lô mới có một dòng "tạo lô" trong hồ sơ QC.
     let detail = fx.lots.find(gly).await.unwrap().unwrap();
     assert_eq!(detail.qc_events.len(), 1);
     let created = &detail.qc_events[0];
@@ -379,7 +366,6 @@ async fn qc_follows_rules_and_keeps_an_append_only_history(pool: PgPool) {
         Some(format!("Tồn đầu kỳ {}", ob.opening.opening_number).as_str())
     );
 
-    // Hàng quản lý theo lô: thiếu lô NCC → thiếu COA → hết hạn → duyệt được.
     assert_eq!(
         fx.qc(gly, QcAction::Release, None).await,
         LotQcWrite::VendorLotMissing
@@ -434,7 +420,6 @@ async fn qc_follows_rules_and_keeps_an_append_only_history(pool: PgPool) {
     assert_eq!(lot.qc_notes.as_deref(), Some("Đạt theo COA"));
     let released_at = lot.released_at.unwrap();
 
-    // Đồ thị trạng thái: không duyệt lại; tạm giữ giữ thông tin lần duyệt trước.
     assert_eq!(
         fx.qc(gly, QcAction::Release, None).await,
         LotQcWrite::WrongStatus(LotStatus::Released)
@@ -494,7 +479,6 @@ async fn qc_follows_rules_and_keeps_an_append_only_history(pool: PgPool) {
         ["LOT_RELEASED", "LOT_QC_PENDING", "LOT_REJECTED"]
     );
 
-    // Hàng không quản lý theo lô: duyệt không cần lô NCC / COA.
     assert_eq!(
         fx.qc(eth, QcAction::Release, None).await,
         LotQcWrite::Done(LotStatus::Released)
@@ -504,7 +488,6 @@ async fn qc_follows_rules_and_keeps_an_append_only_history(pool: PgPool) {
         LotQcWrite::NotFound
     );
 
-    // Hồ sơ QC chỉ ghi thêm.
     for sql in [
         "UPDATE lot_status_events SET notes = 'sửa' WHERE lot_id = $1",
         "DELETE FROM lot_status_events WHERE lot_id = $1",
@@ -555,7 +538,6 @@ async fn lot_notifications_read_the_current_status(pool: PgPool) {
     );
     assert_eq!(notes.as_deref(), Some("Đạt"));
 
-    // Trạng thái đã đổi tiếp → thông báo cũ bị bỏ (không báo sai).
     fx.qc(eth, QcAction::Reject, Some("Kiểm lại không đạt"))
         .await;
     assert_eq!(facts(NotificationType::LotReleased).await.unwrap(), None);
@@ -574,7 +556,6 @@ async fn transfer_lines_must_fit_the_lot_status(pool: PgPool) {
     let ob = fx.opening(&[(fx.eth, "100")]).await;
     let lot = lot_of(&ob, 0);
 
-    // Lô chờ QC: chỉ sang tạm trữ.
     let lines = vec![
         fx.line(lot, fx.tt, fx.a01, "1"),
         fx.line(lot, fx.tt, fx.tt, "1"),
@@ -598,14 +579,12 @@ async fn transfer_lines_must_fit_the_lot_status(pool: PgPool) {
             (7, ToBinNotFound),
         ]
     );
-    // Không có dòng nào được ghi, không lấy số phiếu.
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_transfers")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
     assert_eq!(count, 0);
 
-    // Đơn vị: vắng → đơn vị chính; gam được quy đổi.
     let mut grams = fx.line(lot, fx.tt, fx.tt2, "2500");
     grams.uom_id = Some(fx.g);
     let draft = fx
@@ -619,7 +598,6 @@ async fn transfer_lines_must_fit_the_lot_status(pool: PgPool) {
     assert_eq!(draft.lines[1].to_bin.code, "TT2");
     assert_eq!(draft.lines[1].lot.status, LotStatus::Quarantine);
 
-    // Đã duyệt → bảo quản; không đạt → hàng trả về / loại bỏ.
     fx.qc(lot, QcAction::Release, None).await;
     let id = draft.transfer.id;
     let r = fx
@@ -636,7 +614,6 @@ async fn transfer_lines_must_fit_the_lot_status(pool: PgPool) {
             .unwrap();
         assert!(matches!(r, TransferWrite::Done(_)), "{r:?}");
     }
-    // Dòng cũ (tạm trữ → tạm trữ) không còn hợp → ghi sổ báo theo trạng thái lúc ghi sổ.
     assert_eq!(
         rejected(fx.post(id).await),
         [
@@ -693,7 +670,6 @@ async fn posting_moves_stock_at_the_same_cost_and_cancel_reverses_it(pool: PgPoo
     let lot = lot_of(&ob, 0);
     fx.qc(lot, QcAction::Release, None).await;
 
-    // Cất hàng: tạm trữ → 2 vị trí bảo quản, một ở kho khác.
     let st = fx
         .posted(vec![
             fx.line(lot, fx.tt, fx.a01, "60"),
@@ -736,7 +712,6 @@ async fn posting_moves_stock_at_the_same_cost_and_cancel_reverses_it(pool: PgPoo
         2
     );
 
-    // Dòng nối tiếp (A01 → A02 → K2/A01) ghi được dù thứ tự dòng ngược.
     let chain = fx
         .posted(vec![
             fx.line(lot, fx.a02, fx.k2a, "60"),
@@ -747,7 +722,6 @@ async fn posting_moves_stock_at_the_same_cost_and_cancel_reverses_it(pool: PgPoo
     assert_eq!(fx.balance(lot, fx.a02).await, Decimal::ZERO);
     assert_eq!(fx.balance(lot, fx.k2a).await, dec("100"));
 
-    // Phiếu đầu không huỷ được: hàng ở A01 đã chuyển tiếp.
     let TransferWrite::Shortfall(short) = fx.cancel(st.transfer.id).await else {
         panic!("cần Shortfall");
     };
@@ -756,7 +730,6 @@ async fn posting_moves_stock_at_the_same_cost_and_cancel_reverses_it(pool: PgPoo
         (short[0].needed_qty_base, short[0].available_qty_base),
         (dec("60"), Decimal::ZERO)
     );
-    // Tồn đầu kỳ cũng không huỷ được: hàng đã rời vị trí nhận.
     let ob_cancel = PgStockOpeningRepo::new(fx.pool.clone())
         .cancel(ob.opening.id, fx.user, "x".into(), &fx.actor)
         .await
@@ -766,7 +739,6 @@ async fn posting_moves_stock_at_the_same_cost_and_cancel_reverses_it(pool: PgPoo
         "{ob_cancel:?}"
     );
 
-    // Huỷ phiếu sau → hàng về lại; rồi huỷ được phiếu đầu.
     let TransferWrite::Done(c) = fx.cancel(chain.transfer.id).await else {
         panic!("huỷ phiếu nối tiếp");
     };
@@ -791,7 +763,6 @@ async fn posting_checks_stock_time_and_counting(pool: PgPool) {
     let ob = fx.opening(&[(fx.eth, "100")]).await;
     let lot = lot_of(&ob, 0);
 
-    // Gộp hai dòng cùng (lô, vị trí đi) mới thấy thiếu.
     let draft = fx
         .draft(vec![
             fx.line(lot, fx.tt, fx.tt2, "70"),
@@ -811,7 +782,6 @@ async fn posting_checks_stock_time_and_counting(pool: PgPool) {
     );
     assert_eq!(fx.balance(lot, fx.tt).await, dec("100"));
 
-    // Thời điểm chuyển trước lúc nhận lô (01/11/2026).
     let early = Utc.with_ymd_and_hms(2026, 10, 20, 3, 0, 0).unwrap();
     let TransferWrite::Done(d) = fx
         .create(Some(early), vec![fx.line(lot, fx.tt, fx.tt2, "1")])
@@ -841,7 +811,6 @@ async fn posting_checks_stock_time_and_counting(pool: PgPool) {
     };
     assert_eq!(updated.transfer.reason, None);
 
-    // Kho K1 đang kiểm kê → không ghi sổ được.
     let k1: Uuid = sqlx::query_scalar("SELECT id FROM locations WHERE code = 'K1'")
         .fetch_one(&fx.pool)
         .await
@@ -875,7 +844,6 @@ async fn posting_checks_stock_time_and_counting(pool: PgPool) {
         posted.transfer.transferred_at,
         Utc.with_ymd_and_hms(2026, 11, 2, 3, 0, 0).unwrap()
     );
-    // Phiếu đã ghi sổ: không sửa / xoá / thêm dòng.
     let id = posted.transfer.id;
     assert!(matches!(
         fx.transfers.delete(id, &fx.actor).await.unwrap(),
@@ -892,7 +860,6 @@ async fn posting_checks_stock_time_and_counting(pool: PgPool) {
         fx.post(id).await,
         TransferWrite::WrongStatus(StockDocStatus::Posted)
     ));
-    // Phiếu rỗng không ghi sổ được.
     let empty = fx.draft(vec![]).await;
     assert!(matches!(
         fx.post(empty.transfer.id).await,
@@ -939,7 +906,6 @@ async fn drafts_are_editable_and_listable(pool: PgPool) {
     else {
         panic!("thêm dòng");
     };
-    // `line_no` không đánh lại.
     assert_eq!(
         d.lines.iter().map(|l| l.line_no).collect::<Vec<_>>(),
         [2, 3]
@@ -1009,7 +975,6 @@ async fn drafts_are_editable_and_listable(pool: PgPool) {
         [n2.as_str()]
     );
 
-    // Xoá phiếu nháp kèm dòng.
     assert!(matches!(
         fx.transfers.delete(id, &fx.actor).await.unwrap(),
         TransferWrite::Done(())
@@ -1022,7 +987,6 @@ async fn drafts_are_editable_and_listable(pool: PgPool) {
             .unwrap(),
         TransferWrite::NotFound
     ));
-    // Phiếu khác không bị đụng.
     let kept = fx.transfers.find(to_k2.transfer.id).await.unwrap().unwrap();
     assert_eq!(kept.lines.len(), 1);
 }
@@ -1034,7 +998,6 @@ async fn qc_waits_for_a_transfer_that_is_posting(pool: PgPool) {
     let lot = lot_of(&ob, 0);
     fx.qc(lot, QcAction::Release, None).await;
 
-    // Phiếu chuyển đang ghi sổ giữ khoá `FOR SHARE` trên lô (như `check_lines` lúc ghi sổ).
     let mut posting = fx.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM lots WHERE id = $1 FOR SHARE")
         .bind(lot)

@@ -1,14 +1,3 @@
-//! RabbitMQ (lapin): kết nối, khai báo topology, publish có xác nhận.
-//!
-//! Topology cho mỗi topic `t` (vd `email.activation`):
-//! ```text
-//! erp.jobs (direct) ──t──▶ queue t ──(nack, requeue=false)──▶ erp.jobs.dlx ──t──▶ queue t.dlq
-//!                            ▲
-//!   queue t.retry (TTL 30s) ─┘ hết TTL: dead-letter về erp.jobs với routing key t
-//! ```
-//! Đổi tham số queue (TTL, DLX) sau khi đã tạo → RabbitMQ báo PRECONDITION_FAILED:
-//! phải xoá queue cũ (khi đã rỗng) rồi để worker khai báo lại.
-
 use lapin::{
     BasicProperties, Channel, Confirmation, Connection, ConnectionProperties, ExchangeKind,
     options::{BasicPublishOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions},
@@ -17,7 +6,6 @@ use lapin::{
 
 pub const EXCHANGE: &str = "erp.jobs";
 pub const DEAD_LETTER_EXCHANGE: &str = "erp.jobs.dlx";
-/// Header đếm số lần đã thử xử lý (0 = lần đầu).
 pub const ATTEMPT_HEADER: &str = "x-attempt";
 pub const RETRY_DELAY_MS: u32 = 30_000;
 
@@ -43,7 +31,6 @@ pub async fn connect(url: &str) -> Result<Connection, lapin::Error> {
     Connection::connect(url, ConnectionProperties::default()).await
 }
 
-/// Khai báo exchange/queue/binding (idempotent). Gọi mỗi lần kết nối.
 pub async fn declare_topology(channel: &Channel, topics: &[&str]) -> Result<(), lapin::Error> {
     let durable_exchange = ExchangeDeclareOptions {
         durable: true,
@@ -72,7 +59,6 @@ pub async fn declare_topology(channel: &Channel, topics: &[&str]) -> Result<(), 
         .await?;
 
     for &topic in topics {
-        // Queue chính: message bị nack (requeue=false) → DLX, giữ nguyên routing key.
         let mut main_args = FieldTable::default();
         main_args.insert(
             "x-dead-letter-exchange".into(),
@@ -91,7 +77,6 @@ pub async fn declare_topology(channel: &Channel, topics: &[&str]) -> Result<(), 
             )
             .await?;
 
-        // Dead-letter queue: chờ người kiểm tra (RabbitMQ UI) rồi shovel lại hoặc bỏ.
         let dlq = dead_letter_queue(topic);
         channel
             .queue_declare(dlq.as_str().into(), durable_queue, FieldTable::default())
@@ -106,7 +91,6 @@ pub async fn declare_topology(channel: &Channel, topics: &[&str]) -> Result<(), 
             )
             .await?;
 
-        // Retry queue: không consumer; hết TTL thì quay lại exchange chính.
         let mut retry_args = FieldTable::default();
         retry_args.insert("x-message-ttl".into(), AMQPValue::LongUInt(RETRY_DELAY_MS));
         retry_args.insert(
@@ -125,8 +109,6 @@ pub async fn declare_topology(channel: &Channel, topics: &[&str]) -> Result<(), 
     Ok(())
 }
 
-/// Publish message bền (persistent) và chờ broker xác nhận.
-/// Channel phải bật `confirm_select` trước. `mandatory` → message không vào được queue nào là lỗi.
 pub async fn publish_confirmed(
     channel: &Channel,
     exchange: &str,
@@ -139,7 +121,7 @@ pub async fn publish_confirmed(
     headers.insert(ATTEMPT_HEADER.into(), AMQPValue::LongUInt(attempt));
 
     let properties = BasicProperties::default()
-        .with_delivery_mode(2) // persistent
+        .with_delivery_mode(2)
         .with_content_type("application/json".into())
         .with_message_id(message_id.into())
         .with_headers(headers);
@@ -162,12 +144,10 @@ pub async fn publish_confirmed(
         Confirmation::Ack(None) => Ok(()),
         Confirmation::Ack(Some(_)) => Err(PublishError::Unroutable),
         Confirmation::Nack(_) => Err(PublishError::Nacked),
-        // Channel chưa bật confirm: coi như đã gửi (không nên xảy ra).
         Confirmation::NotRequested => Ok(()),
     }
 }
 
-/// Đọc header `x-attempt` (chấp nhận mọi kiểu số nguyên AMQP); không có → 0.
 pub fn attempt_of(properties: &BasicProperties) -> u32 {
     let Some(value) = properties
         .headers()

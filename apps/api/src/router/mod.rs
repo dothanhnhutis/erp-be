@@ -29,8 +29,6 @@ where
 {
     let cors = cors_layer(&state.config.cors_allowed_origins);
 
-    // Từ ngoài vào: CORS → nén → (/api: rate limit → auth → giới hạn route → handler).
-    // Rate limit bọc mọi route dưới /api; /health (probe của orchestrator) không bị tính.
     let app = Router::new()
         .route("/health", get(health_route))
         .nest(

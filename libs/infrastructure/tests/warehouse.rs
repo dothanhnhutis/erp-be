@@ -1,7 +1,3 @@
-//! Kho 3 cấp: mã duy nhất theo cấp cha, cấp cha đang tắt, "dùng được" (is_usable),
-//! xoá thật chỉ khi chưa dùng, danh sách lọc / sắp xếp, audit.
-//! Chạy: cargo test -p infrastructure --test warehouse  (cần DATABASE_URL)
-
 use std::time::Duration;
 
 use domain::{
@@ -166,7 +162,6 @@ async fn codes_are_unique_within_parent_and_checked_by_db(pool: PgPool) {
         "{err:?}"
     );
 
-    // Cùng mã khu vực ở 2 kho khác nhau: được; trùng trong một kho: không.
     let z1 = done(r.zone(k1.id, "TP", ZoneType::FinishedGood).await);
     let z2 = done(r.zone(k2.id, "TP", ZoneType::FinishedGood).await);
     let err = r
@@ -206,7 +201,6 @@ async fn codes_are_unique_within_parent_and_checked_by_db(pool: PgPool) {
         "{err:?}"
     );
 
-    // Lớp chặn cuối ở DB: mã chữ thường / rỗng, loại không hợp lệ.
     for sql in [
         "INSERT INTO locations (code, name) VALUES ('kho03', 'x')",
         "INSERT INTO locations (code, name) VALUES ('', 'x')",
@@ -222,7 +216,6 @@ async fn codes_are_unique_within_parent_and_checked_by_db(pool: PgPool) {
             "{sql}: {err:?}"
         );
     }
-    // Tên cũ FINISHED_GOODS cũng bị chặn: zone_type dùng đúng bộ giá trị của item_type.
     for bad in ["KHAC", "FINISHED_GOODS"] {
         let err = sqlx::query("UPDATE warehouse_zones SET zone_type = $1 WHERE id = $2")
             .bind(bad)
@@ -237,7 +230,6 @@ async fn codes_are_unique_within_parent_and_checked_by_db(pool: PgPool) {
         );
     }
 
-    // Mọi giá trị của enum Rust đều qua CHECK (bắt lệch giữa ZoneType và migration).
     for t in [
         ZoneType::RawMaterial,
         ZoneType::Packaging,
@@ -263,7 +255,6 @@ async fn children_require_active_parents(pool: PgPool) {
     let zone = done(r.zone(kho.id, "NL", ZoneType::RawMaterial).await);
     let bin = done(r.bin(zone.id, "A-01").await);
 
-    // Kho tắt → không tạo được khu vực, cũng không tạo được vị trí trong khu vực của nó.
     r.set_location_active(kho.id, false).await;
     assert_eq!(
         r.zone(kho.id, "BB", ZoneType::Packaging).await,
@@ -271,7 +262,6 @@ async fn children_require_active_parents(pool: PgPool) {
     );
     assert_eq!(r.bin(zone.id, "A-02").await, ChildWrite::ParentInactive);
 
-    // Tắt khu vực rồi bật lại khi kho đang tắt → bị chặn; khu vực đang bật vẫn đổi tên được.
     let off = ZonePatch {
         is_active: Some(false),
         ..Default::default()
@@ -299,7 +289,6 @@ async fn children_require_active_parents(pool: PgPool) {
         r.zones.update(zone.id, on.clone(), "TEST").await.unwrap(),
         ChildWrite::ParentInactive
     );
-    // Vị trí đang tắt + cấp trên đang tắt → không bật lại được.
     done(
         r.bins
             .update(
@@ -328,7 +317,6 @@ async fn children_require_active_parents(pool: PgPool) {
         ChildWrite::ParentInactive
     );
 
-    // Bật kho → bật được khu vực → bật được vị trí, tạo được con.
     r.set_location_active(kho.id, true).await;
     assert!(done(r.zones.update(zone.id, on, "TEST").await.unwrap()).is_active);
     done(
@@ -369,7 +357,6 @@ async fn usable_follows_parents_without_touching_child_flags(pool: PgPool) {
     let b1 = done(r.bin(zone.id, "A-01").await);
     let b2 = done(r.bin(zone.id, "A-02").await);
     done(r.bin(other_zone.id, "A-01").await);
-    // A-02 bị tắt riêng (vd kệ hỏng).
     done(
         r.bins
             .update(
@@ -405,7 +392,6 @@ async fn usable_follows_parents_without_touching_child_flags(pool: PgPool) {
         ["KHO01/A-01", "KHO02/A-01"]
     );
 
-    // Tắt kho: cờ của con giữ nguyên, nhưng không còn dùng được.
     r.set_location_active(kho.id, false).await;
     let z = r.zones.find(zone.id).await.unwrap().unwrap();
     assert_eq!(
@@ -456,7 +442,6 @@ async fn usable_follows_parents_without_touching_child_flags(pool: PgPool) {
         ["KHO01"]
     );
 
-    // Bật lại kho: A-01 dùng lại được, A-02 (tắt riêng) vẫn tắt.
     r.set_location_active(kho.id, true).await;
     assert_eq!(
         usable_codes(bin_filter()).await,
@@ -484,7 +469,6 @@ async fn delete_only_when_empty_and_unreferenced(pool: PgPool) {
         WarehouseDeletion::HasChildren(2)
     );
 
-    // Giả lập bảng tồn kho sau này: khoá ngoại RESTRICT trỏ tới vị trí.
     sqlx::query(
         "CREATE TABLE demo_stock (id uuid PRIMARY KEY DEFAULT uuidv7(), \
          bin_id uuid NOT NULL REFERENCES storage_bins (id) ON DELETE RESTRICT)",
@@ -536,7 +520,6 @@ async fn delete_only_when_empty_and_unreferenced(pool: PgPool) {
         WarehouseDeletion::NotFound
     );
 
-    // Mã kho dùng lại được (bản cũ chưa từng được dùng nên không có gì để truy xuất).
     r.location("KHO01").await;
 }
 
@@ -636,7 +619,6 @@ async fn lists_filter_search_and_sort(pool: PgPool) {
     })
     .await;
     assert_eq!(codes(raw.items), ["KHO01/NL"]);
-    // Tìm theo tên, không phân biệt hoa thường.
     let found = list(ZoneFilter {
         q: Some("khu tp".into()),
         ..zone_filter()
@@ -644,7 +626,6 @@ async fn lists_filter_search_and_sort(pool: PgPool) {
     .await;
     assert_eq!(found.total, 2);
 
-    // Vị trí: lọc theo kho / khu vực, sắp theo mã kho rồi mã vị trí, phân trang.
     let bins = r
         .bins
         .list(

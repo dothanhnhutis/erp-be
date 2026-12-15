@@ -1,6 +1,3 @@
-//! Phiếu nhập kho: nháp → ghi sổ (lô + tồn + giá vốn + số đã nhận của PO) → huỷ (đảo bút toán).
-//! Kèm file hoá đơn (PDF / ảnh, bucket private) như COA.
-
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -88,7 +85,6 @@ pub const UNIT_COST_REQUIRED: &str =
 pub const VENDOR_LOT_BOTH: &str = "Chọn lô NCC có sẵn (vendor_lot_id) hoặc khai báo lô NCC mới \
      (new_vendor_lot), không gửi cả hai";
 pub const INVALID_PACKAGE_COUNT: &str = "Số thùng phải từ 1 đến 1000";
-/// Lượng không chia được thành ngần ấy thùng (dòng phiếu nhập / tồn đầu kỳ).
 pub(crate) const PACKAGE_SPLIT_FAILED: &str =
     "lượng quá nhỏ để chia thành ngần ấy thùng (mỗi thùng phải từ 0,000001 đơn vị chính)";
 pub const INVALID_EXTRA_COST: &str =
@@ -113,19 +109,15 @@ pub const INVOICE_FILE_TOO_LARGE: &str = "File hoá đơn tối đa 20 MB";
 pub const INVOICE_FILE_UNSUPPORTED: &str = "File hoá đơn chỉ nhận PDF hoặc ảnh JPG, PNG, WebP";
 const STORAGE_FAILED: &str = "Không lưu được file, vui lòng thử lại sau";
 
-/// Đồng hồ client lệch vài phút vẫn nhận (thời điểm nhận "bây giờ" gửi từ máy client).
 const CLOCK_SKEW_MINUTES: i64 = 5;
 
-/// Khớp cột `received_qty NUMERIC(15, 3)`.
 const QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 3,
     int_digits: 12,
     allow_zero: false,
 };
-/// Thành tiền dòng `NUMERIC(15, 2)`.
 const LINE_AMOUNT_INT_DIGITS: u32 = 13;
 
-/// Thao tác đang làm — chọn thông báo khi trạng thái phiếu không cho phép.
 #[derive(Debug, Clone, Copy)]
 enum Op {
     Update,
@@ -288,7 +280,6 @@ pub(crate) fn package_count(value: i32) -> Result<i32, AppError> {
     }
 }
 
-/// `round(qty × giá, 2)` phải vừa `NUMERIC(15, 2)`. Nhân tràn `Decimal` cũng là quá lớn.
 fn check_line_amount(qty: Decimal, cost: Decimal) -> Result<(), AppError> {
     match qty.checked_mul(cost) {
         Some(v) if v.round_dp(2) < ten_pow(LINE_AMOUNT_INT_DIGITS) => Ok(()),
@@ -474,7 +465,6 @@ where
                 receiving_bin_ids,
             })
         };
-        // Loại tiền vắng + điền sẵn → repo lấy theo PO; không điền sẵn → VND.
         let currency = req.currency.or(prefill.is_none().then_some(Currency::Vnd));
         let exchange_rate = rate(req.exchange_rate)?;
         match (currency, exchange_rate) {
@@ -517,7 +507,6 @@ where
                 .map(new_line)
                 .collect::<Result<_, _>>()?,
         };
-        // Phiếu mới không có trạng thái cũ → không bao giờ `WrongStatus`.
         let detail = map_write(
             self.repo.create(receipt, &actor.audit_id()).await?,
             Op::Update,
@@ -530,7 +519,6 @@ where
         Ok(detail.into())
     }
 
-    /// Nháp: mọi trường. Đã ghi sổ: chỉ hoá đơn, phiếu giao hàng, ghi chú.
     pub async fn update(
         &self,
         _granted: Granted<GoodsReceiptUpdate>,
@@ -577,7 +565,6 @@ where
         Ok(detail.into())
     }
 
-    /// Chỉ phiếu nháp; xoá kèm các dòng và file hoá đơn.
     pub async fn delete(
         &self,
         _granted: Granted<GoodsReceiptDelete>,
@@ -674,7 +661,6 @@ where
         Ok(())
     }
 
-    /// DRAFT → POSTED: tạo lô, ghi tồn + giá vốn, cộng số đã nhận vào PO.
     pub async fn post(
         &self,
         _granted: Granted<GoodsReceiptPost>,
@@ -690,7 +676,6 @@ where
         Ok(detail.into())
     }
 
-    /// POSTED → CANCELLED: đảo bút toán (lô phải còn nguyên ở vị trí nhận), trừ lại số đã nhận.
     pub async fn cancel(
         &self,
         _granted: Granted<GoodsReceiptPost>,
@@ -711,7 +696,6 @@ where
         Ok(detail.into())
     }
 
-    /// `PUT /goods-receipts/{id}/invoice-file`: gắn file hoá đơn mới (thay file cũ).
     pub async fn upload_invoice_file(
         &self,
         _granted: Granted<GoodsReceiptUpdate>,
@@ -771,7 +755,6 @@ where
         }
     }
 
-    /// `DELETE /goods-receipts/{id}/invoice-file`
     pub async fn remove_invoice_file(
         &self,
         _granted: Granted<GoodsReceiptUpdate>,
@@ -786,7 +769,6 @@ where
         Ok(detail.into())
     }
 
-    /// `GET /goods-receipts/{id}/invoice-file`: URL ký sống [`DOWNLOAD_TTL`].
     pub async fn download_invoice_file(
         &self,
         _granted: Granted<GoodsReceiptView>,
@@ -815,7 +797,6 @@ where
         Ok(url.into())
     }
 
-    /// Xoá object vừa upload nhưng không dùng được (best-effort; lỗi chỉ ghi log).
     async fn discard(&self, key: &str) {
         if let Err(e) = self.storage.delete_private(&[key.to_owned()]).await {
             tracing::warn!(%key, "không xoá được file hoá đơn mồ côi: {e}");
@@ -848,7 +829,6 @@ mod tests {
 
     use super::*;
 
-    /// Ghi lại dữ liệu nhận được; mọi thao tác trả `result` (mặc định `NotFound`).
     #[derive(Default)]
     struct FakeReceipts {
         created: Mutex<Vec<NewGoodsReceipt>>,
@@ -1235,7 +1215,6 @@ mod tests {
                 })),
             )
             .await;
-        // USD + điền sẵn mà không có tỉ giá: repo lấy tỉ giá chung của các PO.
         let _ = svc
             .create(
                 grant(),
@@ -1447,7 +1426,6 @@ mod tests {
         assert_eq!(validation(err), INVOICE_FILE_UNSUPPORTED);
         assert!(svc.storage.put.lock().unwrap().is_empty());
 
-        // Phiếu không tồn tại: object đã upload bị xoá ngay.
         let err = svc
             .upload_invoice_file(
                 grant(),

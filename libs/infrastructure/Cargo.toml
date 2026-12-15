@@ -20,8 +20,8 @@ lettre.workspace = true
 thiserror.workspace = true
 aws-sdk-s3.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
 futures-lite.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
-reqwest.workspace = true

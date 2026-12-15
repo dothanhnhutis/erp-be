@@ -121,11 +121,8 @@ pub struct AppState {
     pub production_order_service: Arc<ProductionOrderService<PgProductionOrderRepo>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
     pub notification_service: Arc<NotificationSvc>,
-    /// Sổ kết nối SSE của instance này (nhận tín hiệu từ kênh Redis `erp:notifications`).
     pub notification_hub: NotificationHub,
-    /// `true` khi API đang tắt: các stream SSE đóng để graceful shutdown không bị treo.
     pub shutdown: watch::Receiver<bool>,
-    /// Bộ đếm cho middleware rate limit (bọc `ConnectionManager` → clone rẻ).
     pub rate_limiter: RedisRateLimiter,
 }
 
@@ -159,7 +156,6 @@ impl AppState {
             session: SessionConfig::from(config),
         }));
 
-        // Repo chỉ bọc PgPool (rẻ để clone) → mỗi service một instance.
         let public_urls = PublicUrls::new(&config.storage.public_base_url);
         let user_service = Arc::new(UserService::new(
             PgUserRepo::new(pg_pool.clone()),
@@ -267,7 +263,6 @@ impl AppState {
             PgNotificationRepo::new(pg_pool.clone()),
             RedisNotificationPublisher::new(redis_conn.clone()),
         ));
-        // Kết nối pub/sub riêng (không dùng chung `ConnectionManager`), tự kết nối lại.
         let signals =
             spawn_subscriber(&config.redis_url, shutdown.clone()).expect("REDIS_URL không hợp lệ");
         let notification_hub = NotificationHub::start(notification_service.clone(), signals);

@@ -1,10 +1,3 @@
-//! Ảnh (`/items/{id}/images`) và tài liệu (`/items/{id}/documents`) của hàng hoá.
-//!
-//! - Upload là `multipart/form-data`: field `file` + các field text (tài liệu). API gom field
-//!   text thành JSON object (bỏ field rỗng) rồi deserialize vào [`CreateItemDocumentRequest`].
-//! - Ảnh: URL công khai (bucket public). Tài liệu: không có URL cố định, tải qua
-//!   `GET .../download` (URL ký sống vài phút).
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::item_file::{DocType, ItemDocumentRecord, ItemImageRecord, ItemImageRef},
@@ -25,12 +18,9 @@ use crate::{
 
 pub const DOCUMENT_TITLE_MAX_CHARS: usize = 255;
 
-/// Ảnh chính trong danh sách / chi tiết hàng hoá.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ItemImageUrls {
-    /// Cạnh dài tối đa 1600 px.
     pub url: String,
-    /// Cạnh dài tối đa 400 px.
     pub thumbnail_url: String,
 }
 
@@ -45,7 +35,6 @@ impl ItemImageUrls {
 
 #[derive(Debug, Serialize)]
 pub struct ItemImageResponse {
-    /// Id file (dùng trong `/images/{image_id}`).
     pub id: Uuid,
     #[serde(flatten)]
     pub urls: ItemImageUrls,
@@ -75,15 +64,12 @@ impl ItemImageResponse {
     }
 }
 
-/// Các field text của `POST /items/{id}/documents` (multipart).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateItemDocumentRequest {
     pub doc_type: DocType,
-    /// Mặc định = tên file (bỏ đuôi).
     #[validate(length(max = 255, message = "Tiêu đề tối đa 255 ký tự"))]
     pub title: Option<String>,
-    /// NCC / nhà sản xuất cấp tài liệu; bỏ trống = tài liệu nội bộ.
     pub vendor_id: Option<Uuid>,
     #[validate(length(max = 50, message = "Phiên bản tối đa 50 ký tự"))]
     pub version: Option<String>,
@@ -93,7 +79,6 @@ pub struct CreateItemDocumentRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /items/{id}/documents/{document_id}`. Text: `""` = xoá. `vendor_id`, ngày: `null` = xoá.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateItemDocumentRequest {
@@ -112,13 +97,11 @@ pub struct UpdateItemDocumentRequest {
     pub notes: Option<String>,
 }
 
-/// `GET /items/{id}/documents?doc_type=&vendor_id=&current_only=`
 #[derive(Debug, Default, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ItemDocumentListQuery {
     pub doc_type: Option<DocType>,
     pub vendor_id: Option<Uuid>,
-    /// `true` = chỉ bản hiện hành.
     pub current_only: Option<bool>,
 }
 
@@ -142,15 +125,11 @@ pub struct ItemDocumentResponse {
     pub issued_on: Option<NaiveDate>,
     pub expires_on: Option<NaiveDate>,
     pub notes: Option<String>,
-    /// Tên file khi tải về.
     pub original_name: String,
     pub mime_type: String,
     pub size: i64,
     pub uploaded_by: UserRefResponse,
-    /// MSDS / TDS / COMPOSITION / SPECIFICATION: bản mới nhất của nhóm (loại, NCC).
-    /// CERTIFICATE / OTHER: luôn `true`.
     pub is_current: bool,
-    /// `expires_on` đã qua (giờ Việt Nam).
     pub is_expired: bool,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -181,8 +160,6 @@ impl From<ItemDocumentRecord> for ItemDocumentResponse {
     }
 }
 
-/// `GET /items/{id}/documents/{document_id}/download`: mở `url` trong tab mới (PDF xem ngay,
-/// Word tải về) trước `expires_at`.
 #[derive(Debug, Serialize)]
 pub struct DocumentDownloadResponse {
     pub url: String,

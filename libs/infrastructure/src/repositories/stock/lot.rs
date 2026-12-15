@@ -1,6 +1,3 @@
-//! Lô nội bộ: danh sách, chi tiết (tồn theo vị trí + hồ sơ QC), gắn / gỡ lô NCC, duyệt / loại /
-//! tạm giữ (QC).
-
 use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -58,9 +55,6 @@ impl PgLotRepo {
     }
 }
 
-/// Lô + hàng + lô NCC + người duyệt / loại + tổng tồn (`stk`) + chứng từ tạo ra lô (phiếu nhập
-/// `gr`, hoặc phiếu tồn đầu kỳ `ob`: ưu tiên phiếu chưa huỷ — mã lô của phiếu đã huỷ được
-/// phiếu sau dùng lại).
 const LOT_FROM: &str = "FROM lots l \
      JOIN items i ON i.id = l.item_id \
      JOIN uoms bu ON bu.id = i.base_uom_id \
@@ -105,6 +99,7 @@ static SELECT_LOTS: LazyLock<String> = LazyLock::new(|| {
               WHEN ob.id IS NOT NULL THEN 'OPENING' END AS source_kind, \
          COALESCE(gr.id, pr.id, ob.id) AS source_id, \
          COALESCE(gr.gr_number, pr.receipt_number, ob.opening_number) AS source_number, \
+         CASE WHEN gr.id IS NULL THEN pr.production_order_id END AS source_order_id, \
          {ITEM_COLUMNS} {LOT_FROM}"
     )
 });
@@ -165,6 +160,7 @@ struct LotRow {
     source_kind: Option<String>,
     source_id: Option<Uuid>,
     source_number: Option<String>,
+    source_order_id: Option<Uuid>,
     #[sqlx(flatten)]
     item: ItemCols,
 }
@@ -198,6 +194,7 @@ impl TryFrom<LotRow> for LotRecord {
                 kind: StockDocKind::from_str(&kind)?,
                 id,
                 number,
+                production_order_id: r.source_order_id,
             }),
             _ => None,
         };
@@ -242,8 +239,6 @@ const SELECT_EVENTS: &str = "SELECT e.id, e.from_status, e.to_status, e.notes, e
      FROM lot_status_events e LEFT JOIN users u ON u.id = e.created_by \
      WHERE e.lot_id = $1 ORDER BY e.created_at, e.id";
 
-/// Lô cần cho QC, khoá `FOR UPDATE` (lô NCC khoá riêng: không khoá được phía NULL của LEFT JOIN).
-/// Lô tự sản xuất: không cần lô NCC / COA, hạn dùng của chính lô.
 static LOCK_FOR_QC: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT l.status, l.vendor_lot_id, i.is_lot_managed, \
@@ -253,7 +248,6 @@ static LOCK_FOR_QC: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Lô NCC khoá `FOR SHARE`: COA / hạn không bị gỡ / sửa giữa lúc kiểm và lúc duyệt.
 static LOCK_VENDOR_LOT: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT coa_file_id IS NOT NULL, expiry_date, expiry_date_precision, \
@@ -262,9 +256,6 @@ static LOCK_VENDOR_LOT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Đổi trạng thái + người / thời điểm của lần duyệt / loại gần nhất (`$3` = người, `$4` = ghi chú).
-/// Tạm giữ giữ nguyên thông tin lần duyệt / loại trước (CHECK chỉ đòi có khi đang ở trạng thái đó).
-/// Duyệt đặt lại ngày kiểm lại (`$5`, NULL = không có); loại / tạm giữ giữ nguyên.
 const SET_STATUS: &str = r#"
     UPDATE lots
     SET status = $2::VARCHAR,
@@ -284,7 +275,6 @@ struct EventRow {
     to_status: String,
     notes: Option<String>,
     created_at: DateTime<Utc>,
-    /// NULL = hệ thống.
     user_id: Option<Uuid>,
     username: Option<String>,
     email: Option<String>,
@@ -390,7 +380,6 @@ fn lot_order_by(f: &LotFilter) -> String {
     )
 }
 
-/// Các lô theo id (thứ tự tuỳ ý; id không tồn tại bị bỏ qua).
 pub(crate) async fn fetch_lots(
     conn: &mut PgConnection,
     ids: &[Uuid],
@@ -456,7 +445,6 @@ pub(crate) async fn fetch_detail(
     }))
 }
 
-/// Trạng thái, lô NCC đang gắn, hàng, NCC của phiếu nhập, có phải lô tự sản xuất, đã gia hạn HSD.
 type VendorLotTarget = (String, Option<Uuid>, Uuid, Option<Uuid>, bool, bool);
 
 impl LotRepo for PgLotRepo {
@@ -530,7 +518,6 @@ impl LotRepo for PgLotRepo {
         actor: &str,
     ) -> Result<LotWrite<LotDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // NCC của phiếu nhập tạo ra lô (nếu có): lô NCC có NCC thì phải trùng.
         let current: Option<VendorLotTarget> = sqlx::query_as(
             "SELECT l.status, l.vendor_lot_id, l.item_id, gr.vendor_id, \
                     l.production_order_id IS NOT NULL, l.expiry_extended \
@@ -562,7 +549,6 @@ impl LotRepo for PgLotRepo {
                 return Ok(LotWrite::QcDone);
             }
             if let Some(vendor_lot_id) = vendor_lot_id {
-                // Khoá `FOR SHARE`: lô NCC không bị xoá giữa lúc kiểm tra và lúc ghi.
                 let target: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
                     "SELECT item_id, vendor_id FROM vendor_lots WHERE id = $1 FOR SHARE",
                 )
@@ -628,7 +614,6 @@ impl LotRepo for PgLotRepo {
         {
             return Ok(LotQcWrite::Expired(expiry));
         }
-        // Lô mua về đã gia hạn: HSD của lô (đã xét ở trên) thay HSD của lô NCC.
         if action == QcAction::Release && !produced {
             let vendor_lot: Option<(bool, Option<NaiveDate>, Option<String>, bool)> =
                 match vendor_lot_id {

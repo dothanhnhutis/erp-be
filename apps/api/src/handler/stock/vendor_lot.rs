@@ -1,6 +1,3 @@
-//! Lô NCC + COA. Thứ tự extractor: `Require<P>` trước path/body → thiếu quyền nhận 403 trước
-//! 400/422; `Multipart` đọc body nên luôn đứng cuối.
-
 use application::{
     dto::stock::{CreateVendorLotRequest, UpdateVendorLotRequest, VendorLotListQuery},
     errors::AppError,
@@ -28,7 +25,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /vendor-lots?page=&page_size=&q=&item_id=&vendor_id=&has_coa=&expired=&sort=`
 pub async fn list_vendor_lots_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -37,7 +33,6 @@ pub async fn list_vendor_lots_handler(
     Ok(Json(state.vendor_lot_service.list(granted, query).await?))
 }
 
-/// `GET /vendor-lots/{id}`
 pub async fn get_vendor_lot_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -46,7 +41,6 @@ pub async fn get_vendor_lot_handler(
     Ok(Json(state.vendor_lot_service.get(granted, id).await?))
 }
 
-/// `POST /vendor-lots` → 201. Ngày `YYYY-MM-DD` hoặc `YYYY-MM`; trùng (hàng, NCC, số lô) → 409.
 pub async fn create_vendor_lot_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -60,7 +54,6 @@ pub async fn create_vendor_lot_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /vendor-lots/{id}` — hàng hoá và NCC không đổi được.
 pub async fn update_vendor_lot_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -76,7 +69,6 @@ pub async fn update_vendor_lot_handler(
     ))
 }
 
-/// `DELETE /vendor-lots/{id}` → 204; đã được dùng → 409.
 pub async fn delete_vendor_lot_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -87,8 +79,6 @@ pub async fn delete_vendor_lot_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `PUT /vendor-lots/{id}/coa` — multipart, field `file` (PDF hoặc ảnh JPG / PNG / WebP, tối đa
-/// 20 MB). Ảnh được mã hoá lại JPEG. COA cũ (nếu có) bị thay.
 pub async fn upload_coa_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -108,7 +98,6 @@ pub async fn upload_coa_handler(
     ))
 }
 
-/// `DELETE /vendor-lots/{id}/coa` → lô NCC sau khi gỡ.
 pub async fn remove_coa_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -123,7 +112,6 @@ pub async fn remove_coa_handler(
     ))
 }
 
-/// `GET /vendor-lots/{id}/coa` → `{url, expires_at}`: link tải 5 phút.
 pub async fn download_coa_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

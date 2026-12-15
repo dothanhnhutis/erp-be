@@ -1,13 +1,3 @@
-//! Sản xuất: công thức (BOM), lệnh sản xuất, giữ hàng, nhập thành phẩm, trả vật tư thừa.
-//!
-//! - Hai loại sản xuất ([`ProductionType`]) dùng chung bảng: PHA CHẾ (có pha, ra bán thành phẩm /
-//!   thành phẩm dạng khối) và CHIẾT RÓT – ĐÓNG GÓI (không pha, bán thành phẩm + bao bì →
-//!   thành phẩm).
-//! - Định mức của lệnh = định mức BOM × lượng lệnh / (lượng quy chiếu × hiệu suất mẻ), chia
-//!   (1 − hao hụt) từng dòng, làm tròn LÊN ([`material_requirement`]).
-//! - Hạn dùng lô ra ([`output_expiry`]): NSX + số tháng hạn dùng của hàng; chiết rót không vượt
-//!   hạn sớm nhất của lô bán thành phẩm đã dùng.
-
 use chrono::{DateTime, Months, NaiveDate, Utc};
 use rust_decimal::{Decimal, RoundingStrategy};
 use uuid::Uuid;
@@ -22,18 +12,12 @@ use crate::{
     errors::DomainError,
 };
 
-/// Số chữ số thập phân của lượng theo đơn vị chính (`NUMERIC(18, 6)`).
 pub const BASE_QTY_SCALE: u32 = 6;
 
-// ---------------------------------------------------------------- loại / trạng thái
-
-/// Loại sản xuất (khớp CHECK `chk_boms_production_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProductionType {
-    /// Pha chế: chia pha; ra bán thành phẩm hoặc thành phẩm bán dạng khối.
     Compounding,
-    /// Chiết rót – đóng gói: không pha; bán thành phẩm + bao bì → thành phẩm.
     Packaging,
 }
 
@@ -47,7 +31,6 @@ impl ProductionType {
         }
     }
 
-    /// Loại hàng ra được phép.
     pub fn allows_output(self, t: ItemType) -> bool {
         match self {
             ProductionType::Compounding => {
@@ -57,7 +40,6 @@ impl ProductionType {
         }
     }
 
-    /// Loại thành phần được phép.
     pub fn allows_component(self, t: ItemType) -> bool {
         match self {
             ProductionType::Compounding => matches!(
@@ -70,7 +52,6 @@ impl ProductionType {
         }
     }
 
-    /// Pha chế bắt buộc chia pha; chiết rót không có pha.
     pub fn has_phases(self) -> bool {
         self == ProductionType::Compounding
     }
@@ -86,15 +67,11 @@ impl std::str::FromStr for ProductionType {
     }
 }
 
-/// Trạng thái công thức (khớp CHECK `chk_boms_status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BomStatus {
-    /// Nháp (có thể đã gửi duyệt): sửa được.
     Draft,
-    /// Đã duyệt, dùng được cho lệnh SX trong khoảng hiệu lực.
     Active,
-    /// Ngưng dùng.
     Obsolete,
 }
 
@@ -120,17 +97,12 @@ impl std::str::FromStr for BomStatus {
     }
 }
 
-/// Trạng thái lệnh sản xuất (khớp CHECK `chk_production_orders_status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProductionOrderStatus {
-    /// Nháp: sửa / xoá được.
     Draft,
-    /// Đã phát: chụp định mức, giữ hàng; chờ xuất nguyên vật liệu.
     Released,
-    /// Đã xuất nguyên vật liệu.
     InProgress,
-    /// Đã nhập lô ra.
     Completed,
     Cancelled,
 }
@@ -154,7 +126,6 @@ impl ProductionOrderStatus {
         }
     }
 
-    /// Đang sản xuất: giữ hàng, xuất / trả nguyên vật liệu được.
     pub fn is_open(self) -> bool {
         matches!(
             self,
@@ -173,14 +144,11 @@ impl std::str::FromStr for ProductionOrderStatus {
     }
 }
 
-/// Trạng thái dòng giữ hàng (khớp CHECK `chk_stock_reservations_status`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReservationStatus {
     Active,
-    /// Đã xuất hết phần giữ.
     Consumed,
-    /// Đã nhả (huỷ / hoàn thành lệnh, hoặc người dùng bỏ giữ).
     Released,
 }
 
@@ -210,9 +178,6 @@ impl std::str::FromStr for ReservationStatus {
     }
 }
 
-// ---------------------------------------------------------------- BOM
-
-/// Công thức rút gọn (trong lệnh SX).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BomRef {
     pub id: Uuid,
@@ -223,32 +188,26 @@ pub struct BomRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BomRecord {
     pub id: Uuid,
-    /// Hàng ra.
     pub item: ItemRef,
     pub production_type: ProductionType,
     pub version: i32,
-    /// Lượng quy chiếu: định mức các dòng tính cho lượng này.
     pub output_qty: Decimal,
     pub uom_id: Uuid,
     pub uom_code: String,
     pub uom_name: String,
     pub conversion_factor: Decimal,
     pub output_qty_base: Decimal,
-    /// Hiệu suất mẻ (0, 1].
     pub yield_rate: Decimal,
     pub status: BomStatus,
-    /// Hiệu lực `[from, to)`; `to` = `None` là không hạn.
     pub effective_from: NaiveDate,
     pub effective_to: Option<NaiveDate>,
     pub notes: Option<String>,
     pub line_count: u64,
     pub created_by: UserRef,
-    /// Nháp đã gửi duyệt.
     pub submitted_by: Option<UserRef>,
     pub submitted_at: Option<DateTime<Utc>>,
     pub approved_by: Option<UserRef>,
     pub approved_at: Option<DateTime<Utc>>,
-    /// Lý do trả lại gần nhất.
     pub review_notes: Option<String>,
     pub obsoleted_by: Option<UserRef>,
     pub obsoleted_at: Option<DateTime<Utc>>,
@@ -269,10 +228,8 @@ pub struct BomPhaseRecord {
 pub struct BomLineRecord {
     pub id: Uuid,
     pub line_no: i32,
-    /// Mã pha (pha chế).
     pub phase_code: Option<String>,
     pub component: ItemRef,
-    /// `false` = hàng không quản lý tồn (nước RO): không giữ / xuất kho, chỉ ghi lượng dùng.
     pub is_stock_tracked: bool,
     pub uom_id: Uuid,
     pub uom_code: String,
@@ -287,73 +244,38 @@ pub struct BomLineRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BomDetail {
     pub bom: BomRecord,
-    /// Theo `seq`.
     pub phases: Vec<BomPhaseRecord>,
-    /// Theo pha rồi `line_no`.
     pub lines: Vec<BomLineRecord>,
 }
 
-/// Vì sao nội dung công thức không hợp lệ. `line` = thứ tự dòng trong request (từ 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BomProblem {
-    /// Hàng ra không tồn tại.
     ItemNotFound,
-    /// Hàng ra đang tắt hoặc không quản lý tồn kho.
     ItemNotUsable,
-    /// Loại sản xuất không ra được loại hàng này.
     OutputTypeNotAllowed(ItemType),
-    /// Đơn vị của lượng quy chiếu không dùng được cho hàng ra.
     UomNotUsable,
     FactorTooPrecise,
     NoLines,
-    /// Chiết rót không có pha.
     PhasesNotAllowed,
-    /// Hai pha trùng mã.
     DuplicatePhaseCode(String),
-    /// Pha chế: dòng chưa gắn pha.
-    PhaseRequired {
-        line: i32,
-    },
-    /// Dòng gắn mã pha không có trong công thức.
-    PhaseNotFound {
-        line: i32,
-        code: String,
-    },
-    /// Pha không có dòng nào.
+    PhaseRequired { line: i32 },
+    PhaseNotFound { line: i32, code: String },
     EmptyPhase(String),
-    ComponentNotFound {
-        line: i32,
-    },
-    ComponentInactive {
-        line: i32,
-    },
-    /// Loại sản xuất không dùng loại hàng này làm thành phần.
-    ComponentTypeNotAllowed {
-        line: i32,
-        item_type: ItemType,
-    },
-    /// Thành phần chính là hàng ra.
-    ComponentIsOutput {
-        line: i32,
-    },
-    LineUomNotUsable {
-        line: i32,
-    },
-    LineFactorTooPrecise {
-        line: i32,
-    },
-    /// Chiết rót phải có ít nhất một dòng bán thành phẩm.
+    ComponentNotFound { line: i32 },
+    ComponentInactive { line: i32 },
+    ComponentTypeNotAllowed { line: i32, item_type: ItemType },
+    ComponentIsOutput { line: i32 },
+    LineUomNotUsable { line: i32 },
+    LineFactorTooPrecise { line: i32 },
     NoSemiFinished,
 }
 
-/// Một dòng để kiểm cấu trúc: mã pha + loại hàng thành phần (đã tra).
 #[derive(Debug, Clone, Copy)]
 pub struct StructureLine<'a> {
     pub phase_code: Option<&'a str>,
     pub component_type: ItemType,
 }
 
-/// Luật pha / thành phần theo loại sản xuất (không tra DB). Trả mọi lỗi một lần.
 pub fn check_bom_structure(
     production_type: ProductionType,
     phase_codes: &[&str],
@@ -412,19 +334,12 @@ pub fn check_bom_structure(
     problems
 }
 
-// ---------------------------------------------------------------- định mức của lệnh
-
-/// Định mức một dòng cho lượng lệnh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Requirement {
-    /// Chưa tính hao hụt (làm tròn 6 chữ số).
     pub standard_qty_base: Decimal,
-    /// Lượng cần xuất: chia hiệu suất mẻ và (1 − hao hụt), làm tròn LÊN 6 chữ số; hàng đếm theo
-    /// cái (đơn vị chính COUNT / PACK) làm tròn lên số nguyên.
     pub required_qty_base: Decimal,
 }
 
-/// `line_qty_base` = định mức BOM cho `output_qty_base` đơn vị ra.
 pub fn material_requirement(
     line_qty_base: Decimal,
     output_qty_base: Decimal,
@@ -446,11 +361,6 @@ pub fn material_requirement(
     }
 }
 
-/// Hạn dùng lô ra.
-///
-/// - Pha chế: NSX + `shelf_life_months` (không khai số tháng → không có hạn).
-/// - Chiết rót: như trên nhưng không vượt hạn sớm nhất của các lô bán thành phẩm đã dùng
-///   (không khai số tháng → lấy luôn hạn đó).
 pub fn output_expiry(
     production_type: ProductionType,
     mfg_date: NaiveDate,
@@ -470,19 +380,14 @@ pub fn output_expiry(
     }
 }
 
-/// Lệch đối chiếu bao bì: xuất ròng (đã trừ phần trả lại) − dùng − hỏng. Khác 0 phải có ghi chú.
 pub fn packaging_variance(net_issued: Decimal, used: Decimal, damaged: Decimal) -> Decimal {
     (net_issued - used - damaged).normalize()
 }
 
-/// Lượng chứng từ (3 chữ số) có quy được đúng về đơn vị chính không.
 pub fn fits_line_scale(qty: Decimal) -> bool {
     qty.normalize().scale() <= LINE_QTY_SCALE
 }
 
-// ---------------------------------------------------------------- lệnh sản xuất
-
-/// Lệnh SX rút gọn (trên phiếu xuất, lô).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductionOrderRef {
     pub id: Uuid,
@@ -493,14 +398,11 @@ pub struct ProductionOrderRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductionOrderRecord {
     pub id: Uuid,
-    /// Vd `MO2612-0001`.
     pub order_number: String,
     pub production_type: ProductionType,
     pub item: ItemRef,
     pub bom: BomRef,
-    /// Số lô ra (thành mã lô khi nhập kho).
     pub batch_no: String,
-    /// Số lô thị trường (in trên sản phẩm; nhiều mẻ dùng chung). Chép sang lô ra khi hoàn thành.
     pub market_lot_code: Option<String>,
     pub planned_qty: Decimal,
     pub uom_id: Uuid,
@@ -534,7 +436,6 @@ pub struct OrderPhaseRecord {
     pub instructions: Option<String>,
 }
 
-/// Định mức của lệnh + lượng đã xuất / trả (tính từ sổ kho) + phần đang giữ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderMaterialRecord {
     pub id: Uuid,
@@ -546,9 +447,7 @@ pub struct OrderMaterialRecord {
     pub standard_qty_base: Decimal,
     pub scrap_rate: Decimal,
     pub required_qty_base: Decimal,
-    /// Đã xuất (phiếu xuất đã ghi sổ, trừ phần đã huỷ).
     pub issued_qty_base: Decimal,
-    /// Đã trả về kho (phiếu trả chưa huỷ).
     pub returned_qty_base: Decimal,
     pub used_qty_base: Option<Decimal>,
     pub damaged_qty_base: Option<Decimal>,
@@ -560,7 +459,6 @@ impl OrderMaterialRecord {
         (self.issued_qty_base - self.returned_qty_base).normalize()
     }
 
-    /// Còn phải xuất (0 nếu đã đủ).
     pub fn remaining_qty_base(&self) -> Decimal {
         (self.required_qty_base - self.net_issued_qty_base())
             .max(Decimal::ZERO)
@@ -574,7 +472,6 @@ pub struct ReservationRecord {
     pub item: ItemRef,
     pub lot: LotSummary,
     pub bin: StockBinRef,
-    /// Phần còn giữ.
     pub qty_base: Decimal,
     pub status: ReservationStatus,
     pub created_by: UserRef,
@@ -582,7 +479,6 @@ pub struct ReservationRecord {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Phiếu xuất của lệnh (rút gọn).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderIssueRef {
     pub id: Uuid,
@@ -612,10 +508,8 @@ pub struct ProductionReturnLineRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductionReturnRecord {
     pub id: Uuid,
-    /// Vd `RT2612-0001`.
     pub return_number: String,
     pub returned_at: DateTime<Utc>,
-    /// Chỉ POSTED / CANCELLED (ghi sổ ngay khi lập).
     pub status: crate::entities::stock::StockDocStatus,
     pub notes: Option<String>,
     pub created_by: UserRef,
@@ -629,7 +523,6 @@ pub struct ProductionReturnRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductionReceiptRecord {
     pub id: Uuid,
-    /// Vd `PR2612-0001`.
     pub receipt_number: String,
     pub lot: LotSummary,
     pub mfg_date: Option<NaiveDate>,
@@ -650,29 +543,22 @@ pub struct ProductionReceiptRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductionOrderDetail {
     pub order: ProductionOrderRecord,
-    /// Chụp lúc phát lệnh (nháp: rỗng).
     pub phases: Vec<OrderPhaseRecord>,
     pub materials: Vec<OrderMaterialRecord>,
-    /// Đang giữ (ACTIVE).
     pub reservations: Vec<ReservationRecord>,
     pub issues: Vec<OrderIssueRef>,
     pub returns: Vec<ProductionReturnRecord>,
     pub receipt: Option<ProductionReceiptRecord>,
 }
 
-/// Tình hình nguyên vật liệu theo hàng (gộp các dòng định mức cùng hàng).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaterialShortage {
     pub item: ItemRef,
     pub is_lot_managed: bool,
     pub required_qty_base: Decimal,
-    /// Đã xuất ròng cho lệnh.
     pub issued_qty_base: Decimal,
-    /// Đang giữ cho lệnh.
     pub reserved_qty_base: Decimal,
-    /// Tồn còn dùng được chưa ai giữ (lô đã duyệt, còn hạn, vị trí bảo quản).
     pub available_qty_base: Decimal,
-    /// Thiếu thật: cần − đã xuất − đang giữ − (hàng chọn lô: tồn còn dùng được).
     pub short_qty_base: Decimal,
 }
 
@@ -731,7 +617,6 @@ mod tests {
             phase_code: phase,
             component_type: t,
         };
-        // Nước RO (không quản lý tồn, loại nguyên liệu) ở pha A và pha C.
         let ok = check_bom_structure(
             ProductionType::Compounding,
             &["A", "B", "C"],
@@ -798,22 +683,16 @@ mod tests {
 
     #[test]
     fn requirement_scales_by_order_yield_and_scrap() {
-        // Ví dụ của kế hoạch: BOM cho 1 hộp; lệnh 5.000 hộp.
-        // Bán thành phẩm 100 g = 0,1 kg, hao hụt 2 % → 5.000 × 0,1 / 0,98.
         let semi = material_requirement(d("0.1"), d("1"), d("5000"), d("1"), d("0.02"), false);
         assert_eq!(semi.standard_qty_base, d("500"));
         assert_eq!(semi.required_qty_base, d("510.204082"));
-        // Chai 1 cái, hao hụt 0,5 % → 5.025,13 → làm tròn lên 5.026 cái.
         let bottle = material_requirement(d("1"), d("1"), d("5000"), d("1"), d("0.005"), true);
         assert_eq!(bottle.required_qty_base, d("5026"));
-        // Hộp không hao hụt.
         let carton = material_requirement(d("1"), d("1"), d("5000"), d("1"), d("0"), true);
         assert_eq!(carton.required_qty_base, d("5000"));
-        // Thùng carton: công thức cho 24 hộp có 1 thùng; lệnh 5.000 hộp → 208,33 → 209 thùng.
         let case = material_requirement(d("1"), d("24"), d("5000"), d("1"), d("0"), true);
         assert_eq!(case.standard_qty_base, d("208.333333"));
         assert_eq!(case.required_qty_base, d("209"));
-        // Pha chế: mẻ hiệu suất 95 %, công thức cho 100 kg, lệnh 200 kg, 30 kg glycerin.
         let gly = material_requirement(d("30"), d("100"), d("200"), d("0.95"), d("0"), false);
         assert_eq!(gly.standard_qty_base, d("60"));
         assert_eq!(gly.required_qty_base, d("63.157895"));
@@ -830,7 +709,6 @@ mod tests {
             output_expiry(ProductionType::Compounding, mfg, None, &[]),
             None
         );
-        // Chiết rót: không vượt hạn lô bán thành phẩm sớm nhất.
         let semi = [day(2027, 6, 1), day(2027, 3, 15)];
         assert_eq!(
             output_expiry(ProductionType::Packaging, mfg, Some(36), &semi),
@@ -844,7 +722,6 @@ mod tests {
             output_expiry(ProductionType::Packaging, mfg, None, &semi),
             Some(day(2027, 3, 15))
         );
-        // 31/01 + 1 tháng → 28/02 (cuối tháng).
         assert_eq!(
             output_expiry(ProductionType::Compounding, day(2027, 1, 31), Some(1), &[]),
             Some(day(2027, 2, 28))

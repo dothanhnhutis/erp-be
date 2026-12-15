@@ -1,8 +1,3 @@
-//! Thùng + nhãn: tạo thùng khi ghi sổ tồn đầu kỳ (STT nối tiếp trong lô, chia lượng), huỷ phiếu
-//! → thùng VOID, chia lại trước lần in đầu, quét mã, in nhãn (lần đầu / in lại cần lý do, nhãn
-//! trạng thái QC theo trạng thái, nhãn vị trí), in đồng thời.
-//! Chạy: cargo test -p infrastructure --test packages  (cần DATABASE_URL)
-
 use chrono::NaiveDate;
 use domain::{
     entities::{
@@ -172,7 +167,6 @@ impl Fx {
         }
     }
 
-    /// `(mã thùng, lượng, trạng thái)` của lô theo STT.
     async fn summary(&self, lot: Uuid) -> Vec<(String, String, PackageStatus)> {
         self.packages
             .list_for_lot(lot)
@@ -238,7 +232,6 @@ async fn posting_creates_packages_and_cancel_voids_them(pool: PgPool) {
     let fx = Fx::new(pool).await;
     use PackageStatus::*;
 
-    // Hai dòng cùng mã lô → một lô, STT thùng nối tiếp theo thứ tự dòng.
     let ob = fx
         .posted(vec![
             fx.line(fx.tt, "100", Some("L-1"), Some(3)),
@@ -276,10 +269,8 @@ async fn posting_creates_packages_and_cancel_voids_them(pool: PgPool) {
         ]
         .map(Some)
     );
-    // Dòng không khai số thùng → không có thùng.
     assert!(fx.summary(lot_of(&ob, 2)).await.is_empty());
 
-    // Huỷ phiếu → thùng VOID; dùng lại mã lô → thùng mới tiếp STT, mã cũ không cấp lại.
     fx.cancel(ob.opening.id).await;
     let voided = fx.packages.list_for_lot(lot).await.unwrap().unwrap();
     assert!(voided.iter().all(|p| p.status == Void
@@ -296,7 +287,6 @@ async fn posting_creates_packages_and_cancel_voids_them(pool: PgPool) {
         s(&[("L-1-006", "50", Active), ("L-1-007", "50", Active)])
     );
 
-    // Lượng quá nhỏ để chia (0,001 g = 0,000001 kg thành 2 thùng) → từ chối dòng khi ghi sổ.
     let mut tiny = fx.line(fx.tt, "0.001", None, Some(2));
     tiny.uom_id = fx.g;
     assert_eq!(
@@ -339,7 +329,6 @@ async fn packages_are_replaceable_only_before_the_first_print(pool: PgPool) {
             .unwrap(),
         PackageWrite::Done(_)
     ));
-    // Thùng chưa in bị xoá hẳn → STT cấp lại từ 1.
     assert_eq!(
         fx.summary(lot).await,
         s(&[("L-2-001", "60", Active), ("L-2-002", "40", Active)])
@@ -358,7 +347,6 @@ async fn packages_are_replaceable_only_before_the_first_print(pool: PgPool) {
             .unwrap(),
         PackageWrite::NotFound
     );
-    // Huỷ phiếu: thùng (đã in) VOID không chặn, nhưng lô không còn lượng nhận.
     fx.cancel(ob.opening.id).await;
     assert_eq!(
         replace(PackagePlan::Count(2)).await.unwrap(),
@@ -382,7 +370,6 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
     let lot = lot_of(&ob, 0);
     let ids = fx.package_ids(lot).await;
 
-    // Nhãn thùng: lần đầu, dữ liệu đủ để in.
     let first = done(fx.print(LabelKind::Package, &ids[..2], None).await);
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|l| !l.is_reprint));
@@ -407,7 +394,6 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
     );
     assert_eq!(fx.print_rows().await, 2);
 
-    // In lại thiếu lý do → từ chối cả yêu cầu, không ghi gì.
     assert_eq!(
         fx.print(LabelKind::Package, &ids[1..], None).await,
         LabelWrite::ReasonRequired(vec!["L-3-002".into()])
@@ -436,7 +422,6 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
     );
     assert!(listed[1].last_printed_at.is_some());
 
-    // Nhãn trạng thái QC: đổi trạng thái → in lần đầu của trạng thái mới.
     done(fx.print(LabelKind::LotStatus, &[lot], None).await);
     assert_eq!(
         fx.print(LabelKind::LotStatus, &[lot], None).await,
@@ -462,7 +447,6 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
     assert_eq!(label.status_by.as_ref().unwrap().id, fx.user);
     assert!(label.status_at.is_some());
 
-    // Nhãn vị trí.
     let bin = done(fx.print(LabelKind::Bin, &[fx.a01], None).await);
     let LabelData::Bin(b) = &bin[0].data else {
         panic!("cần nhãn vị trí");
@@ -480,7 +464,6 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
         LabelWrite::ReasonRequired(vec!["K1/NL/A01".into()])
     );
 
-    // Id lạ / thùng đã huỷ.
     let ghost = Uuid::now_v7();
     assert_eq!(
         fx.print(LabelKind::Package, &[ids[0], ghost], None).await,
@@ -496,7 +479,6 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
         LabelWrite::PackagesVoid(vec!["L-3-001".into(), "L-3-002".into(), "L-3-003".into()])
     );
 
-    // Nhật ký in chỉ ghi thêm.
     let err = sqlx::query("DELETE FROM label_prints")
         .execute(&fx.pool)
         .await
@@ -556,7 +538,6 @@ async fn scanning_a_code_returns_the_package_and_its_lot(pool: PgPool) {
     );
     assert!(fx.packages.scan("L-5-009").await.unwrap().is_none());
 
-    // Quét mã bất kỳ: thùng → lô → vị trí `kho/khu/vị trí` → mã hàng.
     let Some(ScanTarget::Package(p)) = fx.packages.resolve("L-5-001").await.unwrap() else {
         panic!("mã thùng");
     };

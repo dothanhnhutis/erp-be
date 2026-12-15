@@ -1,28 +1,5 @@
--- ==========================================================
--- SẢN XUẤT: CÔNG THỨC (BOM) + LỆNH SẢN XUẤT + GIỮ HÀNG + NHẬP THÀNH PHẨM + TRẢ VẬT TƯ
---
--- - Hai loại sản xuất dùng chung bảng (production_type):
---     COMPOUNDING (pha chế): ra bán thành phẩm / thành phẩm dạng khối; mọi dòng thuộc một pha
---       (một chất có thể nằm ở nhiều pha).
---     PACKAGING (chiết rót – đóng gói): bán thành phẩm + bao bì → thành phẩm; không có pha.
--- - BOM: DRAFT → (gửi duyệt) → ACTIVE (người duyệt khác người tạo) → OBSOLETE. Chỉ BOM nháp
---   sửa được. Hai BOM ACTIVE của cùng một hàng không được chồng khoảng hiệu lực [from, to).
--- - Lệnh SX (`MO{YYMM}-0001`): DRAFT → RELEASED (chụp pha + định mức, giữ hàng) →
---   IN_PROGRESS (đã xuất NVL) → COMPLETED (nhập lô ra) | CANCELLED.
--- - Giữ hàng theo (lô, vị trí): stock_balances.reserved_qty_base do trigger cộng từ
---   stock_reservations ACTIVE; CHECK 0 ≤ giữ ≤ tồn → chứng từ khác lấy vào phần đã giữ bị DB
---   từ chối, kể cả khi ghi đồng thời.
--- - Xuất NVL = phiếu xuất PRODUCTION gắn lệnh (bỏ batch_ref); trả vật tư thừa = phiếu trả
---   (`RT{YYMM}-0001`, bút toán PRODUCTION_RETURN); nhập lô ra = phiếu nhập thành phẩm
---   (`PR{YYMM}-0001`, bút toán PRODUCTION_IN), một lần khi hoàn thành lệnh.
--- - Lô tự sản xuất mang NSX / HSD riêng (lots.mfg_date / expiry_date, độ chính xác ngày);
---   FEFO và cảnh báo dùng COALESCE(lô, lô NCC).
--- ==========================================================
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
--- ==========================================================
--- Hàng hoá: số tháng hạn dùng của hàng tự sản xuất.
--- ==========================================================
 ALTER TABLE items
 ADD COLUMN IF NOT EXISTS shelf_life_months INTEGER;
 
@@ -33,41 +10,35 @@ ADD CONSTRAINT chk_items_untracked_no_shelf_life CHECK (
     OR shelf_life_months IS NULL
 );
 
--- ==========================================================
--- CÔNG THỨC (BOM)
--- ==========================================================
--- Định mức tính cho `output_qty` đơn vị ra (lượng quy chiếu, vd "cho 24 hộp"). Lệnh SX nhân
--- theo lượng lệnh / (lượng quy chiếu × yield_rate), rồi chia (1 − scrap_rate) từng dòng.
 CREATE TABLE IF NOT EXISTS
     boms (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        item_id UUID NOT NULL, -- hàng ra
-        production_type VARCHAR(20) NOT NULL, -- COMPOUNDING | PACKAGING
-        version INTEGER NOT NULL, -- 1, 2, 3… theo hàng
+        item_id UUID NOT NULL,
+        production_type VARCHAR(20) NOT NULL,
+        version INTEGER NOT NULL,
         output_qty NUMERIC(15, 3) NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
         output_qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (output_qty * conversion_factor) STORED,
-        yield_rate NUMERIC(5, 4) NOT NULL DEFAULT 1, -- hiệu suất mẻ (0, 1]
-        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT', -- DRAFT | ACTIVE | OBSOLETE
+        yield_rate NUMERIC(5, 4) NOT NULL DEFAULT 1,
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         effective_from DATE NOT NULL,
-        effective_to DATE, -- NULL = không hạn; hiệu lực [from, to)
+        effective_to DATE,
         notes TEXT,
         created_by UUID NOT NULL,
-        submitted_at TIMESTAMPTZ (3), -- nháp đã gửi duyệt
+        submitted_at TIMESTAMPTZ (3),
         submitted_by UUID,
         approved_at TIMESTAMPTZ (3),
         approved_by UUID,
-        review_notes VARCHAR(1000), -- lý do trả lại gần nhất
+        review_notes VARCHAR(1000),
         obsoleted_at TIMESTAMPTZ (3),
         obsoleted_by UUID,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         CONSTRAINT pk_boms PRIMARY KEY (id),
         CONSTRAINT uq_boms_item_id_version UNIQUE (item_id, version),
-        -- Để khoá ngoại (bom_id, item_id) của lệnh SX ép BOM đúng hàng ra.
         CONSTRAINT uq_boms_id_item_id UNIQUE (id, item_id),
         CONSTRAINT chk_boms_production_type CHECK (production_type IN ('COMPOUNDING', 'PACKAGING')),
         CONSTRAINT chk_boms_version CHECK (version > 0),
@@ -93,7 +64,6 @@ CREATE TABLE IF NOT EXISTS
             (approved_at IS NULL) = (approved_by IS NULL)
             AND (status = 'DRAFT') = (approved_at IS NULL)
         ),
-        -- Người duyệt khác người lập.
         CONSTRAINT chk_boms_approver CHECK (approved_by <> created_by),
         CONSTRAINT chk_boms_obsoleted CHECK (
             (obsoleted_at IS NULL) = (obsoleted_by IS NULL)
@@ -115,12 +85,11 @@ WHERE
 
 CREATE INDEX IF NOT EXISTS idx_boms_status ON boms (status);
 
--- Pha của BOM pha chế (A, B, C…): nhiệt độ, tốc độ khuấy, thời gian ghi trong instructions.
 CREATE TABLE IF NOT EXISTS
     bom_phases (
         id UUID NOT NULL DEFAULT uuidv7 (),
         bom_id UUID NOT NULL,
-        seq INTEGER NOT NULL, -- thứ tự thực hiện
+        seq INTEGER NOT NULL,
         code VARCHAR(10) NOT NULL,
         name VARCHAR(200) NOT NULL,
         instructions TEXT,
@@ -129,29 +98,26 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT pk_bom_phases PRIMARY KEY (id),
         CONSTRAINT uq_bom_phases_bom_id_seq UNIQUE (bom_id, seq),
         CONSTRAINT uq_bom_phases_bom_id_code UNIQUE (bom_id, code),
-        -- Để khoá ngoại (phase_id, bom_id) của dòng ép pha thuộc đúng BOM.
         CONSTRAINT uq_bom_phases_id_bom_id UNIQUE (id, bom_id),
         CONSTRAINT chk_bom_phases_seq CHECK (seq > 0),
         CONSTRAINT chk_bom_phases_code CHECK (code ~ '^[A-Z0-9][A-Z0-9._-]*$'),
         CONSTRAINT chk_bom_phases_name CHECK (btrim(name) <> '')
     );
 
--- Một thành phần có thể lặp ở nhiều dòng (nước RO ở pha A và pha C) → không UNIQUE theo hàng.
--- Lượng cần xuất = định mức / (1 − scrap_rate).
 CREATE TABLE IF NOT EXISTS
     bom_lines (
         id UUID NOT NULL DEFAULT uuidv7 (),
         bom_id UUID NOT NULL,
         line_no INTEGER NOT NULL,
-        phase_id UUID, -- bắt buộc với pha chế, không có với chiết rót (app kiểm)
+        phase_id UUID,
         component_item_id UUID NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
         qty NUMERIC(15, 3) NOT NULL,
         qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (qty * conversion_factor) STORED,
-        scrap_rate NUMERIC(5, 4) NOT NULL DEFAULT 0, -- hao hụt [0, 1)
+        scrap_rate NUMERIC(5, 4) NOT NULL DEFAULT 0,
         notes VARCHAR(500),
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
@@ -172,28 +138,25 @@ CREATE INDEX IF NOT EXISTS idx_bom_lines_phase_id ON bom_lines (phase_id)
 WHERE
     phase_id IS NOT NULL;
 
--- ==========================================================
--- LỆNH SẢN XUẤT
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     production_orders (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        order_number VARCHAR(20) NOT NULL, -- MO{YYMM}-0001
-        production_type VARCHAR(20) NOT NULL, -- chép từ BOM
+        order_number VARCHAR(20) NOT NULL,
+        production_type VARCHAR(20) NOT NULL,
         item_id UUID NOT NULL,
         bom_id UUID NOT NULL,
-        batch_no VARCHAR(50) NOT NULL, -- số lô ra = lot_code của lô nhập khi hoàn thành
+        batch_no VARCHAR(50) NOT NULL,
         planned_qty NUMERIC(15, 3) NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
         planned_qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (planned_qty * conversion_factor) STORED,
         planned_start DATE NOT NULL,
         planned_end DATE NOT NULL,
         status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         notes TEXT,
-        produced_qty_base NUMERIC(18, 6), -- lượng nhập kho khi hoàn thành
+        produced_qty_base NUMERIC(18, 6),
         created_by UUID NOT NULL,
         released_at TIMESTAMPTZ (3),
         released_by UUID,
@@ -218,7 +181,6 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT chk_production_orders_status CHECK (
             status IN ('DRAFT', 'RELEASED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')
         ),
-        -- Lệnh nháp xoá thật, không huỷ → mọi lệnh không nháp đều đã phát.
         CONSTRAINT chk_production_orders_released CHECK (
             (released_at IS NULL) = (released_by IS NULL)
             AND (status = 'DRAFT') = (released_at IS NULL)
@@ -244,7 +206,6 @@ CREATE INDEX IF NOT EXISTS idx_production_orders_bom_id ON production_orders (bo
 
 CREATE INDEX IF NOT EXISTS idx_production_orders_planned_start ON production_orders (planned_start DESC);
 
--- Pha chụp từ BOM lúc phát lệnh.
 CREATE TABLE IF NOT EXISTS
     production_order_phases (
         id UUID NOT NULL DEFAULT uuidv7 (),
@@ -261,9 +222,6 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT uq_production_order_phases_id_order_id UNIQUE (id, order_id)
     );
 
--- Định mức chụp lúc phát lệnh, đã nhân theo lượng lệnh và hao hụt (đơn vị chính). Lượng đã
--- xuất / đã trả tính từ sổ kho, không lưu ở đây. Đối chiếu bao bì lúc hoàn thành: lượng dùng
--- + hỏng; hàng không quản lý tồn (nước RO) chỉ ghi lượng dùng thực tế.
 CREATE TABLE IF NOT EXISTS
     production_order_materials (
         id UUID NOT NULL DEFAULT uuidv7 (),
@@ -272,9 +230,9 @@ CREATE TABLE IF NOT EXISTS
         phase_id UUID,
         bom_line_id UUID,
         item_id UUID NOT NULL,
-        standard_qty_base NUMERIC(18, 6) NOT NULL, -- định mức cho lượng lệnh, chưa tính hao hụt
+        standard_qty_base NUMERIC(18, 6) NOT NULL,
         scrap_rate NUMERIC(5, 4) NOT NULL,
-        required_qty_base NUMERIC(18, 6) NOT NULL, -- lượng cần xuất (đã tính hao hụt, làm tròn lên)
+        required_qty_base NUMERIC(18, 6) NOT NULL,
         used_qty_base NUMERIC(18, 6),
         damaged_qty_base NUMERIC(18, 6),
         variance_notes VARCHAR(500),
@@ -296,12 +254,6 @@ CREATE TABLE IF NOT EXISTS
 
 CREATE INDEX IF NOT EXISTS idx_production_order_materials_item_id ON production_order_materials (item_id);
 
--- ==========================================================
--- GIỮ HÀNG cho lệnh SX theo (lô, vị trí)
--- ==========================================================
--- qty_base = phần CÒN giữ: giảm dần khi xuất theo lệnh (về 0 → CONSUMED); nhả khi huỷ /
--- hoàn thành lệnh (RELEASED, giữ lại số còn giữ lúc nhả). Trigger cộng phần ACTIVE vào
--- stock_balances.reserved_qty_base.
 CREATE TABLE IF NOT EXISTS
     stock_reservations (
         id UUID NOT NULL DEFAULT uuidv7 (),
@@ -310,7 +262,7 @@ CREATE TABLE IF NOT EXISTS
         lot_id UUID NOT NULL,
         storage_bin_id UUID NOT NULL,
         qty_base NUMERIC(18, 6) NOT NULL,
-        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE', -- ACTIVE | CONSUMED | RELEASED
+        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
         created_by UUID NOT NULL,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
@@ -325,7 +277,6 @@ CREATE TABLE IF NOT EXISTS
         )
     );
 
--- Mỗi (lệnh, lô, vị trí) chỉ một dòng đang giữ: giữ thêm thì cộng vào.
 CREATE UNIQUE INDEX IF NOT EXISTS uidx_stock_reservations_active ON stock_reservations (production_order_id, lot_id, storage_bin_id)
 WHERE
     status = 'ACTIVE';
@@ -345,7 +296,6 @@ ADD CONSTRAINT chk_stock_balances_reserved CHECK (
     AND reserved_qty_base <= qty_base
 );
 
--- Cộng phần đang giữ (ACTIVE) vào tồn (lô, vị trí). Dòng tồn luôn có (khoá ngoại).
 CREATE
 OR REPLACE FUNCTION apply_stock_reservation () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -373,16 +323,12 @@ UPDATE
 OR DELETE ON stock_reservations FOR EACH ROW
 EXECUTE FUNCTION apply_stock_reservation ();
 
--- ==========================================================
--- Lô tự sản xuất: NSX / HSD riêng (ngày), lệnh sinh ra lô.
--- ==========================================================
 ALTER TABLE lots
 ADD COLUMN IF NOT EXISTS mfg_date DATE,
 ADD COLUMN IF NOT EXISTS expiry_date DATE,
 ADD COLUMN IF NOT EXISTS production_order_id UUID;
 
 ALTER TABLE lots
--- Lô có ngày riêng không gắn lô NCC (hai nguồn hạn dùng không được chồng nhau).
 ADD CONSTRAINT chk_lots_own_dates CHECK (
     vendor_lot_id IS NULL
     OR (
@@ -404,10 +350,6 @@ CREATE INDEX IF NOT EXISTS idx_lots_production_order_id ON lots (production_orde
 WHERE
     production_order_id IS NOT NULL;
 
--- ==========================================================
--- Phiếu xuất sản xuất gắn lệnh (thay batch_ref). Dòng gắn định mức của lệnh + người kiểm cân
--- (khác người cân = người lập phiếu; app kiểm).
--- ==========================================================
 ALTER TABLE stock_issues
 ADD COLUMN IF NOT EXISTS production_order_id UUID;
 
@@ -438,24 +380,20 @@ CREATE INDEX IF NOT EXISTS idx_stock_issue_lines_production_order_material_id ON
 WHERE
     production_order_material_id IS NOT NULL;
 
--- ==========================================================
--- NHẬP THÀNH PHẨM / BÁN THÀNH PHẨM — một phiếu mỗi lệnh (lúc hoàn thành).
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     production_receipts (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        receipt_number VARCHAR(20) NOT NULL, -- PR{YYMM}-0001
+        receipt_number VARCHAR(20) NOT NULL,
         production_order_id UUID NOT NULL,
         item_id UUID NOT NULL,
         lot_id UUID NOT NULL,
         storage_bin_id UUID NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
         qty NUMERIC(15, 3) NOT NULL,
         qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (qty * conversion_factor) STORED,
-        -- (giá trị NVL đã xuất − giá trị đã trả) / lượng nhập
         unit_cost_vnd NUMERIC(18, 6) NOT NULL,
         received_at TIMESTAMPTZ (3) NOT NULL,
         notes TEXT,
@@ -472,18 +410,14 @@ CREATE TABLE IF NOT EXISTS
 
 CREATE INDEX IF NOT EXISTS idx_production_receipts_lot_id ON production_receipts (lot_id);
 
--- ==========================================================
--- TRẢ VẬT TƯ THỪA về kho — ghi sổ ngay khi lập (POSTED), huỷ = đảo bút toán.
--- Chỉ trả đúng lô đã xuất cho lệnh, tối đa lượng đã xuất ròng (app kiểm).
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     production_returns (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        return_number VARCHAR(20) NOT NULL, -- RT{YYMM}-0001
+        return_number VARCHAR(20) NOT NULL,
         production_order_id UUID NOT NULL,
         returned_at TIMESTAMPTZ (3) NOT NULL,
         notes TEXT,
-        status VARCHAR(20) NOT NULL DEFAULT 'POSTED', -- POSTED | CANCELLED
+        status VARCHAR(20) NOT NULL DEFAULT 'POSTED',
         created_by UUID NOT NULL,
         cancelled_at TIMESTAMPTZ (3),
         cancelled_by UUID,
@@ -507,14 +441,14 @@ CREATE TABLE IF NOT EXISTS
         id UUID NOT NULL DEFAULT uuidv7 (),
         return_id UUID NOT NULL,
         line_no INTEGER NOT NULL,
-        material_id UUID NOT NULL, -- định mức của lệnh
+        material_id UUID NOT NULL,
         item_id UUID NOT NULL,
         lot_id UUID NOT NULL,
-        storage_bin_id UUID NOT NULL, -- vị trí nhận lại
+        storage_bin_id UUID NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
         qty NUMERIC(15, 3) NOT NULL,
         qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (qty * conversion_factor) STORED,
         notes VARCHAR(500),
@@ -531,9 +465,6 @@ CREATE INDEX IF NOT EXISTS idx_production_return_lines_material_id ON production
 
 CREATE INDEX IF NOT EXISTS idx_production_return_lines_lot_id ON production_return_lines (lot_id);
 
--- ==========================================================
--- Sổ kho: hai loại bút toán mới (đều là nhập, số dương) + hai cột nguồn.
--- ==========================================================
 ALTER TABLE inventory_movements
 ADD COLUMN IF NOT EXISTS production_receipt_id UUID,
 ADD COLUMN IF NOT EXISTS production_return_line_id UUID;
@@ -600,7 +531,6 @@ CREATE INDEX IF NOT EXISTS idx_inventory_movements_production_return_line_id ON 
 WHERE
     production_return_line_id IS NOT NULL;
 
--- Bút toán đảo phải khớp cả hai cột nguồn mới.
 CREATE
 OR REPLACE FUNCTION check_inventory_movement () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -638,9 +568,6 @@ BEGIN
 END;
 $$;
 
--- ==========================================================
--- Thùng của lô thành phẩm (nhập khi hoàn thành lệnh).
--- ==========================================================
 ALTER TABLE packages
 ADD COLUMN IF NOT EXISTS production_receipt_id UUID;
 
@@ -652,17 +579,12 @@ ADD CONSTRAINT chk_packages_source CHECK (
     num_nonnulls (gr_line_id, opening_line_id, production_receipt_id) <= 1
 );
 
--- ==========================================================
--- CHỐNG VÒNG BOM: hàng không được chứa chính nó ở cấp dưới (kể cả tự tham chiếu).
--- Đồ thị = dòng của mọi BOM chưa OBSOLETE (cả nháp: không dựng vòng ở nháp rồi duyệt sau).
--- ==========================================================
 CREATE
 OR REPLACE FUNCTION assert_no_bom_cycle (p_parent UUID, p_component UUID) RETURNS VOID LANGUAGE plpgsql AS $$
 DECLARE
     v_trail UUID[];
     v_codes TEXT;
 BEGIN
-    -- Có vòng ⇔ từ thành phần đi xuống quay lại được hàng ra. CYCLE lo việc dừng ở mọi độ sâu.
     WITH RECURSIVE down AS (
         SELECT p_component AS item_id, ARRAY[p_component] AS trail
         UNION ALL
@@ -683,8 +605,6 @@ BEGIN
 END;
 $$;
 
--- Tuần tự hoá mọi thao tác ghi đồ thị BOM: ở READ COMMITTED hai giao dịch thêm A→B và B→A
--- song song đều không thấy dòng chưa commit của nhau → đều "sạch" rồi tạo vòng.
 CREATE
 OR REPLACE FUNCTION check_bom_line_cycle () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -697,8 +617,6 @@ BEGIN
 END;
 $$;
 
--- Cạnh đồ thị còn do boms.item_id / boms.status quyết định: BOM OBSOLETE chứa X→Y, thêm Y→X
--- (hợp lệ) rồi bật lại BOM cũ → vòng. Đổi sang OBSOLETE chỉ bớt cạnh → khỏi quét.
 CREATE
 OR REPLACE FUNCTION check_bom_cycle () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -728,9 +646,6 @@ UPDATE OF item_id,
 status ON boms FOR EACH ROW
 EXECUTE FUNCTION check_bom_cycle ();
 
--- ==========================================================
--- Khoá ngoại.
--- ==========================================================
 ALTER TABLE boms
 ADD CONSTRAINT fk_boms_item_id FOREIGN KEY (item_id) REFERENCES items (id) ON DELETE RESTRICT ON UPDATE CASCADE,
 ADD CONSTRAINT fk_boms_uom_id FOREIGN KEY (uom_id) REFERENCES uoms (id) ON DELETE RESTRICT ON UPDATE CASCADE,
@@ -809,9 +724,6 @@ ADD CONSTRAINT fk_inventory_movements_production_return_line_id FOREIGN KEY (pro
 ALTER TABLE packages
 ADD CONSTRAINT fk_packages_production_receipt_id FOREIGN KEY (production_receipt_id) REFERENCES production_receipts (id) ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- ==========================================================
--- Loại thông báo / chứng từ mới
--- ==========================================================
 ALTER TABLE notifications
 DROP CONSTRAINT IF EXISTS chk_notifications_type;
 
@@ -872,9 +784,6 @@ ADD CONSTRAINT chk_notification_preferences_type CHECK (
     )
 );
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

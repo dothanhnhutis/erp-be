@@ -1,17 +1,3 @@
-//! Repo tra cứu kho (tồn, sổ kho, thẻ kho, nhập – xuất – tồn), lô nội bộ, lô NCC + COA.
-//! Bút toán được ghi thẳng bằng SQL (chứng từ kho chưa có repo).
-//! Chạy: cargo test -p infrastructure --test stock_query  (cần DATABASE_URL)
-//!
-//! Kịch bản hàng GLY (giờ Việt Nam):
-//! - 05/10 nhập lô L1 100 kg × 25.000 vào K1/TT (phiếu nhập của NCC V1)
-//! - 03/11 chuyển L1 100 kg K1/TT → K1/A01 (nội bộ kho K1)
-//! - 10/11 chuyển L1 30 kg K1/A01 → K2/B01 (sang kho khác)
-//! - 12/11 nhập lô L2 50 kg × 30.000 vào K1/A01
-//! - 15/11 xuất L1 20 kg tại K1/A01; 16/11 đảo bút toán xuất đó
-//! - 20/11 điều chỉnh L1 −2 kg tại K2/B01
-//!
-//! Tồn cuối: L1 = A01 70 + B01 28, L2 = A01 50 → 148 kg.
-
 use chrono::NaiveDate;
 use domain::{
     entities::stock::{DatePrecision, LotStatus, MovementType, PartialDate, StockDocKind},
@@ -63,7 +49,6 @@ struct Fx {
     b01: Uuid,
     l1: Uuid,
     l2: Uuid,
-    /// Phiếu nhập của L1.
     gr1: String,
 }
 
@@ -189,7 +174,6 @@ impl Fx {
         .unwrap()
     }
 
-    /// Phiếu nhập trực tiếp của V1 đã ghi sổ + 1 dòng → (số phiếu, id dòng).
     async fn receipt(&self, lot: Uuid, bin: Uuid, qty: &str) -> (String, Uuid) {
         let (gr, number): (Uuid, String) = sqlx::query_as(
             "INSERT INTO goods_receipts (gr_number, source_type, vendor_id, invoice_no, \
@@ -294,7 +278,6 @@ impl Fx {
         .unwrap()
     }
 
-    /// Ghi một bút toán; `source` = (cột nguồn, id). Trả về id bút toán.
     #[allow(clippy::too_many_arguments)]
     async fn post(
         &self,
@@ -422,7 +405,6 @@ impl Fx {
         .await;
 
         let adj = self.adjustment_line(l1, b01, "-2").await;
-        // Cuối ngày 20/11 giờ VN = 20/11 16:59 UTC: vẫn thuộc ngày 20/11.
         self.post(
             "2026-11-20 23:59+07",
             "ADJUSTMENT",
@@ -504,7 +486,6 @@ async fn stock_card_classifies_reversals_and_skips_internal_transfers(pool: PgPo
     let fx = Fx::new(pool).await;
     let repo = PgStockQueryRepo::new(fx.pool.clone());
 
-    // Cả công ty: mọi phiếu chuyển là nội bộ.
     let card = repo
         .stock_card(fx.card(StockScope::default()), PAGE)
         .await
@@ -516,7 +497,6 @@ async fn stock_card_classifies_reversals_and_skips_internal_transfers(pool: PgPo
         (dec("100"), dec("2500000"))
     );
     assert_eq!((t.in_qty, t.in_value), (dec("50"), dec("1500000")));
-    // Xuất 20, đảo −20, điều chỉnh 2.
     assert_eq!((t.out_qty, t.out_value), (dec("2"), dec("50000")));
     assert_eq!(
         (t.closing_qty, t.closing_value),
@@ -562,7 +542,6 @@ async fn stock_card_classifies_reversals_and_skips_internal_transfers(pool: PgPo
     assert_eq!(last.balance_value, dec("3950000"));
     assert_eq!(card.entries[0].movement.bin.location.code, "K1");
 
-    // Trang 2 cỡ 2: tồn luỹ kế vẫn tính từ đầu khoảng.
     let page2 = repo
         .stock_card(
             fx.card(StockScope::default()),
@@ -578,7 +557,6 @@ async fn stock_card_classifies_reversals_and_skips_internal_transfers(pool: PgPo
     assert_eq!(page2.entries[0].balance_qty, dec("150"));
     assert_eq!(page2.entry_count, 4);
 
-    // Kho K1: chuyển TT → A01 là nội bộ; chuyển A01 → K2 là xuất; điều chỉnh ở K2 không thuộc K1.
     let k1 = repo
         .stock_card(
             fx.card(StockScope {
@@ -596,7 +574,6 @@ async fn stock_card_classifies_reversals_and_skips_internal_transfers(pool: PgPo
         (dec("100"), dec("50"), dec("30"), dec("120"))
     );
 
-    // Vị trí A01: chuyển vào / ra đều tính.
     let a01 = repo
         .stock_card(
             fx.card(StockScope {
@@ -619,7 +596,6 @@ async fn stock_card_classifies_reversals_and_skips_internal_transfers(pool: PgPo
     );
     assert_eq!(a01.entry_count, 5);
 
-    // Theo lô L1 + kho K2 (vào 30, điều chỉnh −2).
     let l1_k2 = repo
         .stock_card(
             fx.card(StockScope {
@@ -638,7 +614,6 @@ async fn stock_card_classifies_reversals_and_skips_internal_transfers(pool: PgPo
         (dec("30"), dec("2"), dec("28"))
     );
 
-    // Khoảng chỉ ngày 20/11: bút toán 23:59 giờ VN vẫn thuộc ngày đó.
     let one_day = repo
         .stock_card(
             StockCardQuery {
@@ -709,7 +684,6 @@ async fn summary_balances_and_movements_follow_the_ledger(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(none.total, 0);
-    // Trước khi có phát sinh: không dòng nào.
     let before = repo
         .summary(
             &StockSummaryFilter {
@@ -723,7 +697,6 @@ async fn summary_balances_and_movements_follow_the_ledger(pool: PgPool) {
         .unwrap();
     assert_eq!(before.total, 0);
 
-    // Tồn: bỏ dòng về 0 (L1 ở TT), lô có hạn sớm trước (L1 gắn lô NCC hạn 06/2027).
     let vendor_lots = PgVendorLotRepo::new(fx.pool.clone());
     let vl = done(
         vendor_lots
@@ -782,7 +755,6 @@ async fn summary_balances_and_movements_follow_the_ledger(pool: PgPool) {
     };
     assert_eq!(repo.balances(&by_vendor_lot, PAGE).await.unwrap().total, 2);
 
-    // Sổ kho: mới nhất trước, có số chứng từ.
     let l1 = MovementFilter {
         lot_id: Some(fx.l1),
         ..Default::default()
@@ -873,7 +845,6 @@ async fn lots_show_stock_source_and_guard_vendor_lot_changes(pool: PgPool) {
         0
     );
 
-    // Gắn lô NCC: cùng hàng, cùng NCC với phiếu nhập.
     let vl1 = done(
         vendor_lots
             .create(fx.vendor_lot(fx.gly, Some(fx.v1), "A1"), "test")
@@ -920,7 +891,6 @@ async fn lots_show_stock_source_and_guard_vendor_lot_changes(pool: PgPool) {
     };
     assert_eq!(attached.lot.vendor_lot.unwrap().vendor_lot_code, "A1");
 
-    // Lô đã qua QC: không đổi / gỡ được; gắn lại đúng lô NCC cũ = không đổi gì.
     sqlx::query(
         "UPDATE lots SET status = 'RELEASED', released_at = NOW(), released_by = $2 WHERE id = $1",
     )
@@ -941,7 +911,6 @@ async fn lots_show_stock_source_and_guard_vendor_lot_changes(pool: PgPool) {
     let released = lots.find(fx.l1).await.unwrap().unwrap().lot;
     assert_eq!(released.status, LotStatus::Released);
     assert_eq!(released.released_by.unwrap().id, fx.user);
-    // Lô đã qua QC chưa có lô NCC: gắn lần đầu được.
     sqlx::query(
         "UPDATE lots SET status = 'RELEASED', released_at = NOW(), released_by = $2 WHERE id = $1",
     )
@@ -970,7 +939,6 @@ async fn vendor_lots_validate_master_data_dates_and_coa(pool: PgPool) {
         async move { repo.create(lot, "test").await }
     };
 
-    // Hàng / NCC.
     assert_eq!(
         create(fx.vendor_lot(fx.ro, None, "X")).await.unwrap(),
         VendorLotWrite::ItemUntracked
@@ -1005,7 +973,6 @@ async fn vendor_lots_validate_master_data_dates_and_coa(pool: PgPool) {
         VendorLotWrite::VendorInactive
     );
 
-    // Tiểu ngạch (không NCC): số lô vẫn không được trùng; ngày tháng + hạn đã qua.
     let month = |s: &str| PartialDate::parse(s).unwrap();
     let alcohol = done(
         create(NewVendorLot {
@@ -1030,7 +997,6 @@ async fn vendor_lots_validate_master_data_dates_and_coa(pool: PgPool) {
         VendorLotWrite::Done(_)
     ));
 
-    // Sửa: xoá hạn, đổi ngày sản xuất; hạn trước ngày sản xuất → CHECK.
     let updated = done(
         repo.update(
             alcohol.id,
@@ -1068,7 +1034,6 @@ async fn vendor_lots_validate_master_data_dates_and_coa(pool: PgPool) {
         VendorLotWrite::NotFound
     );
 
-    // COA: gắn, thay (file cũ bị xoá mềm + hẹn xoá object), gỡ.
     let coa = |name: &str| NewCoaFile {
         file_id: Uuid::now_v7(),
         destination: format!("vendor-lots/{}/coa", alcohol.id),
@@ -1120,7 +1085,6 @@ async fn vendor_lots_validate_master_data_dates_and_coa(pool: PgPool) {
         VendorLotWrite::NoCoa
     );
 
-    // Danh sách + lọc.
     let filter = VendorLotFilter {
         q: None,
         item_id: Some(fx.eth),
@@ -1138,7 +1102,6 @@ async fn vendor_lots_validate_master_data_dates_and_coa(pool: PgPool) {
     };
     assert_eq!(repo.list(&no_coa, PAGE).await.unwrap().total, 0);
 
-    // Xoá: lô NCC đang gắn cho lô → không xoá được; chưa dùng → xoá được.
     let in_use = done(
         create(fx.vendor_lot(fx.gly, Some(fx.v1), "G-1"))
             .await

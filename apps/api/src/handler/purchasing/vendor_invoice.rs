@@ -1,7 +1,3 @@
-//! Hoá đơn NCC + dòng + gửi ghi sổ / duyệt / trả lại / huỷ + đối chiếu + file; hàng đã nhận chưa
-//! có hoá đơn; điều chỉnh giá vốn lô. Thứ tự extractor: `Require<P>` trước path/query/body →
-//! thiếu quyền nhận 403 trước 400/422; `Multipart` đọc body nên luôn đứng cuối.
-
 use application::{
     dto::vendor_invoice::{
         CostAdjustmentListQuery, CreateVendorInvoiceRequest, InvoiceLineRequest,
@@ -41,7 +37,6 @@ use crate::{
 
 const XML_FILE_TOO_LARGE: &str = "File XML tối đa 5 MB";
 
-/// `GET /vendor-invoices?page=&page_size=&q=&status=&match_status=&vendor_id=&gr_id=&item_id=&date_from=&date_to=&sort=`
 pub async fn list_vendor_invoices_handler(
     State(state): State<AppState>,
     Require(granted): Require<VendorInvoiceView>,
@@ -52,7 +47,6 @@ pub async fn list_vendor_invoices_handler(
     ))
 }
 
-/// `GET /vendor-invoices/{id}` — phần đầu + các dòng.
 pub async fn get_vendor_invoice_handler(
     State(state): State<AppState>,
     Require(granted): Require<VendorInvoiceView>,
@@ -61,7 +55,6 @@ pub async fn get_vendor_invoice_handler(
     Ok(Json(state.vendor_invoice_service.get(granted, id).await?))
 }
 
-/// `GET /vendor-invoices/{id}/match` — PO – phiếu nhập – hoá đơn đặt cạnh nhau (mọi trạng thái).
 pub async fn match_vendor_invoice_handler(
     State(state): State<AppState>,
     Require(granted): Require<VendorInvoiceView>,
@@ -75,7 +68,6 @@ pub async fn match_vendor_invoice_handler(
     ))
 }
 
-/// `POST /vendor-invoices` → 201. `gr_ids` → điền sẵn phần chưa lập hoá đơn của các phiếu nhập.
 pub async fn create_vendor_invoice_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -89,8 +81,6 @@ pub async fn create_vendor_invoice_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /vendor-invoices/{id}` — nháp: mọi trường; chờ duyệt / đã ghi sổ: ngày nhận, hạn
-/// thanh toán, ghi chú.
 pub async fn update_vendor_invoice_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -106,7 +96,6 @@ pub async fn update_vendor_invoice_handler(
     ))
 }
 
-/// `DELETE /vendor-invoices/{id}` — chỉ nháp → 204.
 pub async fn delete_vendor_invoice_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -120,7 +109,6 @@ pub async fn delete_vendor_invoice_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /vendor-invoices/{id}/lines` → 201 (chi tiết hoá đơn). Chỉ nháp.
 pub async fn add_vendor_invoice_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -135,7 +123,6 @@ pub async fn add_vendor_invoice_line_handler(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
-/// `PATCH /vendor-invoices/{id}/lines/{line_id}`.
 pub async fn update_vendor_invoice_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -151,7 +138,6 @@ pub async fn update_vendor_invoice_line_handler(
     ))
 }
 
-/// `DELETE /vendor-invoices/{id}/lines/{line_id}` → 204.
 pub async fn delete_vendor_invoice_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -165,9 +151,6 @@ pub async fn delete_vendor_invoice_line_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /vendor-invoices/{id}/post` — gửi ghi sổ: khớp → POSTED (điều chỉnh giá vốn); lệch →
-/// PENDING_APPROVAL (hoặc POSTED nếu người gửi có quyền duyệt và khác người lập). Vi phạm luật
-/// cứng → 409.
 pub async fn post_vendor_invoice_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -182,7 +165,6 @@ pub async fn post_vendor_invoice_handler(
     ))
 }
 
-/// `POST /vendor-invoices/{id}/approve` — PENDING_APPROVAL → POSTED (người duyệt khác người lập).
 pub async fn approve_vendor_invoice_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -197,7 +179,6 @@ pub async fn approve_vendor_invoice_handler(
     ))
 }
 
-/// `POST /vendor-invoices/{id}/reject` — `{reason}`; PENDING_APPROVAL → DRAFT.
 pub async fn reject_vendor_invoice_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -213,7 +194,6 @@ pub async fn reject_vendor_invoice_handler(
     ))
 }
 
-/// `POST /vendor-invoices/{id}/cancel` — `{reason}`; POSTED → CANCELLED (điều chỉnh giá ngược).
 pub async fn cancel_vendor_invoice_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -256,8 +236,6 @@ async fn upload(
     ))
 }
 
-/// `PUT /vendor-invoices/{id}/invoice-file` — multipart, field `file` (PDF hoặc ảnh JPG / PNG /
-/// WebP, tối đa 20 MB). Ảnh được mã hoá lại JPEG. File cũ (nếu có) bị thay.
 pub async fn upload_vendor_invoice_file_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -276,8 +254,6 @@ pub async fn upload_vendor_invoice_file_handler(
     .await
 }
 
-/// `PUT /vendor-invoices/{id}/xml-file` — multipart, field `file` (XML hoá đơn điện tử, UTF-8,
-/// tối đa 5 MB, không có DOCTYPE / ENTITY).
 pub async fn upload_vendor_invoice_xml_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -296,7 +272,6 @@ pub async fn upload_vendor_invoice_xml_handler(
     .await
 }
 
-/// `DELETE /vendor-invoices/{id}/invoice-file` → hoá đơn sau khi gỡ.
 pub async fn remove_vendor_invoice_file_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -311,7 +286,6 @@ pub async fn remove_vendor_invoice_file_handler(
     ))
 }
 
-/// `DELETE /vendor-invoices/{id}/xml-file` → hoá đơn sau khi gỡ.
 pub async fn remove_vendor_invoice_xml_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -326,7 +300,6 @@ pub async fn remove_vendor_invoice_xml_handler(
     ))
 }
 
-/// `GET /vendor-invoices/{id}/invoice-file` → `{url, expires_at}`: link tải 5 phút.
 pub async fn download_vendor_invoice_file_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -341,7 +314,6 @@ pub async fn download_vendor_invoice_file_handler(
     ))
 }
 
-/// `GET /vendor-invoices/{id}/xml-file` → `{url, expires_at}` (tải về, không mở trong trình duyệt).
 pub async fn download_vendor_invoice_xml_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -356,8 +328,6 @@ pub async fn download_vendor_invoice_xml_handler(
     ))
 }
 
-/// `GET /goods-receipts/uninvoiced?page=&page_size=&vendor_id=&gr_id=&q=` — dòng phiếu nhập theo
-/// PO còn lượng chưa lập hoá đơn.
 pub async fn uninvoiced_receipts_handler(
     State(state): State<AppState>,
     Require(granted): Require<VendorInvoiceView>,
@@ -371,7 +341,6 @@ pub async fn uninvoiced_receipts_handler(
     ))
 }
 
-/// `GET /cost-adjustments?page=&page_size=&lot_id=&item_id=&invoice_id=&vendor_id=&date_from=&date_to=`
 pub async fn list_cost_adjustments_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -380,7 +349,6 @@ pub async fn list_cost_adjustments_handler(
     Ok(Json(state.lot_cost_service.list(granted, query).await?))
 }
 
-/// `GET /cost-adjustments/{id}` — kèm các chứng từ đã lấy hàng ra khỏi lô trước lần điều chỉnh.
 pub async fn get_cost_adjustment_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,

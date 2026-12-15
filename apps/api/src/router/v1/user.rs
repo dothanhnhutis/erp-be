@@ -26,7 +26,6 @@ use crate::{
     state::AppState,
 };
 
-/// Phần đầu multipart (boundary, header của field) ngoài nội dung file.
 const MULTIPART_OVERHEAD: usize = 64 * 1024;
 
 pub fn create_routes<S>(state: AppState) -> Router<S>
@@ -34,7 +33,6 @@ where
     S: Clone + Send + Sync + 'static,
     AppState: FromRef<S>,
 {
-    // `/me` là segment tĩnh → được ưu tiên trước `/{id}`.
     Router::new()
         .route("/me", get(me_handler).patch(update_me_handler))
         .route("/me/password", put(change_password_handler))
@@ -55,7 +53,6 @@ where
         )
         .route("/me/sessions/{session_id}", delete(revoke_my_session_handler))
         .route("/", get(list_users_handler).post(create_user_handler))
-        // Segment tĩnh → được ưu tiên trước `/{id}`.
         .route("/assignable-roles", get(assignable_roles_handler))
         .route(
             "/{id}",

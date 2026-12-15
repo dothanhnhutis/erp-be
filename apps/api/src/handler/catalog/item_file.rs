@@ -1,8 +1,3 @@
-//! Ảnh + tài liệu của hàng hoá. Thứ tự extractor: `Require<P>` trước path/body → thiếu quyền
-//! nhận 403 trước 400/422; `Multipart` đọc body nên luôn đứng cuối.
-//!
-//! Không tin `Content-Type` / tên file client gửi: service tự nhận dạng nội dung.
-
 use application::{
     dto::item_file::{CreateItemDocumentRequest, ItemDocumentListQuery, UpdateItemDocumentRequest},
     errors::AppError,
@@ -32,9 +27,6 @@ use crate::{
     state::AppState,
 };
 
-/// `POST /items/{id}/images` — multipart, field `file` (JPG / PNG / WebP, tối đa 10 MB) → 201.
-/// Ảnh được mã hoá lại thành JPEG (bỏ EXIF / GPS): bản chính cạnh dài ≤ 1600 px, bản nhỏ ≤ 400 px.
-/// Ảnh đầu tiên tự thành ảnh chính; tối đa 10 ảnh → 409.
 pub async fn upload_item_image_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -53,7 +45,6 @@ pub async fn upload_item_image_handler(
     Ok((StatusCode::CREATED, Json(image)))
 }
 
-/// `PUT /items/{id}/images/{image_id}/primary` → ảnh vừa thành ảnh chính.
 pub async fn set_primary_item_image_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -68,7 +59,6 @@ pub async fn set_primary_item_image_handler(
     ))
 }
 
-/// `DELETE /items/{id}/images/{image_id}` → 204. Xoá ảnh chính → ảnh cũ nhất còn lại lên thay.
 pub async fn delete_item_image_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -82,8 +72,6 @@ pub async fn delete_item_image_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `GET /items/{id}/documents?doc_type=&vendor_id=&current_only=` — theo loại (MSDS, TDS,
-/// COMPOSITION, SPECIFICATION, CERTIFICATE, OTHER), bản hiện hành trước.
 pub async fn list_item_documents_handler(
     State(state): State<AppState>,
     Require(granted): Require<ItemView>,
@@ -98,9 +86,6 @@ pub async fn list_item_documents_handler(
     ))
 }
 
-/// `POST /items/{id}/documents` — multipart: `file` (PDF / DOCX / DOC, tối đa 20 MB; Word có
-/// macro bị từ chối) + `doc_type`, `title?`, `vendor_id?`, `version?`, `issued_on?`,
-/// `expires_on?` (YYYY-MM-DD), `notes?` → 201. Bản mới không xoá bản cũ (giữ lịch sử).
 pub async fn upload_item_document_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -125,9 +110,6 @@ pub async fn upload_item_document_handler(
     Ok((StatusCode::CREATED, Json(document)))
 }
 
-/// `PATCH /items/{id}/documents/{document_id}` — `{doc_type?, title?, vendor_id?, version?,
-/// issued_on?, expires_on?, notes?}`. Text `""` = xoá; `vendor_id` / ngày `null` = xoá.
-/// Không thay được file: upload bản mới.
 pub async fn update_item_document_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -143,7 +125,6 @@ pub async fn update_item_document_handler(
     ))
 }
 
-/// `DELETE /items/{id}/documents/{document_id}` → 204. Chỉ dùng khi upload nhầm (có audit).
 pub async fn delete_item_document_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -157,8 +138,6 @@ pub async fn delete_item_document_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `GET /items/{id}/documents/{document_id}/download` → `{url, expires_at}`: URL ký sống 5 phút.
-/// PDF mở ngay trên trình duyệt, Word tải về.
 pub async fn download_item_document_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

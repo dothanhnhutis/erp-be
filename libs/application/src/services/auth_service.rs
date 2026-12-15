@@ -36,7 +36,6 @@ pub struct AuthServiceInit<UR, SR, RR, SC, PC, RL> {
     pub role_repo: RR,
     pub session_cache: SC,
     pub perm_cache: PC,
-    /// Bộ đếm đăng nhập sai (xem `security::login_throttle`).
     pub rate_limiter: RL,
     pub token: TokenConfig,
     pub session: SessionConfig,
@@ -96,13 +95,10 @@ where
             .clone()
             .unwrap_or_else(|| "unknown".to_owned());
 
-        // Đã sai quá nhiều lần → 429 ngay, không tra DB, không chạy argon2.
         self.login_throttle.check(&email, &ip).await?;
 
         let user = self.user_repo.find_by_email(&email).await?;
 
-        // lấy mật khẩu đã hash của user. Nếu user chưa đặt mật khẩu
-        // thì lấy mật khẩu DUMMY_HASH để tránh lộ bước xác thực
         let hash_str = user
             .as_ref()
             .and_then(|u| u.password_hash.clone())
@@ -115,7 +111,6 @@ where
         let user = match user {
             Some(u) if ok => u,
             _ => {
-                // Email không tồn tại hoặc sai mật khẩu: đếm như nhau → không lộ email nào có thật.
                 self.login_throttle.record_failure(&email, &ip).await;
                 return Err(AppError::Unauthorized(
                     "Email hoặc mật khẩu không đúng".into(),
@@ -125,7 +120,6 @@ where
 
         match user.status {
             UserStatus::Active => {}
-            // Mật khẩu đúng → không phải lần đoán sai, không đếm.
             UserStatus::Deactivated => {
                 return Err(AppError::Unauthorized("Tài khoản đã bị vô hiệu hóa".into()));
             }
@@ -175,7 +169,6 @@ where
     }
 
     fn tombstone_ttl(&self) -> i64 {
-        // access token cũ sống tối đa access_ttl (+ leeway 30s khi verify) → dư 60s
         self.token.access_ttl.num_seconds() + 60
     }
 
@@ -193,9 +186,6 @@ where
         }
     }
 
-    /// Ghi tombstone cache cho các phiên vừa bị thu hồi trong DB (vd sau khi đặt lại mật khẩu)
-    /// → access token đang dùng bị chặn ngay, không đợi bản cache hết hạn.
-    /// Lỗi Redis chỉ ghi warn: DB đã thu hồi, bản cache cũ tự hết hạn theo `cache_ttl`.
     pub async fn evict_sessions(&self, user_id: uuid::Uuid, session_ids: &[uuid::Uuid]) {
         if let Err(e) = self
             .session_cache
@@ -206,9 +196,6 @@ where
         }
     }
 
-    /// Xoá bản cache các phiên còn sống của user (KHÔNG thu hồi) để request sau đọc lại user
-    /// từ DB — dùng khi admin sửa thông tin user (vd tên hiển thị). Lỗi chỉ ghi warn: bản cache
-    /// cũ tự hết hạn theo `cache_ttl`.
     pub async fn refresh_cached_user(&self, user_id: uuid::Uuid) {
         let ids = match self.session_repo.active_ids_for_user(user_id).await {
             Ok(ids) => ids,
@@ -227,13 +214,12 @@ where
     }
 
     async fn load_permissions(&self, user_id: uuid::Uuid) -> Result<Vec<String>, AppError> {
-        // Lấy version TRƯỚC khi query DB.
         let version = match self.perm_cache.get(user_id).await {
             Ok((_, Some(codes))) => return Ok(codes),
             Ok((ver, None)) => Some(ver),
             Err(e) => {
                 tracing::warn!("perm cache get lỗi, fallback DB: {e}");
-                None // Redis lỗi → không ghi cache
+                None
             }
         };
 
@@ -324,7 +310,6 @@ where
             return Err(AppError::Unauthorized(msg.into()));
         }
 
-        // 3. Throttle ghi DB; lỗi DB chỉ log.
         let mut touched = false;
         if now - session.last_seen_at >= self.session.db_sync {
             match self.session_repo.touch_last_seen(session.id, now).await {
@@ -342,7 +327,6 @@ where
             }
         }
 
-        // 4. Refresh cache.
         if cache_miss || touched {
             let entry = CachedSession {
                 session: session.clone(),
@@ -416,7 +400,6 @@ where
                     "Token vừa được làm mới, vui lòng thử lại".into(),
                 ));
             }
-            // Token cũ bị dùng lại ngoài grace → nghi bị đánh cắp
             tracing::warn!(session_id = %session.id, "refresh token reuse detected");
             self.session_repo.revoke(session.id, "REUSED").await?;
             self.mark_revoked_cache(session.user_id, session.id).await;

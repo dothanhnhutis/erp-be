@@ -1,6 +1,5 @@
--- Trả lại xoá mềm cho roles. Role đã xoá thật không lấy lại được (xem audit_logs).
 ALTER TABLE roles
-ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ (3); -- xoá mềm
+ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ (3);
 
 ALTER TABLE roles
 DROP CONSTRAINT IF EXISTS uq_roles_name;

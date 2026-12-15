@@ -1,10 +1,3 @@
-//! Phân quyền ở tầng application.
-//!
-//! - Tầng HTTP (extractor `Require<P>`) kiểm tra quyền THÔ: actor có được gọi hành động này không,
-//!   rồi trao cho handler một bằng chứng [`Granted<P>`].
-//! - Service nhận `Granted<P>` trong chữ ký → quên kiểm tra quyền là KHÔNG compile.
-//!   Service tự kiểm các luật theo dữ liệu (chống leo thang quyền, không tự khoá mình...) dựa trên [`Actor`].
-
 use std::{collections::HashSet, fmt, marker::PhantomData, sync::Arc};
 
 use domain::permissions::Permission;
@@ -12,18 +5,14 @@ use uuid::Uuid;
 
 use crate::errors::AppError;
 
-/// Message chung khi thiếu quyền — không lộ mã permission cho client.
 pub const FORBIDDEN_MESSAGE: &str = "Bạn không có quyền thực hiện thao tác này";
 
-/// Ai đang thực hiện thao tác.
 #[derive(Debug, Clone)]
 pub enum Actor {
-    /// Người dùng đã đăng nhập, kèm tập mã permission (đã gộp từ mọi role đang ACTIVE).
     User {
         id: Uuid,
         permissions: Arc<HashSet<String>>,
     },
-    /// Tiến trình tin cậy (seeder, job nền, consumer): luôn có quyền.
     System,
 }
 
@@ -42,7 +31,6 @@ impl Actor {
         }
     }
 
-    /// Kiểm tra quyền; thành công trả bằng chứng [`Granted<P>`], thiếu quyền → `AppError::Forbidden`.
     pub fn require<P: Permission>(&self) -> Result<Granted<P>, AppError> {
         if self.has(P::CODE) {
             Ok(Granted(PhantomData))
@@ -56,7 +44,6 @@ impl Actor {
         }
     }
 
-    /// Mã quyền đang có (sắp theo chữ cái), cho `GET /users/me`. `System` không có danh sách.
     pub fn permission_codes(&self) -> Vec<String> {
         match self {
             Actor::User { permissions, .. } => {
@@ -75,7 +62,6 @@ impl Actor {
         }
     }
 
-    /// Giá trị cho `set_config('ich_app.current_user_id', ...)` của trigger audit.
     pub fn audit_id(&self) -> String {
         match self {
             Actor::User { id, .. } => id.to_string(),
@@ -84,16 +70,11 @@ impl Actor {
     }
 }
 
-/// Bằng chứng actor đã được kiểm tra có permission `P`.
-///
-/// Field private → ngoài crate `application` chỉ tạo được qua [`Actor::require`]:
-///
 /// ```compile_fail,E0603
 /// use application::authz::Granted;
 /// use domain::permissions::UserCreate;
 /// let _forged: Granted<UserCreate> = Granted(std::marker::PhantomData);
 /// ```
-// `fn() -> P`: không sở hữu P → Granted luôn Send + Sync, không phụ thuộc marker type.
 pub struct Granted<P>(PhantomData<fn() -> P>);
 
 impl<P> Clone for Granted<P> {

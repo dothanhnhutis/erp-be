@@ -1,6 +1,3 @@
-//! Token đặt lại mật khẩu + throttle email theo user.
-//! Chạy: cargo test -p infrastructure --test password_reset  (cần DATABASE_URL, user có quyền CREATE DATABASE)
-
 use chrono::{Duration, Utc};
 use domain::{
     entities::{password_token::PasswordTokenKind::ResetPassword, user::UserStatus},
@@ -93,7 +90,6 @@ async fn reset_is_single_use_and_signs_out_everywhere(pool: PgPool) {
     let tokens = PgPasswordTokenRepo::new(pool.clone());
     let in_30m = Utc::now() + Duration::minutes(30);
 
-    // 2 email "quên mật khẩu" → 2 link cùng hợp lệ
     assert!(tokens.issue(ResetPassword, id, "hash-a", in_30m).await.unwrap());
     assert!(tokens.issue(ResetPassword, id, "hash-b", in_30m).await.unwrap());
     let s1 = add_session(&pool, id).await;
@@ -113,7 +109,6 @@ async fn reset_is_single_use_and_signs_out_everywhere(pool: PgPool) {
     revoked.sort();
     let mut expected = vec![s1, s2];
     expected.sort();
-    // Chỉ các phiên còn sống bị thu hồi; phiên đã logout giữ nguyên lý do cũ.
     assert_eq!(revoked, expected);
 
     assert_eq!(password_hash(&pool, id).await, NEW_HASH);
@@ -143,7 +138,6 @@ async fn reset_is_single_use_and_signs_out_everywhere(pool: PgPool) {
             .unwrap();
     assert_eq!((topic.as_str(), user_id), ("email.password_changed", id.to_string()));
 
-    // Dùng lại → từ chối; link còn lại cũng bị vô hiệu.
     assert!(
         tokens
             .reset_password_with_token("hash-a", id, OLD_HASH, changed_outbox(id))
@@ -191,7 +185,6 @@ async fn expired_or_foreign_token_changes_nothing(pool: PgPool) {
             .unwrap()
             .is_none()
     );
-    // Token của alice không đổi được mật khẩu của bob.
     assert!(
         tokens
             .reset_password_with_token("alice-ok", bob, NEW_HASH, changed_outbox(bob))
@@ -238,7 +231,6 @@ async fn deactivated_after_request_cannot_reset(pool: PgPool) {
             .unwrap()
             .is_none()
     );
-    // Rollback toàn bộ: mật khẩu, phiên, token, outbox đều như cũ.
     assert_eq!(password_hash(&pool, id).await, OLD_HASH);
     assert_eq!(outbox_count(&pool).await, 0);
     let used: Option<chrono::DateTime<Utc>> =
@@ -256,10 +248,6 @@ async fn deactivated_after_request_cannot_reset(pool: PgPool) {
     assert!(revoked.is_none());
 }
 
-// ---------------------------------------------------------------------------
-// Throttle email theo user (enqueue_user_email)
-// ---------------------------------------------------------------------------
-
 const SELF_SERVICE: EmailThrottle = EmailThrottle {
     min_interval_secs: 60,
     max_per_day: Some(5),
@@ -276,7 +264,6 @@ fn reset_outbox(user_id: Uuid) -> OutboxMessage {
     }
 }
 
-/// Chèn job `email.password_reset` cho user, lùi về `hours_ago` giờ trước.
 async fn past_jobs(pool: &PgPool, user_id: Uuid, hours_ago: &[i32]) {
     for h in hours_ago {
         sqlx::query(
@@ -307,7 +294,6 @@ async fn enqueue(pool: &PgPool, user_id: Uuid, throttle: EmailThrottle) -> UserE
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn self_service_is_capped_at_five_per_day(pool: PgPool) {
     let id = create_user(&pool, "a@erp.vn", "ACTIVE").await;
-    // 5 job trong 24 giờ, cách nhau > 60 giây; job cũ nhất 23 giờ trước → còn ~1 giờ mới ra khỏi cửa sổ.
     past_jobs(&pool, id, &[23, 20, 10, 5, 2]).await;
 
     match enqueue(&pool, id, SELF_SERVICE).await {
@@ -318,7 +304,6 @@ async fn self_service_is_capped_at_five_per_day(pool: PgPool) {
     }
     assert_eq!(outbox_count(&pool).await, 5);
 
-    // Admin không bị giới hạn theo ngày.
     assert_eq!(enqueue(&pool, id, ADMIN).await, UserEmailEnqueue::Enqueued);
     assert_eq!(outbox_count(&pool).await, 6);
 }
@@ -326,7 +311,6 @@ async fn self_service_is_capped_at_five_per_day(pool: PgPool) {
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn day_window_slides(pool: PgPool) {
     let id = create_user(&pool, "a@erp.vn", "ACTIVE").await;
-    // Job 25 giờ trước đã ra khỏi cửa sổ → chỉ còn 4 job trong 24 giờ.
     past_jobs(&pool, id, &[25, 20, 10, 5, 2]).await;
     assert_eq!(enqueue(&pool, id, SELF_SERVICE).await, UserEmailEnqueue::Enqueued);
 }
@@ -342,7 +326,6 @@ async fn min_interval_applies_before_day_cap(pool: PgPool) {
         }
         other => panic!("cần TooSoon, nhận {other:?}"),
     }
-    // Sai trạng thái mong đợi (user ACTIVE nhưng job kích hoạt cần PENDING) → không xếp.
     let wrong = PgUserRepo::new(pool.clone())
         .enqueue_user_email(
             id,

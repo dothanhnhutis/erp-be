@@ -1,8 +1,3 @@
-//! Hoá đơn NCC: điền sẵn từ phiếu nhập, luật cứng của dòng, đối chiếu (lệch giá / lượng), gửi ghi
-//! sổ → chờ duyệt → duyệt / trả lại, điều chỉnh giá vốn lô (phí vận chuyển phân bổ, phần đã xuất,
-//! USD lệch tỉ giá), huỷ hoá đơn (điều chỉnh ngược), chặn huỷ phiếu nhập, khoá sổ, ghi sổ đồng thời.
-//! Chạy: cargo test -p infrastructure --test vendor_invoice  (cần DATABASE_URL)
-
 use chrono::NaiveDate;
 use domain::{
     entities::{
@@ -56,26 +51,31 @@ async fn id(pool: &PgPool, sql: &str) -> Uuid {
         .unwrap()
 }
 
+async fn recall_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload->>'entity_type' FROM outbox_events \
+         WHERE topic = 'notification.recall' AND payload->>'entity_id' = $1::TEXT",
+    )
+    .bind(entity_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 struct Fx {
     pool: PgPool,
     repo: PgVendorInvoiceRepo,
     receipts: PgGoodsReceiptRepo,
-    /// Kế toán: lập hoá đơn, ghi sổ phiếu nhập.
     creator: Uuid,
-    /// Kế toán trưởng: duyệt.
     approver: Uuid,
     kg: Uuid,
     pcs: Uuid,
-    /// Nguyên liệu, cần QC, kg.
     gly: Uuid,
-    /// Bao bì, không QC, cái.
     chai: Uuid,
     v1: Uuid,
     v2: Uuid,
     k1: Uuid,
-    /// K1/NL/TT (tạm trữ nguyên liệu).
     tt: Uuid,
-    /// K1/BB/BTT (tạm trữ bao bì).
     btt: Uuid,
 }
 
@@ -187,7 +187,6 @@ impl Fx {
         self.creator.to_string()
     }
 
-    /// PO đã xác nhận. `lines`: (hàng, đơn vị, số lượng, đơn giá, VAT %).
     async fn po(
         &self,
         vendor: Uuid,
@@ -268,7 +267,6 @@ impl Fx {
         }
     }
 
-    /// Phiếu nhập điền sẵn toàn bộ PO vào K1, đã ghi sổ.
     async fn received(&self, vendor: Uuid, po: Uuid) -> GoodsReceiptDetail {
         let d = self
             .gr_draft(NewGoodsReceipt {
@@ -351,7 +349,6 @@ impl Fx {
             .normalize()
     }
 
-    /// Tổng giá trị sổ kho của lô (= giá trị tồn).
     async fn lot_value(&self, lot: Uuid) -> Decimal {
         sqlx::query_scalar::<_, Decimal>(
             "SELECT COALESCE(sum(value_vnd), 0) FROM inventory_movements WHERE lot_id = $1",
@@ -363,7 +360,6 @@ impl Fx {
         .normalize()
     }
 
-    /// Phiếu xuất (mẫu QC) đã ghi sổ: trừ `qty` của lô tại vị trí.
     async fn issue(&self, item: Uuid, uom: Uuid, lot: Uuid, bin: Uuid, qty: &str) -> String {
         let (issue, number): (Uuid, String) = sqlx::query_as(
             "INSERT INTO stock_issues (issue_number, issue_type, created_by) \
@@ -421,7 +417,6 @@ fn rejected<T: std::fmt::Debug>(w: InvoiceWrite<T>) -> Vec<(i32, InvoiceLineReje
     }
 }
 
-/// Lô của dòng phiếu nhập theo hàng.
 fn lot_of(gr: &GoodsReceiptDetail, item: Uuid) -> (Uuid, Uuid) {
     let line = gr.lines.iter().find(|l| l.item.id == item).unwrap();
     (line.id, line.lot.as_ref().unwrap().id)
@@ -444,10 +439,8 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
     let gr = fx.received(fx.v1, po).await;
     let (_, gly_lot) = lot_of(&gr, fx.gly);
     let (_, chai_lot) = lot_of(&gr, fx.chai);
-    // 30 kg đã ra khỏi lô trước khi hoá đơn về.
     let issue_number = fx.issue(fx.gly, fx.kg, gly_lot, fx.tt, "30").await;
 
-    // Điền sẵn: đơn giá phiếu nhập, VAT dòng PO.
     let created = done(
         fx.create(NewVendorInvoice {
             prefill_gr_ids: vec![gr.receipt.id],
@@ -466,7 +459,6 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
         created.invoice.gr_numbers,
         vec![gr.receipt.gr_number.clone()]
     );
-    // Phí vận chuyển phân bổ theo giá trị dòng hàng; dòng khác không vào giá vốn.
     done(
         fx.repo
             .add_line(
@@ -487,7 +479,6 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
             .await
             .unwrap(),
     );
-    // 2 × 1.000.000 + 200.000 + 50.000; VAT 80.000 + 100.000.
     assert_eq!(d.invoice.subtotal.normalize(), dec("2250000"));
     assert_eq!(d.invoice.tax_amount.normalize(), dec("180000"));
 
@@ -500,14 +491,12 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
         dec("100")
     );
 
-    // Người lập không có quyền duyệt; khớp nên ghi sổ luôn.
     let posted = done(fx.submit(inv, fx.creator, false).await);
     assert_eq!(posted.invoice.status, InvoiceStatus::Posted);
     assert_eq!(posted.invoice.match_status, Some(MatchStatus::Matched));
     assert!(posted.invoice.approved_by.is_none());
     assert_eq!(fx.lot_cost(gly_lot).await, dec("11000"));
     assert_eq!(fx.lot_cost(chai_lot).await, dec("11000"));
-    // Giá trị tồn = 70 × 11.000; phần đã xuất chỉ ghi số liệu.
     assert_eq!(fx.lot_value(gly_lot).await, dec("770000"));
     assert_eq!(fx.lot_value(chai_lot).await, dec("1100000"));
     let adj_rows: Vec<(Decimal, Decimal)> = sqlx::query_as(
@@ -565,7 +554,6 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
         (dec("30"), dec("30000"))
     );
 
-    // Nhập – xuất – tồn có cột điều chỉnh giá.
     let today: NaiveDate =
         sqlx::query_scalar("SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE")
             .fetch_one(&fx.pool)
@@ -602,7 +590,6 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
         )
     );
 
-    // Hết lượng chưa lập hoá đơn; phiếu nhập không huỷ được khi còn hoá đơn.
     let open = fx
         .repo
         .uninvoiced(
@@ -626,7 +613,6 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
         }
         other => panic!("cần Invoiced, nhận {other:?}"),
     }
-    // Chỉ sửa được ngày nhận / hạn / ghi chú khi đã ghi sổ.
     assert!(matches!(
         fx.repo
             .update(
@@ -655,7 +641,6 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
             .unwrap(),
     );
 
-    // Huỷ hoá đơn: điều chỉnh ngược, giá vốn về như cũ.
     let cancelled = done(
         fx.repo
             .cancel(inv, fx.creator, "sai số hoá đơn".into(), &fx.actor())
@@ -663,6 +648,7 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
             .unwrap(),
     );
     assert_eq!(cancelled.invoice.status, InvoiceStatus::Cancelled);
+    assert_eq!(recall_jobs(&fx.pool, inv).await, ["VENDOR_INVOICE"]);
     assert_eq!(fx.lot_cost(gly_lot).await, dec("10000"));
     assert_eq!(fx.lot_cost(chai_lot).await, dec("10000"));
     assert_eq!(fx.lot_value(gly_lot).await, dec("700000"));
@@ -727,7 +713,6 @@ async fn price_variance_waits_for_another_approver(pool: PgPool) {
         Some(dec("5"))
     );
 
-    // Người lập có quyền duyệt vẫn không tự duyệt được → chờ duyệt + thông báo.
     let pending = done(fx.submit(inv, fx.creator, true).await);
     assert_eq!(pending.invoice.status, InvoiceStatus::PendingApproval);
     assert_eq!(pending.invoice.match_status, Some(MatchStatus::Variance));
@@ -766,7 +751,6 @@ async fn price_variance_waits_for_another_approver(pool: PgPool) {
         other => panic!("{other:?}"),
     }
 
-    // Chờ duyệt: không sửa dòng / số hoá đơn; người lập không duyệt được.
     assert!(matches!(
         fx.repo
             .update_line(
@@ -787,7 +771,6 @@ async fn price_variance_waits_for_another_approver(pool: PgPool) {
         InvoiceWrite::SelfApproval
     ));
 
-    // Trả lại → nháp; gửi lại → chờ duyệt; người khác duyệt → ghi sổ.
     let back = done(
         fx.repo
             .reject(inv, fx.approver, "xác nhận lại giá".into(), &fx.actor())
@@ -812,7 +795,6 @@ async fn price_variance_waits_for_another_approver(pool: PgPool) {
     assert_eq!(posted.invoice.approved_by.map(|u| u.id), Some(fx.approver));
     assert_eq!(fx.lot_cost(lot).await, dec("10500"));
     assert_eq!(fx.lot_value(lot).await, dec("1050000"));
-    // Thông báo đã hết hiệu lực khi hoá đơn không còn chờ duyệt.
     assert!(
         PgNotificationRepo::new(fx.pool.clone())
             .facts(
@@ -825,7 +807,6 @@ async fn price_variance_waits_for_another_approver(pool: PgPool) {
             .is_none()
     );
 
-    // Người gửi có quyền duyệt, khác người lập → ghi sổ luôn, ghi người duyệt.
     let po2 = fx
         .po(fx.v1, "VND", "1", &[(fx.chai, fx.pcs, "10", "1000", "0")])
         .await;
@@ -856,7 +837,6 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
         .await;
     let gr = fx.received(fx.v1, po).await;
     let (gr_line, _) = lot_of(&gr, fx.gly);
-    // Phiếu mua trực tiếp, phiếu của NCC khác, phiếu nháp.
     let direct = fx
         .gr_draft(NewGoodsReceipt {
             source_type: GrSourceType::Direct,
@@ -942,7 +922,6 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
             ),
         ]
     );
-    // Điền sẵn: phiếu của NCC khác / không theo PO bị từ chối theo phiếu.
     let r = rejected(
         fx.create(NewVendorInvoice {
             prefill_gr_ids: vec![gr_v2.receipt.id],
@@ -960,7 +939,6 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
         )]
     );
 
-    // A: 60 → ghi sổ. B: 50 vượt (còn 40). B, C: 40 mỗi hoá đơn (nháp chưa chiếm lượng).
     let a = done(
         fx.create(NewVendorInvoice {
             lines: vec![Fx::goods(gr_line, "60")],
@@ -1002,7 +980,6 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
         })
         .await,
     );
-    // Trùng (NCC, ký hiệu, số).
     assert!(matches!(
         fx.repo
             .create(fx.invoice(fx.v1, "C"), &fx.actor())
@@ -1030,7 +1007,6 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
                     MatchIssue::OverInvoiced {
                         remaining: Decimal::ZERO
                     },
-                    // 60 + 40 đã ghi sổ + 40 của hoá đơn này so với 100 đặt.
                     MatchIssue::QtyOverOrdered {
                         ordered_qty_base: dec("100"),
                         invoiced_qty_base: dec("140"),
@@ -1048,7 +1024,6 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
         .await,
         InvoiceWrite::NothingToInvoice
     ));
-    // Không có dòng hàng → không gửi được; xoá nháp được.
     let only_fee = done(
         fx.create(NewVendorInvoice {
             lines: vec![Fx::charge(InvoiceLineType::Freight, "1000")],
@@ -1074,7 +1049,6 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn invoicing_more_than_ordered_is_a_quantity_variance(pool: PgPool) {
-    // Phiếu nhập được nhận vượt 10 % số đặt.
     let fx = Fx::with_gr_tolerance(pool, 10).await;
     let po = fx
         .po(fx.v1, "VND", "1", &[(fx.chai, fx.pcs, "100", "1000", "0")])
@@ -1137,7 +1111,6 @@ async fn invoicing_more_than_ordered_is_a_quantity_variance(pool: PgPool) {
         }
         other => panic!("{other:?}"),
     }
-    // Dung sai 5 % lượng: vẫn lệch; 10 %: khớp.
     let loose = PgVendorInvoiceRepo::new(fx.pool.clone(), 0, 10);
     let m = loose.match_lines(inv.invoice.id).await.unwrap().unwrap();
     assert_eq!(m.status(), MatchStatus::Matched);
@@ -1183,14 +1156,12 @@ async fn usd_invoice_moves_exchange_difference_into_cost_and_respects_closed_per
             .unwrap(),
         InvoiceWrite::CurrencyLocked
     ));
-    // Cùng đơn giá USD → khớp; chênh tỉ giá 10 × 2 × 500 = 10.000 vào giá vốn.
     let posted = done(fx.submit(inv.invoice.id, fx.creator, false).await);
     assert_eq!(posted.invoice.match_status, Some(MatchStatus::Matched));
     assert_eq!(posted.invoice.total_amount_vnd.normalize(), dec("510000"));
     assert_eq!(fx.lot_cost(lot).await, dec("51000"));
     assert_eq!(fx.lot_value(lot).await, dec("510000"));
 
-    // Kỳ hiện tại đã khoá: điều chỉnh giá bị chặn (hoá đơn vẫn nháp).
     let po2 = fx
         .po(fx.v1, "VND", "1", &[(fx.chai, fx.pcs, "10", "1000", "0")])
         .await;

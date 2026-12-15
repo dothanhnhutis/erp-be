@@ -6,9 +6,6 @@ use domain::mail::Mailer;
 
 use super::{JobContext, JobError};
 
-/// Sinh token đặt lại mật khẩu mới rồi gửi email chứa link.
-/// User đã bị vô hiệu hoá / xoá → bỏ qua (ack), không gửi.
-/// Thử lại sau lỗi SMTP sẽ sinh token mới; đặt lại bằng link nào cũng vô hiệu mọi link còn lại.
 pub async fn handle(ctx: &JobContext, job: PasswordResetEmailJob) -> Result<(), JobError> {
     let Some(issued) = ctx
         .password_reset

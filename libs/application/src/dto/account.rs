@@ -1,5 +1,3 @@
-//! Tài khoản của tôi: user tự sửa thông tin, đổi mật khẩu.
-
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
@@ -8,20 +6,15 @@ use crate::dto::{
     user::{RoleRefResponse, UserResponse},
 };
 
-/// `GET /users/me`, `PATCH /users/me`: thông tin tài khoản + ảnh đại diện + quyền, để erp-web
-/// ẩn / hiện chức năng (BE vẫn tự chặn 403).
 #[derive(Debug, Serialize)]
 pub struct MeResponse {
     #[serde(flatten)]
     pub user: UserResponse,
     pub avatar: Option<AvatarResponse>,
-    /// Mã quyền đang có hiệu lực (gộp từ mọi role ACTIVE), sắp theo chữ cái.
     pub permissions: Vec<String>,
-    /// Các role ACTIVE đang được gán, theo tên.
     pub roles: Vec<RoleRefResponse>,
 }
 
-/// `PATCH /users/me`. Trường bỏ trống = giữ nguyên.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateMeRequest {
@@ -29,7 +22,6 @@ pub struct UpdateMeRequest {
     pub username: Option<String>,
 }
 
-/// `PUT /users/me/password`
 #[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
@@ -39,7 +31,6 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
-// Không derive Debug: tránh lộ mật khẩu khi log.
 impl std::fmt::Debug for ChangePasswordRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChangePasswordRequest")
@@ -52,7 +43,6 @@ impl std::fmt::Debug for ChangePasswordRequest {
 #[derive(Debug, Serialize)]
 pub struct ChangePasswordResponse {
     pub message: &'static str,
-    /// Số thiết bị khác vừa bị đăng xuất.
     pub revoked_sessions: usize,
 }
 

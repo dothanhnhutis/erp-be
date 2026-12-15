@@ -1,10 +1,6 @@
-//! Tiện ích dựng câu truy vấn.
-
 use domain::pagination::{SortKey, SortOrder};
 use sqlx::{Postgres, QueryBuilder};
 
-/// Escape ký tự đặc biệt của `LIKE`/`ILIKE` (`\`, `%`, `_`) để tìm đúng chuỗi người dùng nhập.
-/// Dùng kèm `ESCAPE '\'` trong SQL.
 pub fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -16,17 +12,10 @@ pub fn escape_like(s: &str) -> String {
     out
 }
 
-/// Mẫu "chứa chuỗi" cho `ILIKE $1 ESCAPE '\'`.
 pub fn contains_pattern(q: &str) -> String {
     format!("%{}%", escape_like(q))
 }
 
-/// Ghép điều kiện lọc: điều kiện đầu mở bằng ` WHERE `, các điều kiện sau nối bằng ` AND `.
-///
-/// ```ignore
-/// let mut cond = Where::default();
-/// if let Some(s) = status { cond.next(&mut qb).push("r.status = ").push_bind(s); }
-/// ```
 #[derive(Debug, Default)]
 pub struct Where {
     started: bool,
@@ -40,8 +29,6 @@ impl Where {
     }
 }
 
-/// Điều kiện "một trong các cột chứa `q`": `(c1 ILIKE $n ESCAPE '\' OR c2 ILIKE $n ...)`.
-/// `columns` là biểu thức SQL tĩnh, không nối chuỗi từ input.
 pub fn push_contains_any(
     cond: &mut Where,
     qb: &mut QueryBuilder<Postgres>,
@@ -63,11 +50,6 @@ pub fn push_contains_any(
     qb.push(")");
 }
 
-/// ` ORDER BY c1 DIR1[ NULLS ...], c2 DIR2…, <id_col> DIR1`.
-///
-/// `column` ánh xạ cột → (biểu thức SQL tĩnh, hậu tố `NULLS` tĩnh hoặc `""`): không nối chuỗi
-/// từ input. `id_col` cùng hướng khoá đầu → thứ tự xác định khi trùng giá trị, và giữ nguyên
-/// hành vi cũ khi chỉ có một cột. Không có khoá → chỉ sắp theo `id` tăng dần.
 pub fn order_by<F: Copy>(
     keys: &[SortKey<F>],
     column: impl Fn(F) -> (&'static str, &'static str),

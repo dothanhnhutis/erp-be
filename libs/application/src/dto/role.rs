@@ -14,22 +14,17 @@ use crate::dto::{
     user::RoleRefResponse,
 };
 
-/// Khớp cột `roles.name VARCHAR(255)` (tính theo ký tự).
 pub const ROLE_NAME_MAX_CHARS: usize = 255;
 
-/// `GET /roles?page=&page_size=&q=&status=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct RoleListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong tên vai trò.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<RoleStatus>,
-    /// `cột[:asc|desc],...` (tối đa 3). Cột: `name` | `status` (mặc định asc), `created_at` |
-    /// `updated_at` | `user_count` | `permission_count` (mặc định desc). Vắng mặt → `name:asc`.
     pub sort: Option<SortParam<RoleSort>>,
 }
 
@@ -46,7 +41,6 @@ impl RoleListQuery {
     }
 }
 
-/// Một dòng trong danh sách vai trò.
 #[derive(Debug, Serialize)]
 pub struct RoleSummaryResponse {
     pub id: Uuid,
@@ -56,7 +50,6 @@ pub struct RoleSummaryResponse {
     pub status: RoleStatus,
     pub is_system: bool,
     pub permission_count: usize,
-    /// Số người dùng (chưa xoá) đang được gán.
     pub user_count: u64,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -81,8 +74,6 @@ impl From<RoleRecord> for RoleSummaryResponse {
     }
 }
 
-/// Chi tiết vai trò: như dòng danh sách, kèm mã quyền và các vai trò người giữ vai trò này
-/// được gán cho người khác (cạnh trực tiếp; bắc cầu khi xét quyền gán).
 #[derive(Debug, Serialize)]
 pub struct RoleDetailResponse {
     #[serde(flatten)]
@@ -106,7 +97,6 @@ impl From<RoleRecord> for RoleDetailResponse {
     }
 }
 
-/// `POST /roles`
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRoleRequest {
@@ -115,13 +105,10 @@ pub struct CreateRoleRequest {
     #[validate(length(max = 1000, message = "Mô tả tối đa 1000 ký tự"))]
     pub description: Option<String>,
     pub permission_codes: Vec<String>,
-    /// Vai trò người giữ vai trò này được gán cho người khác.
     #[serde(default)]
     pub grantable_role_ids: Vec<Uuid>,
 }
 
-/// `PATCH /roles/{id}`. Trường bỏ trống = giữ nguyên; `permission_codes` / `grantable_role_ids`
-/// thay toàn bộ.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateRoleRequest {
@@ -131,7 +118,6 @@ pub struct UpdateRoleRequest {
     pub description: Option<String>,
     pub status: Option<RoleStatus>,
     pub permission_codes: Option<Vec<String>>,
-    /// Thay toàn bộ danh sách vai trò được gán.
     pub grantable_role_ids: Option<Vec<Uuid>>,
 }
 

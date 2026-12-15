@@ -1,5 +1,3 @@
--- Đã điều chỉnh giá vốn thì sổ kho có bút toán COST_ADJUSTMENT (chỉ ghi thêm, không xoá được) và
--- giá vốn lô đã đổi → không quay về schema cũ được một cách an toàn.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM lot_cost_adjustments) THEN
@@ -8,7 +6,6 @@ BEGIN
 END;
 $$;
 
--- Thông báo / tuỳ chọn của loại mới không còn hợp CHECK cũ → xoá trước (người nhận xoá theo).
 DELETE FROM notifications
 WHERE
     type = 'VENDOR_INVOICE_VARIANCE'
@@ -78,7 +75,6 @@ ADD CONSTRAINT chk_notifications_type CHECK (
     )
 );
 
--- ---------------------------------------------------------------- sổ kho
 CREATE
 OR REPLACE FUNCTION check_inventory_movement () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -128,7 +124,6 @@ DROP INDEX IF EXISTS idx_inventory_movements_cost_adjustment_id;
 ALTER TABLE inventory_movements
 DROP COLUMN IF EXISTS cost_adjustment_id;
 
--- Trở lại cột generated (cột đứng cuối bảng; mọi câu SQL đọc theo tên cột).
 ALTER TABLE inventory_movements
 DROP COLUMN IF EXISTS value_vnd;
 
@@ -164,12 +159,10 @@ ADD CONSTRAINT chk_inventory_movements_source CHECK (
     ) = 1
 );
 
--- ---------------------------------------------------------------- bảng mới
 DELETE FROM audit_excluded_tables
 WHERE
     table_name = 'lot_cost_adjustments';
 
--- Trigger audit / updated_at của bảng bị DROP TABLE xoá theo.
 DROP TABLE IF EXISTS lot_cost_adjustments;
 
 DROP FUNCTION IF EXISTS check_lot_cost_adjustment_period ();

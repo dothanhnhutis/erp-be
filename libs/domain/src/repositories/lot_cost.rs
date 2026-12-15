@@ -1,5 +1,3 @@
-//! Tra cứu điều chỉnh giá vốn lô (ghi bởi hoá đơn NCC).
-
 use chrono::NaiveDate;
 use uuid::Uuid;
 
@@ -9,7 +7,6 @@ use crate::{
     repositories::RepoError,
 };
 
-/// Ngày theo `adjusted_at`, giờ Việt Nam, cả 2 đầu.
 #[derive(Debug, Clone, Default)]
 pub struct LotCostFilter {
     pub lot_id: Option<Uuid>,
@@ -21,14 +18,12 @@ pub struct LotCostFilter {
 }
 
 pub trait LotCostRepo: Send + Sync {
-    /// Mới nhất trước.
     fn list(
         &self,
         filter: &LotCostFilter,
         page: PageRequest,
     ) -> impl Future<Output = Result<Paged<LotCostAdjustmentRecord>, RepoError>> + Send;
 
-    /// Kèm các chứng từ đã lấy hàng ra khỏi lô trước lần điều chỉnh.
     fn find(
         &self,
         id: Uuid,

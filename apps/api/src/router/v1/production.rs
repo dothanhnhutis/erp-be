@@ -1,5 +1,3 @@
-//! `/boms` (công thức) và `/production-orders` (lệnh sản xuất).
-
 use axum::{
     Router,
     extract::FromRef,

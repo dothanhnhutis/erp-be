@@ -1,7 +1,3 @@
-//! Phiếu tồn đầu kỳ + bộ ghi sổ chung: kiểm tra dòng, ghi sổ (gộp lô, cấp mã lô, bút toán
-//! OPENING), huỷ (đảo, thiếu tồn, kiểm kê), dùng lại mã lô của phiếu đã huỷ, ghi đồng thời.
-//! Chạy: cargo test -p infrastructure --test stock_opening  (cần DATABASE_URL)
-
 use chrono::NaiveDate;
 use domain::{
     entities::{
@@ -32,7 +28,17 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// Loại thông báo của các job `notification.create` đã xếp cho chứng từ `entity_id`.
+async fn recall_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload->>'entity_type' FROM outbox_events \
+         WHERE topic = 'notification.recall' AND payload->>'entity_id' = $1::TEXT",
+    )
+    .bind(entity_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 async fn notification_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT payload->>'type' FROM outbox_events \
@@ -81,16 +87,12 @@ struct Fx {
     eth: Uuid,
     ro: Uuid,
     k1: Uuid,
-    /// Khu NL (nguyên liệu) kho K1.
     tt: Uuid,
     a01: Uuid,
     a02: Uuid,
     tra: Uuid,
-    /// Khu BB (bao bì) — sai loại cho nguyên liệu.
     p01: Uuid,
-    /// Vị trí đang tắt.
     x01: Uuid,
-    /// Lô NCC của GLY.
     vl_gly: Uuid,
 }
 
@@ -202,7 +204,6 @@ impl Fx {
         }
     }
 
-    /// Dòng GLY tính theo kg, đã duyệt.
     fn line(&self, bin: Uuid, qty: &str, code: Option<&str>, cost: &str) -> NewOpeningLine {
         NewOpeningLine {
             item_id: self.gly,
@@ -271,7 +272,6 @@ impl Fx {
         .unwrap()
     }
 
-    /// Phiếu xuất (mẫu QC) đã ghi sổ: trừ `qty` của lô tại vị trí. Trả về id bút toán.
     async fn issue(&self, lot: Uuid, bin: Uuid, qty: &str) -> Uuid {
         let issue: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_issues (issue_number, issue_type, created_by) \
@@ -372,14 +372,12 @@ async fn create_validates_every_line_and_numbers_documents(pool: PgPool) {
             (9, OpeningLineRejection::BinNotFound),
         ]
     );
-    // Lỗi → không tốn số phiếu.
     let first = fx.draft(vec![ok.clone()]).await;
     assert!(first.opening.opening_number.starts_with("OB"));
     assert!(first.opening.opening_number.ends_with("-0001"));
     assert_eq!(first.opening.status, StockDocStatus::Draft);
     assert_eq!(first.opening.line_count, 1);
 
-    // Đơn vị cùng nhóm: 500 g = 0,5 kg, giá trị theo đơn vị chính.
     let mut grams = fx.line(fx.a01, "500", None, "30000");
     grams.uom_id = fx.g;
     grams.vendor_lot_id = Some(fx.vl_gly);
@@ -397,7 +395,6 @@ async fn create_validates_every_line_and_numbers_documents(pool: PgPool) {
     assert_eq!(d.opening.total_value_vnd, dec("15201"));
     assert_eq!(d.lines[1].bin.code, "A02");
 
-    // Danh sách: lọc theo hàng, trạng thái; sắp theo số phiếu.
     let page = fx
         .repo
         .list(
@@ -451,7 +448,6 @@ async fn post_merges_lot_codes_assigns_new_codes_and_writes_opening_movements(po
     assert_eq!(fx.balance(auto, fx.tt).await.normalize(), dec("0.5"));
     assert_eq!(fx.balance(old2, fx.tra).await, dec("5"));
 
-    // Lô: trạng thái theo dòng; lô đã duyệt / loại ghi người ghi sổ là người duyệt.
     let lots = PgLotRepo::new(fx.pool.clone());
     let lot = lots.find(old1).await.unwrap().unwrap().lot;
     assert_eq!(lot.status, LotStatus::Released);
@@ -473,7 +469,6 @@ async fn post_merges_lot_codes_assigns_new_codes_and_writes_opening_movements(po
         (LotStatus::Quarantine, None, None)
     );
     assert_eq!(q.unit_cost_vnd, dec("30000"));
-    // Lô chờ QC → một job thông báo; dữ kiện chỉ có lô QUARANTINE.
     assert_eq!(
         notification_jobs(&fx.pool, d.opening.id).await,
         ["LOT_QC_PENDING"]
@@ -492,7 +487,6 @@ async fn post_merges_lot_codes_assigns_new_codes_and_writes_opening_movements(po
     assert_eq!(r.status, LotStatus::Rejected);
     assert_eq!(r.rejected_by.unwrap().id, fx.user);
 
-    // Bút toán OPENING ở đầu ngày chốt (giờ Việt Nam), giá vốn của lô.
     let movements = PgStockQueryRepo::new(fx.pool.clone())
         .movements(
             &MovementFilter {
@@ -512,7 +506,6 @@ async fn post_merges_lot_codes_assigns_new_codes_and_writes_opening_movements(po
     }
     assert!(movements.items.iter().any(|m| m.value_vnd == dec("15000")));
 
-    // Ghi sổ lần 2 / sửa phiếu đã ghi sổ → sai trạng thái.
     assert_eq!(
         fx.post(d.opening.id).await,
         OpeningWrite::WrongStatus(StockDocStatus::Posted)
@@ -533,7 +526,6 @@ async fn post_merges_lot_codes_assigns_new_codes_and_writes_opening_movements(po
         OpeningWrite::WrongStatus(StockDocStatus::Posted)
     ));
 
-    // Mã lô đang dùng → phiếu khác không lấy được (lúc tạo lẫn lúc ghi sổ).
     let r = rejected(
         fx.create(vec![fx.line(fx.a01, "1", Some("OLD-1"), "1")])
             .await,
@@ -548,7 +540,6 @@ async fn post_merges_lot_codes_assigns_new_codes_and_writes_opening_movements(po
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn post_checks_lot_groups_counting_bins_and_changed_master_data(pool: PgPool) {
     let fx = Fx::new(pool).await;
-    // Cùng mã lô: khác giá / khác hàng → báo từng dòng sau dòng đầu.
     let mut eth = fx.line(fx.a02, "1", Some("NEW-1"), "100");
     eth.item_id = fx.eth;
     let mut other_status = fx.line(fx.tt, "1", Some("NEW-1"), "100");
@@ -571,14 +562,12 @@ async fn post_checks_lot_groups_counting_bins_and_changed_master_data(pool: PgPo
             (4, OpeningLineRejection::LotMismatch(1)),
         ]
     );
-    // Không ghi gì: không tạo lô, không tốn mã.
     let lots: i64 = sqlx::query_scalar("SELECT count(*) FROM lots")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
     assert_eq!(lots, 0);
 
-    // Kho đang kiểm kê + hàng vừa bị tắt → không ghi sổ được.
     let d = fx.draft(vec![fx.line(fx.a01, "1", None, "1")]).await;
     let count: Uuid = sqlx::query_scalar(
         "INSERT INTO stock_counts (count_number, location_id, status, started_at, started_by, \
@@ -612,7 +601,6 @@ async fn post_checks_lot_groups_counting_bins_and_changed_master_data(pool: PgPo
         [(1, OpeningLineRejection::ItemInactive)]
     );
 
-    // Phiếu rỗng.
     let empty = fx.draft(vec![]).await;
     assert_eq!(fx.post(empty.opening.id).await, OpeningWrite::NoLines);
 }
@@ -628,7 +616,6 @@ async fn cancel_reverses_movements_unless_stock_was_used(pool: PgPool) {
         .await;
     let (lot, _) = lot_of(&d, 1);
 
-    // Đã xuất 10 kg tại A01 → không huỷ được, báo đúng chỗ thiếu.
     let issued = fx.issue(lot, fx.a01, "10").await;
     match fx.cancel(d.opening.id).await {
         OpeningWrite::Shortfall(short) => {
@@ -643,7 +630,6 @@ async fn cancel_reverses_movements_unless_stock_was_used(pool: PgPool) {
     }
     assert_eq!(fx.balance(lot, fx.a01).await, dec("50"));
 
-    // Kho đang kiểm kê → không huỷ được.
     sqlx::query(
         "INSERT INTO stock_counts (count_number, location_id, status, started_at, started_by, \
          created_by) VALUES ('SC-T2', $1, 'COUNTING', now(), $2, $2)",
@@ -653,7 +639,6 @@ async fn cancel_reverses_movements_unless_stock_was_used(pool: PgPool) {
     .execute(&fx.pool)
     .await
     .unwrap();
-    // Trả lại 10 kg (đảo phiếu xuất) rồi thử huỷ khi đang kiểm kê.
     sqlx::query(
         "INSERT INTO inventory_movements (movement_type, item_id, lot_id, storage_bin_id, \
          qty_base, unit_cost_vnd, issue_line_id, reverses_movement_id, created_by) \
@@ -678,6 +663,7 @@ async fn cancel_reverses_movements_unless_stock_was_used(pool: PgPool) {
         other => panic!("huỷ: {other:?}"),
     };
     assert_eq!(cancelled.opening.status, StockDocStatus::Cancelled);
+    assert_eq!(recall_jobs(&fx.pool, d.opening.id).await, ["STOCK_OPENING"]);
     assert_eq!(cancelled.opening.cancel_reason.as_deref(), Some("nhập sai"));
     assert_eq!(fx.balance(lot, fx.a01).await, Decimal::ZERO);
     assert_eq!(fx.balance(lot, fx.a02).await, Decimal::ZERO);
@@ -693,12 +679,10 @@ async fn cancel_reverses_movements_unless_stock_was_used(pool: PgPool) {
         notes,
         Some(format!("Huỷ phiếu {}", d.opening.opening_number))
     );
-    // Lô còn trong hệ thống (tồn 0); huỷ lần 2 → sai trạng thái.
     assert_eq!(
         fx.cancel(d.opening.id).await,
         OpeningWrite::WrongStatus(StockDocStatus::Cancelled)
     );
-    // Lô từng xuất / trả thật → mã lô không được dùng lại.
     let r = rejected(
         fx.create(vec![fx.line(fx.a01, "1", Some("OLD-1"), "1")])
             .await,
@@ -718,14 +702,12 @@ async fn lot_code_of_a_cancelled_opening_is_reused(pool: PgPool) {
         fx.cancel(first.opening.id).await,
         OpeningWrite::Done(_)
     ));
-    // Worker chạy sau khi huỷ → không còn gì để báo.
     assert_eq!(qc_facts(&fx.pool, first.opening.id).await, None);
 
     let mut right = fx.line(fx.a01, "12", Some("OLD-9"), "12000");
     right.vendor_lot_id = Some(fx.vl_gly);
     let second = fx.posted(vec![right]).await;
     assert_eq!(lot_of(&second, 1).0, lot, "dùng lại lô cũ");
-    // Lô đã duyệt sẵn → không báo QC.
     assert!(
         notification_jobs(&fx.pool, second.opening.id)
             .await
@@ -747,7 +729,6 @@ async fn lot_code_of_a_cancelled_opening_is_reused(pool: PgPool) {
     assert_eq!(detail.balances[0].bin.code, "A01");
     assert_eq!(detail.balances[0].value_vnd, dec("144000"));
 
-    // Phiếu thứ hai còn hiệu lực → mã lại bị chiếm.
     let r = rejected(
         fx.create(vec![fx.line(fx.a01, "1", Some("OLD-9"), "1")])
             .await,
@@ -765,7 +746,6 @@ async fn draft_lines_are_rechecked_after_each_edit(pool: PgPool) {
     let line_id = d.lines[0].id;
     let edit = |patch: OpeningLinePatch| fx.repo.update_line(id, line_id, patch, &fx.actor);
 
-    // Chờ QC mà vẫn ở vị trí bảo quản → sai; đổi cả vị trí cùng lúc → được.
     let to_quarantine = OpeningLinePatch {
         lot_status: Some(LotStatus::Quarantine),
         ..Default::default()
@@ -812,7 +792,6 @@ async fn draft_lines_are_rechecked_after_each_edit(pool: PgPool) {
         [(1, OpeningLineRejection::UomNotUsable)]
     );
 
-    // Thêm dòng: số dòng tiếp theo; xoá dòng không đánh lại số.
     let added = match fx
         .repo
         .add_line(id, fx.line(fx.a02, "1", None, "1"), &fx.actor)
@@ -855,7 +834,6 @@ async fn draft_lines_are_rechecked_after_each_edit(pool: PgPool) {
     assert_eq!(d.lines.len(), 1);
     assert_eq!(d.lines[0].line_no, 2);
 
-    // Xoá phiếu nháp kèm dòng.
     assert_eq!(
         fx.repo.delete(id, &fx.actor).await.unwrap(),
         OpeningWrite::Done(())

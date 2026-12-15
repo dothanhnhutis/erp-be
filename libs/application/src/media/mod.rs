@@ -5,15 +5,12 @@ pub mod item_image;
 pub mod upload_image;
 pub mod xml;
 
-/// Dựng URL công khai cho object trong bucket public: `{base}/{key}`.
-/// Ghép lúc trả response (DB chỉ lưu key) → đổi domain CDN không phải sửa dữ liệu.
 #[derive(Debug, Clone)]
 pub struct PublicUrls {
     base: String,
 }
 
 impl PublicUrls {
-    /// `base`: `STORAGE_PUBLIC_BASE_URL`, vd `https://cdn.example.com`.
     pub fn new(base: impl Into<String>) -> Self {
         Self {
             base: base.into().trim_end_matches('/').to_owned(),
@@ -25,8 +22,6 @@ impl PublicUrls {
     }
 }
 
-/// Tên file client gửi chỉ để tra cứu: bỏ đường dẫn, ký tự điều khiển; tối đa 255 ký tự.
-/// Rỗng → `fallback`.
 pub fn clean_file_name(name: Option<String>, fallback: &str) -> String {
     let name = name.unwrap_or_default();
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -39,13 +34,10 @@ pub fn clean_file_name(name: Option<String>, fallback: &str) -> String {
     }
 }
 
-/// Đuôi tài liệu / ảnh hay gặp: bị thay bằng đuôi đúng của nội dung (vd PDF đặt tên `.docx`,
-/// COA chụp `.png` được lưu thành JPEG).
 const DOCUMENT_EXTENSIONS: [&str; 10] = [
     "pdf", "doc", "docx", "docm", "dot", "dotx", "jpg", "jpeg", "png", "webp",
 ];
 
-/// Phần tên không có đuôi tài liệu / ảnh (làm tiêu đề mặc định).
 pub fn document_stem(name: &str) -> &str {
     match name.rsplit_once('.') {
         Some((stem, ext))
@@ -58,15 +50,12 @@ pub fn document_stem(name: &str) -> &str {
     }
 }
 
-/// Tên file khi tải về: phần tên gốc + đuôi đúng với nội dung, tối đa 255 ký tự.
 pub fn document_file_name(name: &str, extension: &str) -> String {
     let max_stem = 255 - extension.len() - 1;
     let stem: String = document_stem(name).chars().take(max_stem).collect();
     format!("{}.{extension}", stem.trim_end())
 }
 
-/// Header `Content-Disposition` (RFC 6266): `filename` ASCII cho trình duyệt cũ, `filename*`
-/// UTF-8 cho tên tiếng Việt.
 pub fn content_disposition(inline: bool, file_name: &str) -> String {
     let ascii: String = file_name
         .chars()
@@ -80,7 +69,6 @@ pub fn content_disposition(inline: bool, file_name: &str) -> String {
         .collect();
     let mut encoded = String::new();
     for b in file_name.bytes() {
-        // attr-char của RFC 5987; còn lại mã hoá %XX.
         if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
             encoded.push(b as char);
         } else {
@@ -137,7 +125,6 @@ mod tests {
         assert!(
             content_disposition(false, "a.docx").starts_with("attachment; filename=\"a.docx\"")
         );
-        // Không có ký tự xuống dòng / ; lọt vào header.
         let h = content_disposition(false, "a\r\nX-Evil: 1;b.pdf");
         assert!(!h.contains('\r') && !h.contains('\n'), "{h}");
     }

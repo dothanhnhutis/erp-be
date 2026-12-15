@@ -1,6 +1,3 @@
-//! Khoá sổ kho theo tháng. Kỳ trên đường dẫn dạng `YYYY-MM` (service kiểm định dạng).
-//! Thứ tự extractor: `Require<P>` trước path/body.
-
 use application::dto::inventory_period::ReopenPeriodRequest;
 use axum::{Json, extract::State, response::IntoResponse};
 use domain::permissions::{InventoryPeriodClose, StockView};
@@ -15,7 +12,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /inventory-periods` — các kỳ đã từng khoá + kỳ cần khoá tiếp theo.
 pub async fn list_inventory_periods_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -23,8 +19,6 @@ pub async fn list_inventory_periods_handler(
     Ok(Json(state.inventory_period_service.list(granted).await?))
 }
 
-/// `GET /inventory-periods/{period}` — kỳ + kiểm tra trước khi khoá (kiểm kê đang đếm, phiếu
-/// nháp còn ngày trong kỳ).
 pub async fn get_inventory_period_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,
@@ -35,7 +29,6 @@ pub async fn get_inventory_period_handler(
     ))
 }
 
-/// `POST /inventory-periods/{period}/close` — khoá sổ + chụp tồn cuối kỳ.
 pub async fn close_inventory_period_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -50,7 +43,6 @@ pub async fn close_inventory_period_handler(
     ))
 }
 
-/// `POST /inventory-periods/{period}/reopen` — `{reason}`; chỉ kỳ khoá gần nhất.
 pub async fn reopen_inventory_period_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,

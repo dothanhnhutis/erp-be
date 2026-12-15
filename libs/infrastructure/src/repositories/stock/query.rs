@@ -1,15 +1,3 @@
-//! Tra cứu: tồn hiện tại (`stock_balances`), sổ kho, thẻ kho, nhập – xuất – tồn.
-//!
-//! Nhập / xuất theo LOẠI bút toán, không theo dấu: bút toán đảo của phiếu nhập là "nhập âm",
-//! của phiếu xuất là "xuất âm". Điều chỉnh: theo dấu của bút toán gốc. Chuyển kho có cả hai đầu
-//! trong phạm vi đang xem là nội bộ → bỏ khỏi nhập / xuất (tổng của chúng luôn bằng 0).
-//! Ngày lọc là ngày theo giờ Việt Nam, tính cả hai đầu.
-//!
-//! Tồn đầu của thẻ kho / nhập – xuất – tồn = tồn cuối của kỳ khoá gần nhất kết thúc trước ngày
-//! bắt đầu (ảnh chụp `inventory_period_balances`) + bút toán từ sau kỳ đó tới trước ngày bắt đầu;
-//! không cộng lại từ đầu sổ. Chuyển kho nội bộ không làm đổi tổng nên ảnh chụp theo (lô, vị trí)
-//! lọc theo phạm vi cho đúng số như cộng từ sổ.
-
 use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -57,7 +45,6 @@ impl PgStockQueryRepo {
     }
 }
 
-/// Chiều nhập của bút toán `m` (xem đầu file).
 const IS_IN: &str = "CASE \
      WHEN m.movement_type IN ('OPENING', 'RECEIPT', 'TRANSFER_IN', 'PRODUCTION_IN', \
                               'PRODUCTION_RETURN') THEN TRUE \
@@ -65,10 +52,8 @@ const IS_IN: &str = "CASE \
          (CASE WHEN m.reverses_movement_id IS NULL THEN m.qty_base ELSE -m.qty_base END) > 0 \
      ELSE FALSE END";
 
-/// Bút toán điều chỉnh giá vốn (lượng 0): không là nhập cũng không là xuất.
 const IS_ADJ: &str = "m.movement_type = 'COST_ADJUSTMENT'";
 
-/// Vị trí đi / đến của bút toán chuyển kho (`fz`, `tz`) + khu của chính bút toán (`mz`).
 const SCOPE_JOINS: &str = "JOIN storage_bins mb ON mb.id = m.storage_bin_id \
      JOIN warehouse_zones mz ON mz.id = mb.zone_id \
      LEFT JOIN stock_transfer_lines tl ON tl.id = m.transfer_line_id \
@@ -77,7 +62,6 @@ const SCOPE_JOINS: &str = "JOIN storage_bins mb ON mb.id = m.storage_bin_id \
      LEFT JOIN storage_bins tb ON tb.id = tl.to_bin_id \
      LEFT JOIN warehouse_zones tz ON tz.id = tb.zone_id";
 
-/// Loại / id / số chứng từ của bút toán `m` (đọc kèm [`DOC_JOINS`]).
 pub(crate) const DOC_COLUMNS: &str = "CASE WHEN m.opening_line_id IS NOT NULL THEN 'OPENING' \
      WHEN m.gr_line_id IS NOT NULL THEN 'GOODS_RECEIPT' \
      WHEN m.transfer_line_id IS NOT NULL THEN 'TRANSFER' \
@@ -90,9 +74,9 @@ pub(crate) const DOC_COLUMNS: &str = "CASE WHEN m.opening_line_id IS NOT NULL TH
      COALESCE(so.id, gr.id, st.id, si.id, sc.id, sa.id, prc.id, prt.id, vi.id) AS doc_id, \
      COALESCE(so.opening_number, gr.gr_number, st.transfer_number, si.issue_number, \
               sc.count_number, sa.adjustment_number, prc.receipt_number, \
-              prt.return_number, vi.invoice_number) AS doc_number";
+              prt.return_number, vi.invoice_number) AS doc_number, \
+     COALESCE(prc.production_order_id, prt.production_order_id) AS doc_order_id";
 
-/// Cột của một bút toán (đọc kèm [`MOVEMENT_JOINS`]).
 static MOVEMENT_COLUMNS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "m.id, m.movement_type, m.movement_at, m.qty_base, m.unit_cost_vnd, m.value_vnd, \
@@ -104,7 +88,6 @@ static MOVEMENT_COLUMNS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Chứng từ nguồn của bút toán `m`: `si` = phiếu xuất (đủ cột cho [`DOC_COLUMNS`]).
 pub(crate) const DOC_JOINS: &str = "LEFT JOIN stock_opening_lines sol ON sol.id = m.opening_line_id \
      LEFT JOIN stock_openings so ON so.id = sol.opening_id \
      LEFT JOIN goods_receipt_lines grl ON grl.id = m.gr_line_id \
@@ -137,7 +120,6 @@ static MOVEMENT_JOINS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Hàng của lô + ngày (giờ VN) của bút toán đầu tiên, chưa có bút toán thì ngày nhận lô.
 const LOT_SPAN: &str = "SELECT l.item_id, \
      (COALESCE((SELECT min(m.movement_at) FROM inventory_movements m WHERE m.lot_id = l.id), \
                l.received_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE \
@@ -150,8 +132,6 @@ static SELECT_MOVEMENTS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Kỳ khoá gần nhất kết thúc trước ngày `{FROM}` (`period` NULL = chưa có) + thời điểm bắt đầu
-/// cộng bút toán (sau kỳ đó; chưa có kỳ thì từ đầu sổ).
 const SINCE: &str = r#"
     since AS (
         SELECT p.period,
@@ -162,9 +142,6 @@ const SINCE: &str = r#"
     )
 "#;
 
-/// Bút toán của thẻ kho: `$1` hàng, `$2` lô, `$3` vị trí, `$4` kho, `$5` từ ngày, `$6` tới ngày.
-/// Chọn theo vị trí thì không có chuyển kho nội bộ (đi và đến luôn khác vị trí).
-/// `base` = tồn cuối kỳ khoá (ảnh chụp) trong phạm vi.
 const CARD_SCOPED: &str = r#"
     WITH {SINCE},
     base AS (
@@ -214,7 +191,6 @@ static CARD_TOTALS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `$7` LIMIT, `$8` OFFSET. Tồn luỹ kế tính trên mọi dòng trong khoảng trước khi cắt trang.
 static CARD_ENTRIES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{}, rng AS ( \
@@ -240,7 +216,6 @@ fn card_scoped() -> String {
         .replace("{SCOPE_JOINS}", SCOPE_JOINS)
 }
 
-/// Nhập – xuất – tồn: `$1` từ ngày, `$2` tới ngày, `$3` kho, `$4` loại hàng, `$5` mẫu tìm kiếm.
 static SUMMARY_BASE: LazyLock<String> = LazyLock::new(|| {
     format!(
         r#"
@@ -340,8 +315,6 @@ const BALANCE_FROM: &str = "FROM stock_balances sbal \
      JOIN warehouse_zones z ON z.id = sb.zone_id \
      JOIN locations lo ON lo.id = z.location_id";
 
-// ---------------------------------------------------------------- dòng đọc
-
 #[derive(sqlx::FromRow)]
 struct MovementRow {
     id: Uuid,
@@ -359,6 +332,7 @@ struct MovementRow {
     doc_kind: String,
     doc_id: Uuid,
     doc_number: String,
+    doc_order_id: Option<Uuid>,
     #[sqlx(flatten)]
     item: ItemCols,
     #[sqlx(flatten)]
@@ -384,6 +358,7 @@ impl TryFrom<MovementRow> for MovementRecord {
                 kind: StockDocKind::from_str(&r.doc_kind)?,
                 id: r.doc_id,
                 number: r.doc_number,
+                production_order_id: r.doc_order_id,
             },
             reverses_movement_id: r.reverses_movement_id,
             created_by: UserRef {
@@ -481,9 +456,6 @@ impl TryFrom<BalanceRow> for BalanceRecord {
     }
 }
 
-// ---------------------------------------------------------------- lọc
-
-/// `m.movement_at` trong khoảng ngày (giờ Việt Nam, cả hai đầu).
 fn push_date_range(
     cond: &mut Where,
     qb: &mut QueryBuilder<Postgres>,
@@ -592,8 +564,6 @@ fn balance_order_by(f: &BalanceFilter) -> String {
     sql.push_str(", sbal.storage_bin_id");
     sql
 }
-
-// ---------------------------------------------------------------- repo
 
 impl StockQueryRepo for PgStockQueryRepo {
     async fn balances(

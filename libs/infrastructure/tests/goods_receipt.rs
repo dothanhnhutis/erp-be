@@ -1,8 +1,3 @@
-//! Phiếu nhập kho: điền sẵn từ PO, kiểm tra dòng, ghi sổ (phân bổ chi phí, lô, bút toán RECEIPT,
-//! số đã nhận + trạng thái PO), huỷ (đảo, thiếu tồn, kiểm kê), lô NCC khai kèm, nhận vượt (kể cả
-//! ghi sổ đồng thời), dung sai, file hoá đơn.
-//! Chạy: cargo test -p infrastructure --test goods_receipt  (cần DATABASE_URL)
-
 use domain::{
     entities::{
         currency::Currency,
@@ -38,7 +33,17 @@ fn dec(s: &str) -> Decimal {
     s.parse().unwrap()
 }
 
-/// Loại thông báo của các job `notification.create` đã xếp cho chứng từ `entity_id`.
+async fn recall_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload->>'entity_type' FROM outbox_events \
+         WHERE topic = 'notification.recall' AND payload->>'entity_id' = $1::TEXT",
+    )
+    .bind(entity_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 async fn notification_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT payload->>'type' FROM outbox_events \
@@ -60,24 +65,16 @@ struct Fx {
     g: Uuid,
     l: Uuid,
     pcs: Uuid,
-    /// Nguyên liệu, cần QC, đơn vị kg.
     gly: Uuid,
-    /// Bao bì, không cần QC, đơn vị cái.
     chai: Uuid,
-    /// Không quản lý tồn kho.
     ro: Uuid,
-    /// NCC có GLY + CHAI.
     v1: Uuid,
-    /// NCC chỉ có GLY.
     v2: Uuid,
     k1: Uuid,
-    /// Kho chỉ có vị trí bảo quản (không điền sẵn được).
     k2: Uuid,
-    /// K1/NL: tạm trữ, bảo quản, bảo quản đang tắt.
     tt: Uuid,
     a01: Uuid,
     x01: Uuid,
-    /// K1/BB: tạm trữ, bảo quản.
     btt: Uuid,
     p01: Uuid,
 }
@@ -234,8 +231,6 @@ impl Fx {
         }
     }
 
-    /// PO đã có sẵn trạng thái. `lines`: (hàng, đơn vị chính, số lượng, đơn giá). Trả về (id, số
-    /// phiếu, id các dòng).
     async fn po(
         &self,
         vendor: Uuid,
@@ -385,7 +380,6 @@ impl Fx {
             .unwrap()
     }
 
-    /// Phiếu mua trực tiếp (có số + ngày hoá đơn) đã ghi sổ.
     async fn posted_direct(&self, lines: Vec<NewGrLine>) -> GoodsReceiptDetail {
         let d = self
             .draft(NewGoodsReceipt {
@@ -398,7 +392,6 @@ impl Fx {
         done(self.post(d.receipt.id).await)
     }
 
-    /// (trạng thái, số đã nhận từng dòng theo `line_no`).
     async fn po_state(&self, po: Uuid) -> (String, Vec<Decimal>) {
         let status = sqlx::query_scalar("SELECT status FROM purchase_orders WHERE id = $1")
             .bind(po)
@@ -431,7 +424,6 @@ impl Fx {
         .normalize()
     }
 
-    /// Phiếu xuất (mẫu QC) đã ghi sổ: trừ `qty` của lô tại vị trí.
     async fn issue(&self, item: Uuid, uom: Uuid, lot: Uuid, bin: Uuid, qty: &str) {
         let issue: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_issues (issue_number, issue_type, created_by) \
@@ -519,7 +511,6 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
         )
         .await;
 
-    // Điền sẵn: mỗi dòng PO vào vị trí tạm trữ của khu đúng loại hàng, giá theo PO.
     let d = fx.draft(fx.prefill(fx.v1, vec![po], fx.k1)).await;
     assert!(
         d.receipt.gr_number.starts_with("GR"),
@@ -540,7 +531,6 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
     assert_eq!(d.lines[0].po_line.as_ref().unwrap().id, po_lines[0]);
     assert!(d.lines[0].requires_qc && !d.lines[1].requires_qc);
 
-    // Nhận 60 kg GLY kèm lô NCC khai báo mới; chi phí vận chuyển 300.000.
     let gly_line = d.lines[0].id;
     let expiry = PartialDate::parse("2028-06").unwrap();
     done(
@@ -574,7 +564,6 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
 
     let p = done(fx.post(d.receipt.id).await);
     assert_eq!(p.receipt.status, StockDocStatus::Posted);
-    // Phân bổ theo giá trị 3.000.000 : 2.000.000 → 180.000 / 120.000.
     let allocated: Vec<_> = p
         .lines
         .iter()
@@ -589,7 +578,6 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
     assert_eq!(gly_lot.unit_cost_vnd.normalize(), dec("53000"));
     assert_eq!(chai_lot.status, LotStatus::Released);
     assert_eq!(chai_lot.unit_cost_vnd.normalize(), dec("2120"));
-    // Có lô chờ QC → một job thông báo cho cả phiếu; dữ kiện chỉ liệt kê lô còn QUARANTINE.
     assert_eq!(
         notification_jobs(&fx.pool, p.receipt.id).await,
         ["LOT_QC_PENDING"]
@@ -616,7 +604,6 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
         ("NCC-01", Some(expiry))
     );
     assert_eq!(vl.vendor.as_ref().map(|v| v.id), Some(fx.v1));
-    // Lô không cần QC: người ghi sổ là người duyệt.
     let (released_by, qc_notes): (Option<Uuid>, Option<String>) =
         sqlx::query_as("SELECT released_by, qc_notes FROM lots WHERE id = $1")
             .bind(chai_lot.id)
@@ -625,7 +612,6 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
             .unwrap();
     assert_eq!(released_by, Some(fx.user));
     assert!(qc_notes.unwrap().contains(&p.receipt.gr_number));
-    // Bút toán RECEIPT tại thời điểm nhận hàng; tồn ở vị trí nhận.
     let at: Vec<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT movement_at FROM inventory_movements WHERE movement_type = 'RECEIPT'",
     )
@@ -648,11 +634,9 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
     assert_eq!(po_detail.receipts.len(), 1);
     assert_eq!(po_detail.receipts[0].gr_number, p.receipt.gr_number);
 
-    // Phiếu thứ hai chỉ còn 40 kg GLY; nhận vượt bị chặn (kể cả cộng các dòng của phiếu).
     let d2 = fx.draft(fx.prefill(fx.v1, vec![po], fx.k1)).await;
     assert_eq!(d2.lines.len(), 1);
     assert_eq!(d2.lines[0].received_qty.normalize(), dec("40"));
-    // Kiểm lại thấy dư 1 kg (hoá đơn vẫn 40): không tính là nhận vượt PO; thành tiền theo hoá đơn.
     let l = &done(
         fx.update_line(
             d2.receipt.id,
@@ -670,7 +654,6 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
         (dec("41"), dec("40"))
     );
     assert_eq!(l.line_amount.normalize(), dec("2000000"));
-    // Hoá đơn 41 → vượt PO.
     let r = rejected(
         fx.update_line(
             d2.receipt.id,
@@ -696,11 +679,9 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
     assert_eq!(r, [(2, over(&po_number, 1, "0", "KG"))]);
     let p2 = done(fx.post(d2.receipt.id).await);
     assert_eq!(fx.po_state(po).await.0, "RECEIVED");
-    // Lô theo SL thực nhận; giá vốn = tiền hoá đơn ÷ SL thực nhận.
     let lot2 = p2.lines[0].lot.clone().unwrap();
     assert_eq!(fx.balance(lot2.id, fx.tt).await, dec("41"));
     assert_eq!(lot2.unit_cost_vnd.normalize(), dec("48780.487805"));
-    // PO đã nhận đủ → RECEIVED, không còn nhận được.
     assert_eq!(
         fx.create(fx.prefill(fx.v1, vec![po], fx.k1)).await,
         GrWrite::OrdersRejected(vec![(
@@ -709,9 +690,9 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
         )])
     );
 
-    // Huỷ: đảo bút toán, trừ lại số đã nhận, tính lại trạng thái PO.
     let c = done(fx.cancel(p.receipt.id).await);
     assert_eq!(c.receipt.status, StockDocStatus::Cancelled);
+    assert_eq!(recall_jobs(&fx.pool, p.receipt.id).await, ["GOODS_RECEIPT"]);
     assert_eq!(
         fx.po_state(po).await,
         ("PARTIALLY_RECEIVED".into(), vec![dec("40"), dec("0")])
@@ -780,7 +761,6 @@ async fn direct_receipt_checks_lines_invoice_and_currency(pool: PgPool) {
         ]
     );
     assert_eq!(fx.count("SELECT count(*) FROM goods_receipts").await, 0);
-    // Có NCC: hàng phải nằm trong danh sách hàng của NCC.
     let r = rejected(
         fx.create(NewGoodsReceipt {
             lines: vec![fx.direct(fx.chai, fx.pcs, "1", fx.p01, "1")],
@@ -790,7 +770,6 @@ async fn direct_receipt_checks_lines_invoice_and_currency(pool: PgPool) {
     );
     assert_eq!(r, [(1, GrLineRejection::ItemNotSupplied)]);
 
-    // USD: giá vốn = thành tiền × tỉ giá / số lượng đơn vị chính (500 g = 0,5 kg).
     let d = fx
         .draft(NewGoodsReceipt {
             currency: Some(Currency::Usd),
@@ -824,7 +803,6 @@ async fn direct_receipt_checks_lines_invoice_and_currency(pool: PgPool) {
     assert_eq!(costs, [dec("37500"), dec("500000")]);
     assert_eq!(p.receipt.total_amount_vnd.normalize(), dec("625000"));
 
-    // Đã ghi sổ: chỉ sửa được hoá đơn / ghi chú; phiếu mua trực tiếp không được bỏ số hoá đơn.
     let extra = GoodsReceiptPatch {
         extra_cost: Some(dec("1")),
         ..Default::default()
@@ -861,7 +839,6 @@ async fn direct_receipt_checks_lines_invoice_and_currency(pool: PgPool) {
         Some("đã đối chiếu")
     );
 
-    // Loại tiền chỉ đổi được khi phiếu chưa có dòng; đổi sang VND → tỉ giá 1.
     let with_line = fx
         .draft(no_vendor(vec![
             fx.direct(fx.chai, fx.pcs, "1", fx.p01, "1"),
@@ -909,7 +886,6 @@ async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
         lines,
         ..fx.header(GrSourceType::Direct, Some(fx.v1))
     };
-    // Dòng 3 khác hạn dùng → sai; cả phiếu rollback, không để lại lô NCC.
     let r = rejected(
         fx.create(direct(vec![
             line("B-1", Some("2028-01"), None),
@@ -934,13 +910,11 @@ async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
         .collect();
     assert_eq!(ids[0], ids[1]);
     assert_eq!(fx.count("SELECT count(*) FROM vendor_lots").await, 1);
-    // Thêm nhà sản xuất cho lô NCC đã khai báo không có → khác dữ liệu → chọn lô có sẵn.
     let r = rejected(
         fx.create(direct(vec![line("B-1", None, Some("BASF"))]))
             .await,
     );
     assert_eq!(r, [(1, GrLineRejection::VendorLotConflict)]);
-    // Lô NCC của hàng khác.
     let chai_lot: Uuid = sqlx::query_scalar(
         "INSERT INTO vendor_lots (item_id, vendor_id, vendor_lot_code) \
          VALUES ($1, $2, 'C-1') RETURNING id",
@@ -999,7 +973,6 @@ async fn po_lines_must_belong_to_open_orders_of_the_same_vendor_and_currency(poo
         ]
     );
 
-    // Điền sẵn: PO sai NCC, PO không tồn tại, kho không có vị trí tạm trữ.
     let po_b: Uuid = sqlx::query_scalar("SELECT po_id FROM purchase_order_lines WHERE id = $1")
         .bind(b[0])
         .fetch_one(&fx.pool)
@@ -1018,7 +991,6 @@ async fn po_lines_must_belong_to_open_orders_of_the_same_vendor_and_currency(poo
         fx.create(fx.prefill(fx.v1, vec![po_a], fx.k2)).await,
         GrWrite::PrefillRejected(vec![(a_number.clone(), 1, GrLineRejection::NoReceivingBin)])
     );
-    // Vị trí nhận mặc định: vị trí tạm trữ đã chọn thay cho vị trí đầu tiên của khu.
     let tt2: Uuid = sqlx::query_scalar(
         "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
          SELECT zone_id, 'TT2', 'TT2', 'TEMPORARY' FROM storage_bins WHERE id = $1 RETURNING id",
@@ -1034,21 +1006,18 @@ async fn po_lines_must_belong_to_open_orders_of_the_same_vendor_and_currency(poo
     };
     let chosen = fx.draft(with_bins(vec![tt2])).await;
     assert!(chosen.lines.iter().all(|l| l.bin.id == tt2));
-    // Vị trí bảo quản, vị trí ngừng dùng, hai vị trí cùng loại khu → từ chối.
     for bins in [vec![fx.a01], vec![fx.x01], vec![fx.tt, tt2]] {
         assert_eq!(
             fx.create(with_bins(bins)).await,
             GrWrite::ReceivingBinInvalid
         );
     }
-    // PO USD: loại tiền + tỉ giá lấy theo PO.
     let usd = fx.draft(fx.prefill(fx.v1, vec![po_c], fx.k1)).await;
     assert_eq!(
         (usd.receipt.currency, usd.receipt.exchange_rate.normalize()),
         (Currency::Usd, dec("25000"))
     );
 
-    // Dòng PO nhận theo đơn vị của PO; PO bị huỷ sau khi lập nháp → không ghi sổ được.
     let d = fx
         .draft(fx.po_receipt(fx.v1, vec![fx.po_line(a[0], "4", fx.tt)]))
         .await;
@@ -1115,7 +1084,6 @@ async fn cancel_is_blocked_once_stock_moved_or_bins_are_counting(pool: PgPool) {
         fx.cancel(p2.receipt.id).await,
         GrWrite::BinsCounting(vec!["K1/BB/P01".into()])
     );
-    // Ghi sổ cũng bị chặn khi vị trí đang kiểm kê.
     let d = fx
         .draft(NewGoodsReceipt {
             invoice_no: Some("HD-2".into()),
@@ -1189,7 +1157,6 @@ async fn tolerance_allows_small_over_receipt_and_invoice_files_are_replaced(pool
         [(1, over(&po_number, 1, "110", "KG"))]
     );
     let d = done(tolerant.create(receipt("110"), &fx.actor).await.unwrap());
-    // Repo không dung sai từ chối đúng phiếu này lúc ghi sổ.
     assert_eq!(
         rejected(fx.post(d.receipt.id).await),
         [(1, over(&po_number, 1, "100", "KG"))]
@@ -1202,7 +1169,6 @@ async fn tolerance_allows_small_over_receipt_and_invoice_files_are_replaced(pool
     );
     assert_eq!(fx.po_state(po).await, ("RECEIVED".into(), vec![dec("110")]));
 
-    // File hoá đơn: gắn, thay (file cũ hẹn xoá qua outbox), gỡ.
     let file = |name: &str| {
         let file_id = Uuid::now_v7();
         NewCoaFile {
@@ -1261,7 +1227,6 @@ async fn tolerance_allows_small_over_receipt_and_invoice_files_are_replaced(pool
         GrWrite::NoInvoiceFile
     );
 
-    // Xoá phiếu nháp kèm file hoá đơn → file cũng bị hẹn xoá.
     let draft = fx.draft(fx.header(GrSourceType::Direct, None)).await;
     let f3 = NewCoaFile {
         destination: format!("goods-receipts/{}/invoice", draft.receipt.id),
@@ -1300,7 +1265,6 @@ async fn receipts_without_lots_awaiting_qc_do_not_notify(pool: PgPool) {
     let p = done(fx.post(d.receipt.id).await);
     assert_eq!(p.lines[0].lot.as_ref().unwrap().status, LotStatus::Released);
     assert!(notification_jobs(&fx.pool, p.receipt.id).await.is_empty());
-    // Lô tạo thẳng RELEASED (hàng không cần QC) vẫn có dòng "tạo lô" trong hồ sơ QC.
     let events: Vec<(Option<String>, String, Option<String>)> = sqlx::query_as(
         "SELECT from_status, to_status, notes FROM lot_status_events WHERE lot_id = $1",
     )

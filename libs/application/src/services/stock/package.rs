@@ -1,5 +1,3 @@
-//! Thùng của lô (xem, quét mã, chia lại trước lần in đầu) + in nhãn (ghi nhật ký in).
-
 use std::collections::HashSet;
 
 use domain::{
@@ -35,18 +33,15 @@ pub const INVALID_LABEL_IDS: &str = "Chọn từ 1 đến 200 nhãn mỗi lần 
 pub const DUPLICATE_LABEL_IDS: &str = "Danh sách in có id trùng nhau";
 pub const INVALID_COPIES: &str = "Số bản in mỗi nhãn phải từ 1 đến 100";
 
-/// Số nhãn tối đa mỗi lần in.
 const MAX_LABELS: usize = 200;
 const MAX_COPIES: i32 = 100;
 
-/// Khớp `packages.qty_base NUMERIC(18, 6)`.
 const PACKAGE_QTY_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 6,
     int_digits: 12,
     allow_zero: false,
 };
 
-/// Mã thùng quét được: trim + viết hoa (máy quét / gõ tay có thể lẫn chữ thường).
 pub fn normalize_package_code(code: &str) -> String {
     code.trim().to_ascii_uppercase()
 }
@@ -86,7 +81,6 @@ impl<R: PackageRepo> PackageService<R> {
         Self { repo }
     }
 
-    /// `GET /lots/{id}/packages`
     pub async fn list(
         &self,
         _granted: Granted<StockView>,
@@ -99,7 +93,6 @@ impl<R: PackageRepo> PackageService<R> {
             .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))
     }
 
-    /// `GET /packages/{code}` — quét mã thùng.
     pub async fn scan(
         &self,
         _granted: Granted<StockView>,
@@ -116,7 +109,6 @@ impl<R: PackageRepo> PackageService<R> {
             .ok_or_else(|| AppError::NotFound(PACKAGE_NOT_FOUND.into()))
     }
 
-    /// `GET /scan/{code}` — nhận diện mã quét được trên nhãn: thùng → lô → vị trí → hàng.
     pub async fn resolve(
         &self,
         _granted: Granted<StockView>,
@@ -131,7 +123,6 @@ impl<R: PackageRepo> PackageService<R> {
         Ok(ScanResponse::new(code, target))
     }
 
-    /// `PUT /lots/{id}/packages` — chia lại thùng, chỉ trước lần in nhãn thùng đầu tiên.
     pub async fn replace(
         &self,
         _granted: Granted<LotUpdate>,
@@ -168,7 +159,6 @@ impl<R: PackageRepo> PackageService<R> {
         Ok(packages.into_iter().map(Into::into).collect())
     }
 
-    /// `POST /labels/print` — ghi nhật ký in rồi trả dữ liệu nhãn.
     pub async fn print(
         &self,
         _granted: Granted<LabelPrint>,
@@ -240,7 +230,6 @@ mod tests {
 
     use super::*;
 
-    /// `(loại nhãn, id, số bản, lý do)` của một lần gọi in.
     type PrintCall = (LabelKind, Vec<Uuid>, i32, Option<String>);
 
     #[derive(Default)]

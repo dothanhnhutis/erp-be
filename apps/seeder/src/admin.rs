@@ -1,6 +1,3 @@
-//! Bootstrap super admin đầu tiên. Chỉ tạo khi CHƯA có user nào giữ role SUPER_ADMIN,
-//! nên chạy lại mỗi lần deploy là no-op (và không cần SEED_ADMIN_PASSWORD nữa).
-
 use anyhow::{Context, Result, bail};
 use application::security::password::hash_password;
 use domain::permissions::SUPER_ADMIN;
@@ -48,7 +45,6 @@ pub async fn bootstrap_admin(pool: &PgPool, env: AppEnv) -> Result<()> {
         );
     };
 
-    // Chỉ đọc credential khi thực sự cần tạo → sau lần đầu có thể xoá secret.
     let (email, password) = read_credentials(env)?;
 
     let taken: bool = sqlx::query_scalar(
@@ -101,7 +97,6 @@ fn read_credentials(env: AppEnv) -> Result<(String, String)> {
         None if !env.is_production() => DEV_DEFAULT_EMAIL.to_owned(),
         None => bail!("thiếu SEED_ADMIN_EMAIL (bắt buộc khi APP_ENV=production)"),
     };
-    // users.email phải lưu lowercase: login so khớp theo lower(email).
     let email = email.trim().to_lowercase();
     if !is_plausible_email(&email) {
         bail!("SEED_ADMIN_EMAIL không hợp lệ: {email}");

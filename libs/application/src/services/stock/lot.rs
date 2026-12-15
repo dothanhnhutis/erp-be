@@ -1,6 +1,3 @@
-//! Lô nội bộ: tra cứu + gắn / gỡ lô NCC + QC (duyệt / loại / tạm giữ). Lô chỉ sinh ra khi ghi
-//! sổ phiếu nhập / tồn đầu kỳ; sau đó chỉ QC (quyền `LOT_QC`) đổi được trạng thái.
-
 use chrono::NaiveDate;
 use domain::{
     entities::stock::{LotStatus, PartialDate, QcAction},
@@ -132,7 +129,6 @@ impl<R: LotRepo> LotService<R> {
         Self { repo }
     }
 
-    /// `GET /lots`
     pub async fn list(
         &self,
         _granted: Granted<StockView>,
@@ -147,7 +143,6 @@ impl<R: LotRepo> LotService<R> {
         ))
     }
 
-    /// `GET /lots/{id}`
     pub async fn get(
         &self,
         _granted: Granted<StockView>,
@@ -160,7 +155,6 @@ impl<R: LotRepo> LotService<R> {
             .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))
     }
 
-    /// `GET /lots/{id}/trace`
     pub async fn trace(
         &self,
         _granted: Granted<StockView>,
@@ -174,7 +168,6 @@ impl<R: LotRepo> LotService<R> {
             .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))
     }
 
-    /// `GET /market-lots`
     pub async fn market_lots(
         &self,
         _granted: Granted<StockView>,
@@ -194,7 +187,6 @@ impl<R: LotRepo> LotService<R> {
         ))
     }
 
-    /// `GET /market-lots/{code}`
     pub async fn market_lot(
         &self,
         _granted: Granted<StockView>,
@@ -212,7 +204,6 @@ impl<R: LotRepo> LotService<R> {
             .ok_or_else(|| AppError::NotFound(MARKET_LOT_NOT_FOUND.into()))
     }
 
-    /// `PATCH /lots/{id}`: gắn / gỡ lô NCC.
     pub async fn update(
         &self,
         _granted: Granted<LotUpdate>,
@@ -251,7 +242,6 @@ impl<R: LotRepo> LotService<R> {
         Ok(detail.into())
     }
 
-    /// `POST /lots/{id}/release` | `/reject` | `/hold` | `/retest`.
     pub async fn qc(
         &self,
         _granted: Granted<LotQc>,
@@ -292,7 +282,6 @@ impl<R: LotRepo> LotService<R> {
         Ok(detail.into())
     }
 
-    /// `PUT /lots/{id}/dates`: sửa NSX / HSD của lô tự sản xuất (QC).
     pub async fn set_dates(
         &self,
         _granted: Granted<LotQc>,
@@ -315,7 +304,6 @@ impl<R: LotRepo> LotService<R> {
         Ok(detail.into())
     }
 
-    /// `PUT /lots/{id}/market-lot-code`: đặt / bỏ số lô thị trường của lô tự sản xuất.
     pub async fn set_market_lot_code(
         &self,
         _granted: Granted<LotUpdate>,
@@ -338,7 +326,6 @@ impl<R: LotRepo> LotService<R> {
         Ok(detail.into())
     }
 
-    /// `PUT /lots/{id}/retest-date`: đặt / bỏ ngày kiểm lại của lô đã duyệt.
     pub async fn set_retest_date(
         &self,
         _granted: Granted<LotQc>,
@@ -578,7 +565,6 @@ mod tests {
         }
         assert!(svc.repo.qc_calls.lock().unwrap().is_empty());
 
-        // Duyệt không cần ghi chú; ghi chú được trim.
         let err = svc
             .qc(
                 qc_grant(),
@@ -655,7 +641,6 @@ mod tests {
         let user = Actor::user(Uuid::now_v7(), Vec::new());
         let id = Uuid::now_v7();
 
-        // Kiểm lại: không bắt buộc ghi chú, không nhận ngày kiểm lại.
         let svc = with_qc(LotQcWrite::NotFound);
         let err = svc
             .qc(
@@ -687,7 +672,6 @@ mod tests {
             [(QcAction::Retest, None)]
         );
 
-        // Lô chưa duyệt không kiểm lại được.
         let err = with_qc(LotQcWrite::WrongStatus(LotStatus::Quarantine))
             .qc(
                 qc_grant(),
@@ -702,7 +686,6 @@ mod tests {
             conflict(err),
             "Không kiểm lại được lô đang ở trạng thái chờ QC"
         );
-        // Lô đang chờ kiểm nghiệm lại: không tạm giữ, chỉ duyệt / loại.
         let err = with_qc(LotQcWrite::WrongStatus(LotStatus::Retest))
             .qc(qc_grant(), &user, id, QcAction::Hold, notes("khiếu nại"))
             .await
@@ -775,7 +758,6 @@ mod tests {
         assert!(matches!(err, AppError::Validation(m) if m == RETEST_DATE_NOT_FUTURE));
         assert!(svc.repo.retest_calls.lock().unwrap().is_empty());
 
-        // Hợp lệ → chuyển xuống repo (fake trả NotFound).
         let err = svc
             .qc(qc_grant(), &user, id, QcAction::Release, req(tomorrow))
             .await

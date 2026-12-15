@@ -38,7 +38,6 @@ impl PgVendorRepo {
     }
 }
 
-/// Cột của [`VendorRow`], alias `v`.
 macro_rules! vendor_columns {
     () => {
         "v.id, v.code, v.name, v.alias, v.tax_code, v.address, v.phone, v.email, v.notes, \
@@ -46,7 +45,6 @@ macro_rules! vendor_columns {
     };
 }
 
-/// Ghép thêm WHERE / ORDER BY.
 const SELECT_VENDOR: &str = concat!("SELECT ", vendor_columns!(), " FROM vendors v");
 
 const INSERT_VENDOR: &str = concat!(
@@ -55,7 +53,6 @@ const INSERT_VENDOR: &str = concat!(
     vendor_columns!()
 );
 
-/// Trường tuỳ chọn: `$n` = có đổi không, `$n+1` = giá trị mới (NULL = xoá).
 const UPDATE_VENDOR: &str = concat!(
     r#"
     UPDATE vendors v
@@ -73,7 +70,6 @@ const UPDATE_VENDOR: &str = concat!(
     vendor_columns!()
 );
 
-/// Hàng trong danh sách của NCC + đơn vị chính. Ghép thêm WHERE / ORDER BY.
 const SELECT_VENDOR_ITEM: &str = "SELECT vi.vendor_id, vi.created_at, \
      vi.vendor_item_code, vi.vendor_item_name, \
      i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type, \
@@ -340,7 +336,6 @@ impl VendorRepo for PgVendorRepo {
 
     async fn delete(&self, id: Uuid, actor: &str) -> Result<VendorDeletion, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // FOR UPDATE: chặn tạo phiếu mới (khoá FOR SHARE dòng NCC) trong lúc đếm và xoá.
         let locked: Option<i32> =
             sqlx::query_scalar("SELECT 1 FROM vendors WHERE id = $1 FOR UPDATE")
                 .bind(id)
@@ -360,7 +355,6 @@ impl VendorRepo for PgVendorRepo {
         if orders > 0 {
             return Ok(VendorDeletion::InUse(count(orders)));
         }
-        // Khoá FOR UPDATE ở trên cũng chặn gắn tài liệu mới (khoá FOR SHARE dòng NCC).
         let documents: i64 =
             sqlx::query_scalar("SELECT count(*) FROM item_documents WHERE vendor_id = $1")
                 .bind(id)
@@ -371,7 +365,6 @@ impl VendorRepo for PgVendorRepo {
             return Ok(VendorDeletion::HasDocuments(count(documents)));
         }
 
-        // Danh sách hàng là một phần của NCC → xoá cùng. Bảng khác chặn → rollback cả hai.
         for sql in [
             "DELETE FROM vendor_items WHERE vendor_id = $1",
             "DELETE FROM vendors WHERE id = $1",
@@ -445,7 +438,6 @@ impl VendorRepo for PgVendorRepo {
         actor: &str,
     ) -> Result<VendorItemWrite, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // KEY SHARE: NCC không bị xoá xen giữa, nhưng vẫn sửa được thông tin khác.
         let vendor: Option<i32> =
             sqlx::query_scalar("SELECT 1 FROM vendors WHERE id = $1 FOR KEY SHARE")
                 .bind(vendor_id)
@@ -456,7 +448,6 @@ impl VendorRepo for PgVendorRepo {
             return Ok(VendorItemWrite::VendorNotFound);
         }
 
-        // FOR SHARE: hàng không bị tắt / xoá xen giữa lúc kiểm tra và lúc ghi.
         let item: Option<(bool, bool)> =
             sqlx::query_as("SELECT is_active, is_stock_tracked FROM items WHERE id = $1 FOR SHARE")
                 .bind(item_id)
@@ -466,7 +457,6 @@ impl VendorRepo for PgVendorRepo {
         let Some((item_active, stock_tracked)) = item else {
             return Ok(VendorItemWrite::ItemNotFound);
         };
-        // Không đổi sau khi tạo → hàng không quản lý tồn kho chưa bao giờ có trong danh sách.
         if !stock_tracked {
             return Ok(VendorItemWrite::ItemNotStockTracked);
         }
@@ -478,12 +468,9 @@ impl VendorRepo for PgVendorRepo {
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-        // Thêm mới hàng đang tắt bị chặn; hàng đã có thì vẫn sửa được mã / tên của NCC.
         if exists.is_none() && !item_active {
             return Ok(VendorItemWrite::ItemInactive);
         }
-        // Hai request thêm cùng lúc: request sau không lỗi, chỉ thành "đã có" và ghi đè mã / tên.
-        // `xmax = 0` ⇔ dòng vừa được INSERT (không phải nhánh DO UPDATE).
         let created: bool = sqlx::query_scalar(
             "INSERT INTO vendor_items (vendor_id, item_id, vendor_item_code, vendor_item_name) \
              VALUES ($1, $2, $3, $4) \

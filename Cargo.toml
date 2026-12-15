@@ -22,8 +22,6 @@ tower-http = { version = "0.7.1", features = [
     "compression-full","request-id", "sensitive-headers"
 ] }
 
-# 2. Database (PostgreSQL không dùng ORM)
-# Hỗ trợ compile-time SQL check, UUIDv7 và JSONB
 sqlx = { version = "0.9.0", features = [
     "runtime-tokio",
     "tls-native-tls",
@@ -34,17 +32,14 @@ sqlx = { version = "0.9.0", features = [
     "macros",
     "rust_decimal",
 ] }
-# Số thập phân chính xác cho cột NUMERIC (tỉ lệ / hệ số quy đổi đơn vị tính)
 rust_decimal = "1.43.0"
 
-# 3. Serialization & Validation
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 validator = { version = "0.21.0", features = ["derive"] }
-reqwest = { version = "0.13.5", features = ["json", "query"] }
+reqwest = { version = "0.13.5", features = ["json", "query", "form"] }
 
 
-# 4. Utilities
 uuid = { version = "1.29.2", features = ["v7", "serde", "fast-rng"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 time =  "0.3.55"
@@ -56,12 +51,10 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 tracing-appender = "0.2.5"
 
-# 5. Cache
 redis = { version = "1.8.1", features = ["tokio-comp", "connection-manager"] }
 moka = { version = "0.12.16", features = ["future"] }
 deadpool = "0.13.1"
 
-# 6. Security (JWT & Password Hashing)
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust_crypto"] }
 argon2 = { version = "0.6.0", features = ["getrandom"] }
 rand = { version = "0.10.3", features = ["std"] }
@@ -71,34 +64,28 @@ base64 = "0.23.1"
 ctutils = "0.4.8"
 
 
-# 7. Messaging & Email (RabbitMQ + Gmail SMTP)
 lapin = "4.12.3"
 futures-lite = "2.6.1"
 lettre = { version = "0.11.23", default-features = false, features = [
     "tokio1-rustls-tls",
-    "ring",           # crypto provider cho rustls (STARTTLS/TLS); thiếu là panic lúc gửi
+    "ring",
     "smtp-transport",
     "builder",
 ] }
 
-# Xử lý ảnh upload (avatar): chỉ decode JPEG/PNG/WebP, encode JPEG.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 
-# Cloudfare R2 storage
 aws-config = { version = "1.13.1", features = ["behavior-version-latest"] }
 aws-sdk-s3 = "1.158.0"
 
 
-# my crate
 shared = { path = "libs/shared" }
 infrastructure = {path = "libs/infrastructure"}
 application = {path = "libs/application"}
 domain = {path = "libs/domain"}
 
 [profile.release]
-# Tối ưu hóa file binary cho Production
-opt-level = 3     # Tối ưu hóa tốc độ tối đa
-lto = true        # Link Time Optimization (giảm kích thước file build)
-codegen-units = 1 # Giúp compiler tối ưu hóa tốt hơn
-# panic = "abort"   # Giảm kích thước file bằng cách bỏ qua stack unwinding
-strip = true      # Loại bỏ các ký tự debug để file cực nhẹ
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

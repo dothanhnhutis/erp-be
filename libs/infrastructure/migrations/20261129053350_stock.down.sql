@@ -1,4 +1,3 @@
--- Xoá bảng kéo theo trigger của chúng; hàm trigger xoá riêng.
 DROP TABLE IF EXISTS stock_balances,
 inventory_movements,
 stock_adjustment_lines,

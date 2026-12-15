@@ -57,22 +57,18 @@ use crate::services::{
     },
 };
 
-/// Gán role không tồn tại / đã vô hiệu hoá / đã xoá.
 pub const ROLE_NOT_ASSIGNABLE: &str = "Vai trò không tồn tại hoặc đã bị vô hiệu hoá";
 
-/// Đổi quyền / trạng thái / xoá vai trò hệ thống (vd Super Admin).
 pub const SYSTEM_ROLE_PROTECTED: &str =
     "Vai trò hệ thống chỉ được đổi tên và mô tả; không thể đổi quyền, vô hiệu hoá hoặc xoá";
 
 pub const PERMISSION_NOT_FOUND: &str = "Quyền không tồn tại";
 
-/// Xoá / đổi mã, nhóm, tỉ lệ của đơn vị tính chuẩn (do `erp-seeder system` tạo).
 pub const SYSTEM_UOM_PROTECTED: &str = "Đơn vị tính chuẩn chỉ được đổi tên và bật/tắt; \
      không thể xoá hoặc đổi mã, nhóm, tỉ lệ";
 
 pub const UOM_NOT_FOUND: &str = "Không tìm thấy đơn vị tính";
 
-/// Hàng không quản lý tồn kho (vd nước RO) bật theo lô / kiểm nhập.
 pub const UNTRACKED_NO_LOT_QC: &str = "Hàng không quản lý tồn kho không theo lô và không kiểm nhập";
 pub const UNTRACKED_NO_STOCK_LEVELS: &str = "Hàng không quản lý tồn kho không đặt được tồn tối \
      thiểu, lượng đặt gợi ý, số ngày cảnh báo hạn dùng và số tháng hạn dùng";
@@ -90,7 +86,6 @@ pub const BOM_PERIOD_OVERLAP: &str = "Đã có công thức đang dùng của h�
 pub const BOM_SELF_APPROVAL: &str = "Người duyệt công thức phải khác người lập";
 pub const BATCH_NO_TAKEN: &str = "Số lô ra đã được dùng (lô có sẵn hoặc lệnh sản xuất khác)";
 
-/// Số vượt độ chính xác của cột (vd tổng tiền phiếu do trigger cộng dồn).
 pub const NUMERIC_OVERFLOW: &str = "Số lượng hoặc số tiền vượt giới hạn cho phép";
 
 pub const VND_RATE_MUST_BE_ONE: &str = "Tiền VND luôn có tỉ giá 1";
@@ -120,7 +115,6 @@ pub enum AppError {
     #[error("Conflict error: {0}")]
     Conflict(String),
 
-    /// Gọi quá dày; client nên đợi `retry_after_secs` giây (HTTP 429 + `Retry-After`).
     #[error("Too many requests: {message}")]
     TooManyRequests {
         message: String,
@@ -194,13 +188,11 @@ impl From<RepoError> for AppError {
                     UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE => {
                         "Mã hàng của NCC đã dùng cho hàng khác của nhà cung cấp này"
                     }
-                    // Bộ đếm cấp số tuần tự → chỉ trùng khi dữ liệu bị sửa tay.
                     UQ_PURCHASE_ORDERS_PO_NUMBER => "Số phiếu mua hàng đã tồn tại",
                     UQ_GOODS_RECEIPTS_GR_NUMBER => "Số phiếu nhập kho đã tồn tại",
                     UQ_VENDOR_LOTS_ITEM_VENDOR_CODE => {
                         "Số lô NCC này đã được khai báo cho hàng hoá và nhà cung cấp này"
                     }
-                    // Hai chứng từ ghi sổ đồng thời cùng tạo một mã lô mới.
                     UQ_LOTS_LOT_CODE => {
                         "Mã lô vừa được chứng từ khác ghi sổ; hãy đổi mã lô hoặc tải lại phiếu"
                     }
@@ -234,12 +226,9 @@ impl From<RepoError> for AppError {
                 };
                 AppError::Validation(msg.into())
             }
-            // Trigger bảo vệ vai trò / đơn vị tính hệ thống là lớp chặn cuối; ràng buộc khác vi
-            // phạm = lỗi code.
             RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED => {
                 AppError::Conflict(SYSTEM_ROLE_PROTECTED.into())
             }
-            // Danh sách "vai trò được gán": lớp chặn cuối ở DB (service đã kiểm phần lớn trước).
             RepoError::CheckViolation(c) if c == CHK_ROLE_GRANTABLE_ROLES_ACYCLIC => {
                 AppError::Validation(
                     "Không thể cho phép gán vai trò này: sẽ tạo vòng (vai trò kia đã được gán \
@@ -256,7 +245,6 @@ impl From<RepoError> for AppError {
             RepoError::CheckViolation(c) if c == CHK_UOMS_SYSTEM_PROTECTED => {
                 AppError::Conflict(SYSTEM_UOM_PROTECTED.into())
             }
-            // Ràng buộc giữa các trường của phiếu mua hàng: dữ liệu gửi lên kết hợp sai.
             RepoError::CheckViolation(c) if c == CHK_ITEMS_UNTRACKED_NO_LOT_QC => {
                 AppError::Validation(UNTRACKED_NO_LOT_QC.into())
             }
@@ -266,7 +254,6 @@ impl From<RepoError> for AppError {
             RepoError::CheckViolation(c) if c == CHK_ITEMS_UNTRACKED_NO_SHELF_LIFE => {
                 AppError::Validation(UNTRACKED_NO_SHELF_LIFE.into())
             }
-            // Lớp chặn cuối của giữ hàng: chứng từ khác lấy vào phần lệnh SX đang giữ.
             RepoError::CheckViolation(c) if c == CHK_STOCK_BALANCES_RESERVED => {
                 AppError::Conflict(STOCK_RESERVED.into())
             }
@@ -298,7 +285,6 @@ impl From<RepoError> for AppError {
             RepoError::CheckViolation(c) if c == CHK_GOODS_RECEIPTS_SELLER => {
                 AppError::Validation(SELLER_REQUIRED.into())
             }
-            // Xuất sản xuất thiếu lệnh / loại khác gắn lệnh; sửa phiếu làm thiếu bên nhận hàng trả.
             RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_PRODUCTION_ORDER => {
                 AppError::Validation(PRODUCTION_ORDER_RULE.into())
             }
@@ -311,7 +297,6 @@ impl From<RepoError> for AppError {
             RepoError::CheckViolation(c) if c == CHK_ITEM_DOCUMENTS_EXPIRES_ON => {
                 AppError::Validation(DOCUMENT_EXPIRES_BEFORE_ISSUED.into())
             }
-            // Lớp chặn cuối của sổ kho (app đã kiểm trước; chỉ gặp khi chứng từ ghi đồng thời).
             RepoError::CheckViolation(c) if c == CHK_STOCK_BALANCES_QTY => {
                 AppError::Conflict(STOCK_INSUFFICIENT.into())
             }
@@ -332,21 +317,8 @@ impl From<RepoError> for AppError {
             }
             RepoError::CheckViolation(c) => AppError::Internal(format!("vi phạm ràng buộc {c}")),
             RepoError::NumericOverflow => AppError::Validation(NUMERIC_OVERFLOW.into()),
-            // DB chứa dữ liệu domain coi là sai → lỗi hệ thống, KHÔNG phải lỗi client
             RepoError::Mapping(d) => AppError::Internal(d.to_string()),
             RepoError::Unexpected(err) => AppError::Internal(err.to_string()),
         }
     }
 }
-
-// impl From<StorageError> for AppError {
-//     fn from(e: StorageError) -> Self {
-//         match e {
-//             StorageError::Unavailable(err) => AppError::Internal(err.to_string()),
-//             StorageError::Unauthorized => AppError::Internal(String::new()),
-//             StorageError::NotFound { key } => AppError::Internal(key.to_string()),
-//             StorageError::InvalidRequest(err) => AppError::Internal(err.to_string()),
-//             StorageError::Internal(err) => AppError::Internal(err.to_string()),
-//         }
-//     }
-// }

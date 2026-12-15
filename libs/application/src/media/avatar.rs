@@ -1,22 +1,14 @@
-//! Xử lý ảnh avatar upload: phần nhận ảnh chung ở [`super::upload_image`] (magic bytes, `Limits`,
-//! EXIF, nền trắng, JPEG); ở đây cắt vuông ở giữa rồi resize 2 cỡ.
-//! CPU-bound → gọi trong `spawn_blocking`.
-
 pub use super::upload_image::{
     CONTENT_TYPE, MAX_SIDE, MIN_SIDE, UploadImageError as AvatarImageError,
 };
 use super::upload_image::{decode_untrusted, encode_jpeg, flatten_on_white, resize};
 
-/// Cạnh ảnh chính (hồ sơ, trang chi tiết).
 pub const MAIN_SIZE: u32 = 512;
-/// Cạnh ảnh nhỏ (danh sách, menu).
 pub const THUMB_SIZE: u32 = 128;
 
-/// Hai bản JPEG vuông đã xử lý.
 #[derive(Debug, Clone)]
 pub struct ProcessedAvatar {
     pub main: Vec<u8>,
-    /// Cạnh ảnh chính (= `MAIN_SIZE`, hoặc nhỏ hơn nếu ảnh gốc nhỏ — không phóng to).
     pub main_side: u32,
     pub thumb: Vec<u8>,
 }
@@ -64,13 +56,11 @@ mod tests {
         px.0.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 12)
     }
 
-    /// JPEG `w`×`h`: nửa trái đỏ, nửa phải xanh dương, kèm EXIF orientation (+ chuỗi giả GPS).
     fn jpeg_with_exif(w: u32, h: u32, orientation: u16) -> Vec<u8> {
         let img = RgbImage::from_fn(w, h, |x, _| if x < w / 2 { Rgb([255, 0, 0]) } else { Rgb([0, 0, 255]) });
         let mut plain = Vec::new();
         JpegEncoder::new_with_quality(&mut plain, 95).encode_image(&img).unwrap();
 
-        // TIFF big-endian, 1 entry: Orientation (0x0112, SHORT, 1, value); kèm chuỗi giả GPS.
         let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
         exif.extend_from_slice(&orientation.to_be_bytes());
         exif.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
@@ -79,7 +69,7 @@ mod tests {
         app1.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
         app1.extend_from_slice(&exif);
 
-        let mut out = plain[..2].to_vec(); // SOI
+        let mut out = plain[..2].to_vec();
         out.extend_from_slice(&app1);
         out.extend_from_slice(&plain[2..]);
         out
@@ -87,7 +77,6 @@ mod tests {
 
     #[test]
     fn transparent_png_becomes_white_square_jpegs() {
-        // 1000×600: viền trong suốt, giữa đỏ đặc.
         let img = RgbaImage::from_fn(1000, 600, |x, y| {
             if (300..700).contains(&x) && (100..500).contains(&y) {
                 Rgba([255, 0, 0, 255])
@@ -102,7 +91,6 @@ mod tests {
         let thumb = decode(&out.thumb);
         assert_eq!(main.dimensions(), (MAIN_SIZE, MAIN_SIZE));
         assert_eq!(thumb.dimensions(), (THUMB_SIZE, THUMB_SIZE));
-        // Cắt vuông ở giữa (600×600 từ x=200): góc là nền trong suốt → trắng, tâm đỏ.
         assert!(near(main.get_pixel(2, 2), [255, 255, 255]), "{:?}", main.get_pixel(2, 2));
         assert!(near(main.get_pixel(256, 256), [255, 0, 0]), "{:?}", main.get_pixel(256, 256));
         assert!(!out.main.windows(4).any(|w| w == b"Exif"));
@@ -110,7 +98,6 @@ mod tests {
 
     #[test]
     fn exif_orientation_is_applied_then_stripped() {
-        // Orientation 6 = xoay 90° theo chiều kim đồng hồ khi hiển thị: cột trái → hàng trên.
         let src = jpeg_with_exif(300, 200, 6);
         assert!(src.windows(3).any(|w| w == b"GPS"));
         let out = process(&src).unwrap();
@@ -143,7 +130,6 @@ mod tests {
         let tiny = png(&RgbaImage::from_pixel(32, 400, Rgba([0, 0, 0, 255])));
         assert_eq!(process(&tiny).unwrap_err(), AvatarImageError::TooSmall);
 
-        // File nhỏ nhưng khai báo quá rộng → bị Limits chặn trước khi cấp phát.
         let wide = png(&RgbaImage::from_pixel(9000, 2, Rgba([0, 0, 0, 255])));
         assert_eq!(process(&wide).unwrap_err(), AvatarImageError::TooLarge);
 

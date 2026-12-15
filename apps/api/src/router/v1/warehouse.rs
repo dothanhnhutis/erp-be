@@ -18,7 +18,6 @@ use crate::{
     state::AppState,
 };
 
-/// `/warehouse`: kho (`/locations`) → khu vực (`/zones`) → vị trí (`/bins`).
 pub fn create_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,

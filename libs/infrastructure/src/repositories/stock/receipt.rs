@@ -1,11 +1,3 @@
-//! Phiếu nhập kho: nháp + dòng (theo PO / mua trực tiếp), ghi sổ (phân bổ chi phí, tạo lô, bút
-//! toán `RECEIPT`, cộng số đã nhận của PO), huỷ (đảo + trừ lại số đã nhận), file hoá đơn.
-//!
-//! Alias riêng: `g` = goods_receipts, `gl` = goods_receipt_lines, `pol` = purchase_order_lines,
-//! `po` = purchase_orders, `pl` = lô đã tạo cho dòng, `f` = file hoá đơn.
-//! Thứ tự khoá khi ghi sổ / huỷ: đầu phiếu → PO (theo id) → dòng PO (theo id) → hàng hoá → vị
-//! trí → lô → tồn.
-
 use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
@@ -72,14 +64,12 @@ use crate::{
     repositories::notification,
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "GR";
 const SOURCE: Source = Source::GrLine;
 
 #[derive(Clone)]
 pub struct PgGoodsReceiptRepo {
     pool: PgPool,
-    /// Được nhận vượt số đặt của dòng PO tối đa bao nhiêu % (0 = không vượt).
     over_receipt_pct: Decimal,
 }
 
@@ -92,9 +82,6 @@ impl PgGoodsReceiptRepo {
     }
 }
 
-// ---------------------------------------------------------------- đọc
-
-/// Đầu phiếu + NCC + người lập / ghi sổ / huỷ + file hoá đơn + tổng các dòng.
 const SELECT_RECEIPT: &str = "SELECT g.id, g.gr_number, g.source_type, g.seller_name, \
      g.invoice_no, g.invoice_date, g.delivery_note_no, g.received_at, g.status, g.currency, \
      g.exchange_rate, g.extra_cost, g.extra_cost_notes, g.notes, g.posted_at, g.cancelled_at, \
@@ -166,7 +153,6 @@ const INSERT_LINE: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 "#;
 
-/// Ghi đè mọi trường sửa được của dòng (đã áp patch ở app).
 const UPDATE_LINE: &str = r#"
     UPDATE goods_receipt_lines
     SET uom_id = $3, uom_code = $4, uom_name = $5, conversion_factor = $6, received_qty = $7,
@@ -175,8 +161,6 @@ const UPDATE_LINE: &str = r#"
     WHERE id = $2 AND gr_id = $1
 "#;
 
-/// `$n::BOOLEAN` = có đổi trường xoá được ngay sau (giá trị NULL = xoá). Tiền VND: tỉ giá về 1
-/// khi không gửi; gửi khác 1 → CHECK `chk_goods_receipts_vnd_rate`.
 const UPDATE_RECEIPT: &str = r#"
     UPDATE goods_receipts
     SET seller_name = CASE WHEN $2::BOOLEAN THEN $3::VARCHAR ELSE seller_name END,
@@ -195,7 +179,6 @@ const UPDATE_RECEIPT: &str = r#"
     WHERE id = $1
 "#;
 
-/// Trạng thái PO theo số đã nhận của các dòng; chỉ ghi khi đổi (tránh dòng audit thừa).
 const SYNC_PO_STATUS: &str = r#"
     UPDATE purchase_orders po SET status = t.status
     FROM (SELECT pol.po_id,
@@ -208,11 +191,9 @@ const SYNC_PO_STATUS: &str = r#"
       AND po.status <> t.status
 "#;
 
-/// Tổng nhận theo hoá đơn (đơn vị chính) của phiếu theo dòng PO.
 const RECEIPT_PO_QTY: &str = "SELECT po_line_id, sum(invoice_qty_base) FROM goods_receipt_lines \
      WHERE gr_id = $1 AND po_line_id IS NOT NULL GROUP BY po_line_id ORDER BY po_line_id";
 
-/// Cộng `$2 ×` tổng nhận của phiếu `$1` vào số đã nhận của dòng PO.
 static APPLY_RECEIPT_QTY: LazyLock<String> = LazyLock::new(|| {
     format!(
         "UPDATE purchase_order_lines pol SET received_qty = pol.received_qty + $2 * t.qty \
@@ -559,7 +540,6 @@ fn receipt_order_by(f: &GoodsReceiptFilter) -> String {
         |sort| match sort {
             GoodsReceiptSort::GrNumber => ("g.gr_number", ""),
             GoodsReceiptSort::ReceivedAt => ("g.received_at", ""),
-            // Thứ tự nghiệp vụ, không theo chữ cái.
             GoodsReceiptSort::Status => (
                 "CASE g.status WHEN 'DRAFT' THEN 0 WHEN 'POSTED' THEN 1 ELSE 2 END",
                 "",
@@ -600,7 +580,6 @@ async fn fetch_detail(
     }))
 }
 
-/// Đọc lại chi tiết sau khi ghi trong cùng transaction (phải còn tồn tại).
 async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<GoodsReceiptDetail, RepoError> {
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
@@ -614,9 +593,6 @@ async fn commit_detail(
     Ok(GrWrite::Done(detail))
 }
 
-// ---------------------------------------------------------------- đầu phiếu
-
-/// Đầu phiếu đã khoá `FOR UPDATE`.
 #[derive(sqlx::FromRow)]
 struct LockedRow {
     status: String,
@@ -643,7 +619,6 @@ struct Locked {
     invoice_file_id: Option<Uuid>,
 }
 
-/// Phần đầu phiếu mà việc kiểm tra dòng cần.
 #[derive(Debug, Clone, Copy)]
 struct Header {
     source_type: GrSourceType,
@@ -681,7 +656,6 @@ async fn lock_receipt(conn: &mut PgConnection, id: Uuid) -> Result<Option<Locked
     .map_err(RepoError::from)
 }
 
-/// `None` nếu không tồn tại. `FOR SHARE`: NCC không bị tắt / xoá xen giữa.
 async fn vendor_active(conn: &mut PgConnection, id: Uuid) -> Result<Option<bool>, RepoError> {
     sqlx::query_scalar("SELECT is_active FROM vendors WHERE id = $1 FOR SHARE")
         .bind(id)
@@ -690,21 +664,15 @@ async fn vendor_active(conn: &mut PgConnection, id: Uuid) -> Result<Option<bool>
         .map_err(map_sqlx_error)
 }
 
-// ---------------------------------------------------------------- kiểm tra dòng
-
-/// Dòng cần kiểm tra (đã áp patch / đọc từ DB lúc ghi sổ).
 struct LineInput {
     line_no: i32,
     item_id: Uuid,
     bin_id: Uuid,
-    /// Lô NCC có sẵn (lô NCC khai báo kèm được tạo sau, đúng hàng + NCC).
     vendor_lot_id: Option<Uuid>,
     po_line_id: Option<Uuid>,
-    /// Đơn vị chính — chỉ dùng cho dòng theo PO (kiểm nhận vượt).
     qty_base: Decimal,
 }
 
-/// Dòng PO đọc lúc kiểm tra (đã khoá khi ghi sổ).
 #[derive(sqlx::FromRow)]
 struct PoLineState {
     id: Uuid,
@@ -720,26 +688,18 @@ struct PoLineState {
     uom_code: String,
 }
 
-/// Phạm vi kiểm tra.
 struct Scope {
-    /// Phiếu đã có (thêm / sửa dòng): cộng dòng khác của phiếu khi kiểm nhận vượt.
     gr_id: Option<Uuid>,
-    /// Dòng đang sửa (không cộng hai lần).
     exclude_line: Option<Uuid>,
-    /// Ghi sổ: khoá PO + dòng PO, kiểm kiểm kê đang đếm.
     posting: bool,
 }
 
 struct LineChecks {
-    /// Lý do đầu tiên của mỗi dòng sai.
     rejected: Vec<(i32, GrLineRejection)>,
-    /// Hàng → cần QC không.
     requires_qc: HashMap<Uuid, bool>,
-    /// Các PO có dòng trong phiếu (theo id).
     po_ids: Vec<Uuid>,
 }
 
-/// Dòng PO đọc khi kiểm tra; ghi sổ thì khoá PO trước (theo id), rồi khoá dòng PO (theo id).
 async fn po_lines(
     conn: &mut PgConnection,
     ids: &[Uuid],
@@ -771,14 +731,12 @@ async fn po_lines(
     Ok(rows.into_iter().map(|r| (r.id, r)).collect())
 }
 
-/// Còn nhận được bao nhiêu (đơn vị của dòng PO), làm tròn xuống 3 chữ số, không âm.
 fn remaining_in_uom(left_base: Decimal, factor: Decimal) -> Decimal {
     (left_base.max(Decimal::ZERO) / factor)
         .round_dp_with_strategy(3, RoundingStrategy::ToZero)
         .normalize()
 }
 
-/// Kiểm tra PO / hàng / vị trí / lô NCC / nhận vượt của các dòng, theo lô (một câu cho mọi dòng).
 async fn check_lines(
     conn: &mut PgConnection,
     header: Header,
@@ -794,7 +752,6 @@ async fn check_lines(
     let mut item_ids: Vec<Uuid> = lines.iter().map(|l| l.item_id).collect();
     item_ids.sort_unstable();
     item_ids.dedup();
-    // FOR SHARE OF i: hàng không bị tắt / đổi cờ QC xen giữa lúc kiểm tra và lúc ghi.
     #[allow(clippy::type_complexity)]
     let items: HashMap<Uuid, (bool, bool, String, bool, bool)> = sqlx::query_as(
         "SELECT i.id, i.is_active, i.is_stock_tracked, i.item_type, i.requires_qc, \
@@ -832,7 +789,6 @@ async fn check_lines(
             .collect()
     };
 
-    // Nhận vượt: đã nhận + dòng khác của phiếu + các dòng đang kiểm ≤ số đặt × (1 + dung sai).
     let mut others: HashMap<Uuid, Decimal> = HashMap::new();
     if let (Some(gr_id), false) = (scope.gr_id, po_line_ids.is_empty()) {
         others = sqlx::query_as(
@@ -915,7 +871,6 @@ async fn check_lines(
                 None => reject(GrLineRejection::ItemNotFound),
                 Some((false, ..)) => reject(GrLineRejection::ItemInactive),
                 Some((true, false, ..)) => reject(GrLineRejection::ItemUntracked),
-                // Dòng theo PO: hàng đã được duyệt cùng PO, không đòi còn trong danh sách NCC.
                 Some((_, _, _, _, false)) if line.po_line_id.is_none() => {
                     reject(GrLineRejection::ItemNotSupplied)
                 }
@@ -974,15 +929,11 @@ async fn check_lines(
     })
 }
 
-// ---------------------------------------------------------------- dòng nháp
-
-/// Dòng sau khi lấy dữ liệu dòng PO / áp patch, trước khi kiểm tra.
 struct Draft {
     line_no: i32,
     po_line_id: Option<Uuid>,
     item_id: Uuid,
     uom_id: Uuid,
-    /// Đã biết (dòng PO, hoặc giữ bản chụp khi không đổi đơn vị) → không lấy lại.
     unit: Option<ResolvedUnit>,
     received_qty: Decimal,
     invoice_qty: Decimal,
@@ -993,7 +944,6 @@ struct Draft {
     notes: Option<String>,
 }
 
-/// Dòng PO làm đích của dòng nhập: hàng + bản chụp đơn vị + đơn giá.
 #[derive(sqlx::FromRow)]
 struct PoLineSource {
     id: Uuid,
@@ -1005,7 +955,6 @@ struct PoLineSource {
     unit_price: Decimal,
 }
 
-/// Dòng gửi lên → [`Draft`]. Dòng PO không tồn tại → lý do.
 async fn to_drafts(
     conn: &mut PgConnection,
     lines: Vec<(i32, NewGrLine)>,
@@ -1096,9 +1045,6 @@ type VendorLotRow = (
     Option<String>,
 );
 
-/// Lô NCC khai báo kèm: dùng lại lô cùng (hàng, NCC, số lô) nếu khớp ngày / nhà sản xuất gửi
-/// kèm; chưa có thì tạo. Hai phiếu cùng tạo một lô NCC: `ON CONFLICT DO NOTHING` đợi bên kia
-/// commit rồi đọc lại.
 async fn resolve_vendor_lot(
     conn: &mut PgConnection,
     item_id: Uuid,
@@ -1159,8 +1105,6 @@ async fn resolve_vendor_lot(
     ))
 }
 
-/// Kiểm tra các dòng nháp; dòng hợp lệ được lấy đơn vị (dòng mua trực tiếp) và lô NCC khai báo
-/// kèm (tạo nếu cần). Trả mọi lý do sai, theo `line_no`.
 async fn vet(
     conn: &mut PgConnection,
     header: Header,
@@ -1213,7 +1157,6 @@ async fn vet(
 fn vendor_lot_id(d: &Draft) -> Option<Uuid> {
     match &d.vendor_lot {
         Some(VendorLotInput::Existing(id)) => Some(*id),
-        // `vet` đã đổi lô khai báo kèm thành lô có sẵn.
         _ => None,
     }
 }
@@ -1245,8 +1188,6 @@ async fn insert_draft(conn: &mut PgConnection, gr_id: Uuid, d: &Draft) -> Result
     Ok(())
 }
 
-// ---------------------------------------------------------------- điền sẵn từ PO
-
 #[derive(sqlx::FromRow)]
 struct PrefillOrder {
     po_number: String,
@@ -1265,7 +1206,6 @@ struct PrefillLine {
     remaining: Decimal,
 }
 
-/// Kết quả điền sẵn: loại tiền + tỉ giá chốt được và các dòng (kèm nhãn `số PO / STT dòng`).
 struct Prefilled {
     currency: Currency,
     exchange_rate: Option<Decimal>,
@@ -1273,7 +1213,6 @@ struct Prefilled {
     labels: Vec<(String, i32)>,
 }
 
-/// Kiểm tra các PO và lấy phần còn lại của từng dòng. `Err` = kết quả trả ngay cho client.
 async fn prefill(
     conn: &mut PgConnection,
     vendor_id: Option<Uuid>,
@@ -1317,7 +1256,6 @@ async fn prefill(
     if !rejected.is_empty() {
         return Ok(Err(GrWrite::OrdersRejected(rejected)));
     }
-    // Tỉ giá: gửi lên → VND = 1 → các PO cùng một tỉ giá.
     let exchange_rate = exchange_rate.or(match currency {
         Currency::Vnd => Some(Decimal::ONE),
         Currency::Usd => {
@@ -1350,8 +1288,6 @@ async fn prefill(
         return Ok(Err(GrWrite::NothingToReceive));
     }
 
-    // Vị trí nhận: vị trí đã chọn của loại khu, không chọn → tạm trữ đang bật đầu tiên của loại
-    // khu đó trong kho nhận.
     let temporary: Vec<(String, Uuid)> = sqlx::query_as(
         "SELECT z.zone_type, sb.id \
          FROM storage_bins sb \
@@ -1411,9 +1347,6 @@ async fn prefill(
     Ok(Ok(out))
 }
 
-// ---------------------------------------------------------------- ghi sổ
-
-/// Dòng đọc lúc ghi sổ.
 #[derive(sqlx::FromRow)]
 struct PostLine {
     id: Uuid,
@@ -1428,8 +1361,6 @@ struct PostLine {
     package_count: Option<i32>,
 }
 
-/// Cộng (`sign` = 1) / trừ (`sign` = −1) số đã nhận của phiếu vào dòng PO, rồi tính lại trạng
-/// thái PO. Dòng PO đã khoá.
 async fn apply_to_orders(
     conn: &mut PgConnection,
     gr_id: Uuid,
@@ -1453,7 +1384,6 @@ async fn apply_to_orders(
     Ok(())
 }
 
-/// Text có thể xoá: (có đổi không, giá trị mới).
 fn change<T>(value: &Option<Option<T>>) -> (bool, Option<&T>) {
     match value {
         Some(v) => (true, v.as_ref()),
@@ -1554,7 +1484,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             currency,
         };
 
-        // Kiểm tra hết các dòng trước khi lấy số phiếu, báo mọi dòng sai một lần.
         let (mut drafts, mut rejected) = to_drafts(&mut tx, (1..).zip(lines).collect()).await?;
         let scope = Scope {
             gr_id: None,
@@ -1709,7 +1638,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         if locked.status != StockDocStatus::Draft {
             return Ok(GrWrite::WrongStatus(locked.status));
         }
-        // Phiếu đã khoá → không có dòng nào chen vào giữa lúc tính và lúc ghi.
         let line_no: i32 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(line_no), 0) + 1 FROM goods_receipt_lines WHERE gr_id = $1",
         )
@@ -1812,7 +1740,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             po_line_id,
             item_id,
             uom_id: new_uom.unwrap_or(uom_id),
-            // Không đổi đơn vị → giữ bản chụp lúc ghi dòng.
             unit: new_uom.is_none().then_some(ResolvedUnit {
                 uom_code,
                 uom_name,
@@ -1927,8 +1854,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             return Ok(GrWrite::InvoiceRequired);
         }
 
-        // Kiểm tra lại mọi dòng (danh mục / PO có thể đã đổi từ lúc lập phiếu) + nhận vượt, với
-        // PO và dòng PO đã khoá.
         let inputs: Vec<LineInput> = lines
             .iter()
             .map(|l| LineInput {
@@ -1947,7 +1872,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         };
         let checks =
             check_lines(&mut tx, locked.ctx, scope, self.over_receipt_pct, &inputs).await?;
-        // Chia thùng theo `package_count` (lượng quá nhỏ → không chia được).
         let mut packages: HashMap<Uuid, Vec<Decimal>> = HashMap::new();
         let mut rejected = checks.rejected;
         for line in &lines {
@@ -1969,7 +1893,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             return Ok(GrWrite::LinesRejected(rejected));
         }
 
-        // Phân bổ chi phí mua, rồi giá vốn / đơn vị chính (VND) của từng dòng.
         let allocated = allocate_extra_cost(
             locked.extra_cost,
             &lines
@@ -2089,7 +2012,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         if locked.status != StockDocStatus::Posted {
             return Ok(GrWrite::WrongStatus(locked.status));
         }
-        // Hoá đơn NCC gửi ghi sổ khoá phiếu `FOR SHARE` → đọc sau khoá này thấy trạng thái đã chốt.
         let invoiced: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT inv.invoice_number FROM vendor_invoices inv \
              JOIN vendor_invoice_lines il ON il.invoice_id = inv.id \
@@ -2104,7 +2026,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         if !invoiced.is_empty() {
             return Ok(GrWrite::Invoiced(invoiced));
         }
-        // Khoá PO → dòng PO trước khi đảo (cùng thứ tự với ghi sổ).
         let po_line_ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT po_line_id FROM goods_receipt_lines \
              WHERE gr_id = $1 AND po_line_id IS NOT NULL",
@@ -2136,6 +2057,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        notification::enqueue_recall(&mut tx, NotificationEntity::GoodsReceipt, id).await?;
         commit_detail(tx, id).await
     }
 

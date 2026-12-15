@@ -1,7 +1,3 @@
-//! Quản trị vai trò: danh sách, tạo/sửa (thay tập quyền), xoá thật (chặn khi còn user),
-//! bảo vệ vai trò hệ thống.
-//! Chạy: cargo test -p infrastructure --test role_admin  (cần DATABASE_URL)
-
 use domain::{
     entities::role::RoleStatus,
     pagination::{PageRequest, SortKey, SortOrder},
@@ -30,7 +26,6 @@ fn new_role(name: &str, codes: &[&str]) -> NewRole {
     }
 }
 
-/// Thay danh sách vai trò được gán của `role`.
 async fn allow(repo: &PgRoleRepo, role: Uuid, ids: &[Uuid]) -> Result<(), RepoError> {
     repo.update(
         role,
@@ -113,7 +108,6 @@ async fn create_and_update_replace_permission_set(pool: PgPool) {
         .unwrap();
     assert!(deactivated);
 
-    // Tên trùng → unique; mã quyền lạ → FK, không tạo gì.
     let err = repo.create(new_role("Kế toán trưởng", &[]), "TEST").await.unwrap_err();
     assert!(matches!(&err, RepoError::UniqueViolation(c) if c == "uq_roles_name"), "{err:?}");
     let err = repo.create(new_role("Khác", &["KHONG_CO"]), "TEST").await.unwrap_err();
@@ -148,7 +142,6 @@ async fn list_counts_only_live_users_and_paginates(pool: PgPool) {
 
     let page = repo.list(&filter(), PageRequest { page: 1, page_size: 2 }).await.unwrap();
     assert_eq!(page.total, 3);
-    // sắp theo tên không phân biệt hoa thường
     assert_eq!(page.items.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a", "B"]);
     let c = repo.find(ids[0]).await.unwrap().unwrap();
     assert_eq!(c.user_count, 1);
@@ -167,7 +160,6 @@ async fn sorts_by_counts_status_and_name(pool: PgPool) {
 
     sync_system(&pool).await.unwrap();
     let repo = PgRoleRepo::new(pool.clone());
-    // Tên ASCII để thứ tự không phụ thuộc collation của DB.
     let kho = repo.create(new_role("Kho", &[codes::USER_VIEW]), "TEST").await.unwrap().id;
     repo.create(new_role("Ban hang", &[]), "TEST").await.unwrap();
     let ke = repo
@@ -179,7 +171,6 @@ async fn sorts_by_counts_status_and_name(pool: PgPool) {
         let user = insert_user(&pool, &format!("u{i}@erp.vn")).await;
         assign(&pool, user, role).await;
     }
-    // Một user của "Ke toan" đã xoá mềm → không tính: Kho 2, Ke toan 2, Ban hang 0.
     sqlx::query("UPDATE users SET deleted_at = NOW() WHERE email = 'u4@erp.vn'")
         .execute(&pool)
         .await
@@ -191,12 +182,10 @@ async fn sorts_by_counts_status_and_name(pool: PgPool) {
             ..filter()
         };
         let page = repo.list(&f, PageRequest { page: 1, page_size: 20 }).await.unwrap();
-        // Bỏ vai trò hệ thống do sync_system tạo.
         page.items.into_iter().filter(|r| r.code.is_none()).map(|r| r.name).collect()
     };
 
     assert_eq!(names(&[(UserCount, Desc), (Name, Asc)]).await, ["Ke toan", "Kho", "Ban hang"]);
-    // Vai trò không có quyền nào (array_agg → NULL) được tính là 0, không nhảy lên đầu.
     assert_eq!(names(&[(PermissionCount, Desc)]).await, ["Ke toan", "Kho", "Ban hang"]);
     assert_eq!(names(&[(PermissionCount, Asc)]).await, ["Ban hang", "Kho", "Ke toan"]);
 
@@ -219,7 +208,6 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
 
     assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::InUse { users: 2 });
 
-    // User đã xoá mềm không còn tính; gỡ user còn lại → xoá được.
     sqlx::query("UPDATE users SET deleted_at = NOW() WHERE id = $1")
         .bind(u1)
         .execute(&pool)
@@ -234,7 +222,6 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
     let actor = Uuid::now_v7().to_string();
     assert_eq!(repo.delete(role.id, &actor).await.unwrap(), RoleDeletion::Deleted);
 
-    // Xoá thật: dòng role, quyền của role và lượt gán của user đã xoá mềm đều biến mất.
     let left: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM roles WHERE id = $1), \
                 (SELECT count(*) FROM role_permissions WHERE role_id = $1), \
@@ -248,7 +235,6 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
     assert!(repo.find(role.id).await.unwrap().is_none());
     assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::NotFound);
 
-    // Lịch sử còn trong audit: dòng DELETE kèm dữ liệu cũ, ghi đúng người xoá.
     let (old_name, changed_by): (String, String) = sqlx::query_as(
         "SELECT old_data->>'name', changed_by FROM audit_logs \
          WHERE table_name = 'roles' AND action = 'DELETE' AND record_id = $1",
@@ -259,7 +245,6 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
     .unwrap();
     assert_eq!((old_name.as_str(), changed_by.as_str()), ("Thủ kho", actor.as_str()));
 
-    // Tên dùng lại được sau khi xoá.
     repo.create(new_role("Thủ kho", &[]), "TEST").await.unwrap();
 }
 
@@ -267,7 +252,6 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
 async fn delete_reports_reference_from_other_tables(pool: PgPool) {
     let repo = PgRoleRepo::new(pool.clone());
     let role = repo.create(new_role("Duyệt phiếu", &[]), "TEST").await.unwrap();
-    // Giả lập bảng nghiệp vụ sau này trỏ tới vai trò bằng khoá ngoại RESTRICT.
     sqlx::query(
         "CREATE TABLE demo_approval (id uuid PRIMARY KEY DEFAULT uuidv7(), \
          role_id uuid NOT NULL REFERENCES roles (id) ON DELETE RESTRICT)",
@@ -301,7 +285,6 @@ async fn system_role_is_protected(pool: PgPool) {
 
     assert_eq!(repo.delete(sa, "TEST").await.unwrap(), RoleDeletion::System);
 
-    // Đổi tên được; vô hiệu hoá bị trigger DB chặn → CheckViolation.
     let renamed = repo
         .update(sa, RolePatch { name: Some("Quản trị hệ thống".into()), ..Default::default() }, "TEST")
         .await
@@ -314,7 +297,6 @@ async fn system_role_is_protected(pool: PgPool) {
         .unwrap_err();
     assert!(matches!(&err, RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED), "{err:?}");
 
-    // SQL trực tiếp (ngoài app) cũng bị chặn.
     let err = sqlx::query("DELETE FROM roles WHERE id = $1")
         .bind(sa)
         .execute(&pool)
@@ -334,8 +316,6 @@ async fn permission_catalog_comes_from_db(pool: PgPool) {
     sorted.sort_by(|a, b| a.code.cmp(&b.code));
     assert_eq!(all, sorted);
 }
-
-// ---------------------------------------------------------------- vai trò được gán
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn grantable_roles_reject_self_system_unknown_and_cycles(pool: PgPool) {
@@ -375,7 +355,6 @@ async fn grantable_roles_reject_self_system_unknown_and_cycles(pool: PgPool) {
         "{err:?}"
     );
 
-    // Lỗi → rollback cả lệnh: danh sách cũ còn nguyên.
     let b_rec = repo.find(b).await.unwrap().unwrap();
     assert_eq!(
         b_rec
@@ -385,7 +364,6 @@ async fn grantable_roles_reject_self_system_unknown_and_cycles(pool: PgPool) {
             .collect::<Vec<_>>(),
         [c]
     );
-    // Cạnh giữ nguyên không đổi created_at; A → C (bắc cầu sẵn qua B) vẫn hợp lệ.
     let before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
         "SELECT created_at FROM role_grantable_roles WHERE role_id = $1 AND grantable_role_id = $2",
     )
@@ -454,7 +432,6 @@ async fn grantable_closure_is_transitive_from_active_roles(pool: PgPool) {
     assert_eq!(repo.find_role_ids_for_user(worker).await.unwrap(), [hr]);
     assert!(!repo.is_super_admin(boss).await.unwrap());
 
-    // Vai trò trung gian ngưng vẫn dẫn tiếp; vai trò xuất phát ngưng → mất phạm vi.
     let deactivate = |id: Uuid| {
         let repo = repo.clone();
         async move {

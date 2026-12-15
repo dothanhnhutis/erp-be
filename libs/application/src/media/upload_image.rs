@@ -1,16 +1,3 @@
-//! Phần chung khi nhận ảnh upload (avatar, ảnh hàng hoá): chỉ tin nội dung file, không tin tên /
-//! `Content-Type` client gửi.
-//!
-//! 1. Đoán định dạng từ magic bytes; chỉ nhận JPEG / PNG / WebP.
-//! 2. Decode có `Limits` (kích thước + bộ nhớ) → chặn file "bom giải nén" (vài KB nhưng
-//!    khai báo hàng tỷ pixel).
-//! 3. Xoay theo EXIF orientation (ảnh chụp dọc từ điện thoại).
-//! 4. Phủ nền trắng (ảnh trong suốt), encode lại JPEG → ảnh mới không còn EXIF / GPS và
-//!    không thể là file "polyglot" (vừa là ảnh vừa là HTML/script).
-//!
-//! JPEG vì crate `image` chỉ encode WebP lossless (quá nặng); WebP lossy cần libwebp (C).
-//! CPU-bound → gọi trong `spawn_blocking`.
-
 use std::io::Cursor;
 
 use image::{
@@ -18,10 +5,8 @@ use image::{
     codecs::jpeg::JpegEncoder, error::LimitErrorKind, imageops::FilterType,
 };
 
-/// Cạnh ngắn nhỏ hơn thế bị từ chối (phóng to sẽ vỡ).
 pub const MIN_SIDE: u32 = 128;
 pub const MAX_SIDE: u32 = 8000;
-/// Bộ nhớ tối đa khi decode (8000×6000 RGBA ≈ 183 MiB).
 const MAX_DECODE_ALLOC: u64 = 192 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 85;
 pub const CONTENT_TYPE: &str = "image/jpeg";
@@ -40,7 +25,6 @@ pub enum UploadImageError {
     Encode(String),
 }
 
-/// Bước 1–3. Cạnh ngắn < [`MIN_SIDE`] → `TooSmall`.
 pub fn decode_untrusted(bytes: &[u8]) -> Result<DynamicImage, UploadImageError> {
     let format = image::guess_format(bytes).map_err(|_| UploadImageError::UnsupportedFormat)?;
     if !matches!(
@@ -82,7 +66,6 @@ fn decode_error(e: ImageError) -> UploadImageError {
     }
 }
 
-/// Ghép lên nền trắng theo alpha (JPEG không có kênh trong suốt; nền đen mặc định trông lỗi).
 pub fn flatten_on_white(img: &DynamicImage) -> RgbImage {
     let rgba = img.to_rgba8();
     RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
@@ -93,7 +76,6 @@ pub fn flatten_on_white(img: &DynamicImage) -> RgbImage {
     })
 }
 
-/// Đổi cỡ về `width`×`height` (giữ nguyên nếu đã đúng cỡ).
 pub fn resize(img: &RgbImage, width: u32, height: u32) -> RgbImage {
     if img.dimensions() == (width, height) {
         return img.clone();

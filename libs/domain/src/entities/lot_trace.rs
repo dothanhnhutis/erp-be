@@ -1,12 +1,3 @@
-//! Truy vết lô qua lệnh sản xuất.
-//!
-//! Liên kết = (lô vào, lệnh, lô ra): lô vào được xuất cho lệnh (phiếu xuất PRODUCTION) với lượng
-//! tiêu hao ròng > 0 (= xuất − trả, tính cả bút toán đảo nên phiếu đã huỷ về 0). Lô ra = lô
-//! nhập kho khi hoàn thành lệnh; lệnh chưa hoàn thành → chưa có lô ra.
-//!
-//! - Ngược (`Backward`): từ lô ra về lô vào (thành phẩm → bán thành phẩm → nguyên liệu).
-//! - Xuôi (`Forward`): từ lô vào tới lô ra (nguyên liệu → … → thành phẩm), dùng khi thu hồi.
-
 use std::collections::HashSet;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -22,9 +13,7 @@ use super::{
     vendor::VendorRef,
 };
 
-/// Số cấp tối đa tính từ lô gốc.
 pub const TRACE_MAX_DEPTH: u32 = 10;
-/// Số lô tối đa trong một kết quả (kể cả lô gốc).
 pub const TRACE_MAX_LOTS: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,7 +38,6 @@ impl Default for TraceLimits {
     }
 }
 
-/// Lô vào → lệnh → lô ra; `qty_base` = lượng tiêu hao ròng theo đơn vị chính của lô vào.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceLink {
     pub input_lot_id: Uuid,
@@ -64,20 +52,16 @@ pub struct TracePoRef {
     pub po_number: String,
 }
 
-/// Nguồn của lô nhập mua (phiếu nhập GR). Số phiếu nằm ở `LotRecord.source`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptOrigin {
     pub vendor: Option<VendorRef>,
-    /// Người bán khi mua không qua NCC trong danh mục.
     pub seller_name: Option<String>,
     pub invoice_no: Option<String>,
     pub invoice_date: Option<NaiveDate>,
     pub has_invoice_file: bool,
-    /// PO của dòng phiếu nhập (mua trực tiếp: không có).
     pub purchase_order: Option<TracePoRef>,
 }
 
-/// Lượng đã xuất ra ngoài (bán / trả NCC / huỷ / lấy mẫu), trừ phần đã đảo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceDistribution {
     pub issue: StockDocRef,
@@ -88,67 +72,50 @@ pub struct TraceDistribution {
     pub qty_base: Decimal,
 }
 
-/// Tồn còn lại của lô ở một vị trí.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceBalance {
     pub bin: StockBinRef,
     pub qty_base: Decimal,
-    /// Phần đang giữ cho lệnh sản xuất.
     pub reserved_qty_base: Decimal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceLot {
     pub lot: LotRecord,
-    /// 0 = lô gốc.
     pub depth: u32,
-    /// Lệnh sản xuất ra lô này (lô tự sản xuất).
     pub production_order_id: Option<Uuid>,
-    /// Chỉ chiều ngược: nguồn phiếu nhập mua.
     pub receipt: Option<ReceiptOrigin>,
-    /// Chỉ chiều xuôi.
     pub distributions: Vec<TraceDistribution>,
-    /// Chỉ chiều xuôi: chỉ vị trí còn tồn.
     pub balances: Vec<TraceBalance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LotTrace {
     pub direction: TraceDirection,
-    /// Lô gốc đứng đầu, rồi theo cấp.
     pub lots: Vec<TraceLot>,
     pub orders: Vec<ProductionOrderRecord>,
     pub links: Vec<TraceLink>,
-    /// `true` = đã cắt vì quá số cấp / số lô; kết quả chưa đầy đủ.
     pub truncated: bool,
 }
 
-/// Một số lô thị trường của một mặt hàng: gom các lô tự sản xuất dùng chung số.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarketLotSummary {
     pub market_lot_code: String,
     pub item: ItemRef,
-    /// Số lô nội bộ (mẻ).
     pub batch_count: i64,
-    /// Lượng nhập kho thành phẩm (ròng, trừ phần đã đảo).
     pub produced_qty_base: Decimal,
     pub on_hand_qty_base: Decimal,
-    /// Đã xuất bán (ròng).
     pub sold_qty_base: Decimal,
     pub first_mfg_date: Option<NaiveDate>,
     pub last_mfg_date: Option<NaiveDate>,
 }
 
-/// Tra cứu một số lô thị trường: tổng theo hàng + truy ngược từ mọi lô dùng số này (các lô gốc,
-/// cấp 0, có thêm `distributions` và `balances`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarketLotDetail {
     pub summaries: Vec<MarketLotSummary>,
     pub trace: LotTrace,
 }
 
-/// Duyệt đồ thị theo từng cấp. Mỗi vòng: lấy liên kết của [`frontier`](Self::frontier) rồi
-/// [`absorb`](Self::absorb); hết khi frontier rỗng. Lô đã gặp không duyệt lại (gộp nút).
 #[derive(Debug, Clone)]
 pub struct TraceWalk {
     direction: TraceDirection,
@@ -161,7 +128,6 @@ pub struct TraceWalk {
     truncated: bool,
 }
 
-/// Kết quả duyệt: lô (kèm cấp, lô gốc đầu tiên), lệnh (theo thứ tự gặp), liên kết.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceGraph {
     pub lots: Vec<(Uuid, u32)>,
@@ -175,7 +141,6 @@ impl TraceWalk {
         Self::with_roots(vec![root], direction, limits)
     }
 
-    /// Nhiều lô gốc (cùng cấp 0), vd mọi lô của một số lô thị trường. Lô trùng chỉ giữ một.
     pub fn with_roots(roots: Vec<Uuid>, direction: TraceDirection, limits: TraceLimits) -> Self {
         let mut seen = HashSet::new();
         let roots: Vec<Uuid> = roots.into_iter().filter(|id| seen.insert(*id)).collect();
@@ -191,15 +156,10 @@ impl TraceWalk {
         }
     }
 
-    /// Lô cần lấy liên kết ở vòng này; rỗng = xong.
     pub fn frontier(&self) -> &[Uuid] {
         &self.frontier
     }
 
-    /// Nhận liên kết của frontier hiện tại.
-    /// - Ngược: lô mới = lô vào; xuôi: lô mới = lô ra (lệnh chưa có lô ra: giữ liên kết, dừng).
-    /// - Đã ở cấp cuối mà còn liên kết → `truncated`, bỏ liên kết đó.
-    /// - Đủ số lô → `truncated`, bỏ liên kết dẫn tới lô mới.
     pub fn absorb(&mut self, rows: Vec<TraceLink>) {
         let next_level = self.level + 1;
         if next_level > self.limits.max_depth {
@@ -264,7 +224,6 @@ mod tests {
         }
     }
 
-    /// Chạy hết với đồ thị cố định: `edges` = mọi liên kết trong DB.
     fn run(
         root: u128,
         direction: TraceDirection,
@@ -289,8 +248,6 @@ mod tests {
         walk.finish()
     }
 
-    /// NVL 1 → lệnh 100 → BTP 2 → lệnh 101 → TP 3; BTP 2 → lệnh 102 → TP 4;
-    /// BTP 2 → lệnh 103 (đang chạy). NVL 5 → lệnh 100.
     fn chain() -> Vec<TraceLink> {
         vec![
             link(1, 100, Some(2)),
@@ -332,7 +289,6 @@ mod tests {
 
     #[test]
     fn diamond_merges_lots() {
-        // 1 → (10) → 2, 1 → (11) → 3, 2 + 3 → (12) → 4.
         let edges = vec![
             link(1, 10, Some(2)),
             link(1, 11, Some(3)),
@@ -356,7 +312,6 @@ mod tests {
         assert_eq!(g.links.len(), 1);
         assert!(g.truncated);
 
-        // Đúng cấp cuối mà không còn liên kết → không cắt.
         let limits = TraceLimits {
             max_depth: 2,
             max_lots: 100,
@@ -372,7 +327,6 @@ mod tests {
         };
         let g = run(1, TraceDirection::Forward, limits, &chain());
         assert_eq!(g.lots, vec![(id(1), 0), (id(2), 1), (id(3), 2)]);
-        // Liên kết tới lô 4 bị bỏ; liên kết lệnh đang chạy (không có lô ra) vẫn giữ.
         assert!(g.links.iter().all(|l| l.output_lot_id != Some(id(4))));
         assert!(g.order_ids.contains(&id(103)));
         assert!(g.truncated);

@@ -37,7 +37,6 @@ impl PgLocationRepo {
     }
 }
 
-/// Kho + số khu vực + số vị trí. Ghép thêm WHERE / ORDER BY.
 const SELECT_LOCATION: &str = r#"
     SELECT l.id, l.code, l.name, l.address, l.is_active, l.is_active AS is_usable,
            c.zones AS zone_count, c.bins AS bin_count, l.created_at, l.updated_at
@@ -50,7 +49,6 @@ const SELECT_LOCATION: &str = r#"
     ) c
 "#;
 
-/// `$4` = có đổi địa chỉ không (`$5` NULL = xoá địa chỉ).
 const UPDATE_LOCATION: &str = r#"
     UPDATE locations
     SET code = COALESCE($2::VARCHAR, code),
@@ -100,7 +98,6 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &LocationFilter) {
     if let Some(active) = f.is_active {
         cond.next(qb).push("l.is_active = ").push_bind(active);
     }
-    // Kho không có cấp trên: dùng được = đang bật.
     if let Some(usable) = f.usable {
         cond.next(qb).push("l.is_active = ").push_bind(usable);
     }

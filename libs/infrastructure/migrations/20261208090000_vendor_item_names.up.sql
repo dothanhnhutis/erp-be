@@ -1,5 +1,3 @@
--- Mã hàng / tên hàng theo cách gọi của nhà cung cấp (in trên báo giá, hoá đơn của NCC).
--- Không bắt buộc; mã không trùng trong cùng một NCC (khác NCC thì được trùng).
 ALTER TABLE vendor_items
 ADD COLUMN vendor_item_code VARCHAR(100),
 ADD COLUMN vendor_item_name VARCHAR(255),

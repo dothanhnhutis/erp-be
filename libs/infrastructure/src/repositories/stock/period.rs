@@ -1,11 +1,3 @@
-//! Khoá sổ kho theo tháng: `inventory_periods` + lịch sử + tồn cuối kỳ chụp lúc khoá.
-//!
-//! - Khoá / mở lại lấy advisory lock EXCLUSIVE `inventory_period_lock_key()`; trigger sổ kho lấy
-//!   cùng khoá dạng SHARED cho tới hết transaction ghi sổ. Nên khi đã có khoá: mọi chứng từ đang
-//!   ghi sổ đã commit (ảnh chụp đủ bút toán), chứng từ ghi sau chờ rồi thấy kỳ đã khoá.
-//! - Tồn cuối kỳ M = tồn cuối kỳ M−1 (đã chụp) + bút toán của tháng M; kỳ đầu tiên cộng từ đầu
-//!   sổ. Chỉ giữ (lô, vị trí) có lượng hoặc giá trị khác 0.
-
 use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -41,7 +33,6 @@ use crate::{
     repositories::{catalog::count, notification},
 };
 
-/// Số phiếu nháp liệt kê tối đa trong chi tiết kỳ (kèm tổng số).
 const DRAFT_LIST_LIMIT: i64 = 100;
 
 const LOCK: &str = "SELECT pg_advisory_xact_lock(inventory_period_lock_key())";
@@ -88,8 +79,6 @@ const SELECT_COUNTING: &str = r#"
     ORDER BY started_at, count_number
 "#;
 
-/// Phiếu nháp có ngày chứng từ ≤ cuối kỳ `$1` (kiểm kê: bút toán đặt lúc ghi sổ → không xét).
-/// `$2` = số dòng tối đa; cột cuối = tổng số trước khi cắt.
 const SELECT_DRAFTS: &str = r#"
     WITH d AS (
         SELECT 'OPENING' AS kind, id, opening_number AS number, opening_date AS doc_date
@@ -130,7 +119,6 @@ const UPSERT_CLOSED: &str = r#"
         reopened_at = NULL, reopened_by = NULL, reopen_reason = NULL
 "#;
 
-/// `$1` kỳ khoá, `$2` kỳ khoá trước (NULL = kỳ đầu tiên, cộng từ đầu sổ).
 const SNAPSHOT: &str = r#"
     INSERT INTO inventory_period_balances
         (period, lot_id, storage_bin_id, item_id, qty_base, value_vnd)
@@ -206,7 +194,6 @@ impl TryFrom<PeriodRow> for InventoryPeriodRecord {
     }
 }
 
-/// (id, thao tác, lý do, người: id / username / email, lúc).
 type EventRow = (
     Uuid,
     String,
@@ -249,7 +236,6 @@ async fn counting(
         .collect())
 }
 
-/// Chi tiết một kỳ (đọc trong transaction đang có hoặc một kết nối thường).
 async fn detail(
     conn: &mut PgConnection,
     period: PeriodMonth,
@@ -355,7 +341,6 @@ impl InventoryPeriodRepo for PgInventoryPeriodRepo {
         actor: &str,
     ) -> Result<CloseWrite, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // Chờ mọi chứng từ đang ghi sổ commit; chứng từ ghi sau chờ tới khi khoá xong.
         sqlx::query(LOCK)
             .execute(&mut *tx)
             .await

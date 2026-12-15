@@ -1,7 +1,3 @@
-//! Xuất kho (chọn lô FEFO, luật theo loại phiếu, ghi sổ / huỷ, gợi ý), điều chỉnh tồn (chiều
-//! theo lý do, ghi sổ / huỷ) và kiểm kê (khoá vị trí, chụp tồn, đếm, thông báo, ghi sổ / huỷ).
-//! Chạy: cargo test -p infrastructure --test stock_issue_count  (cần DATABASE_URL)
-
 use chrono::Utc;
 use domain::{
     entities::{
@@ -51,13 +47,23 @@ async fn scalar(pool: &PgPool, sql: &'static str) -> Uuid {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-/// Một dòng tồn đầu: hàng, vị trí, lượng (kg), trạng thái, hạn dùng (lô NCC) nếu có.
 struct Seed<'a> {
     item: Uuid,
     bin: Uuid,
     qty: &'a str,
     status: LotStatus,
     expiry: Option<&'a str>,
+}
+
+async fn recall_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload->>'entity_type' FROM outbox_events \
+         WHERE topic = 'notification.recall' AND payload->>'entity_id' = $1::TEXT",
+    )
+    .bind(entity_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 struct Fx {
@@ -68,9 +74,7 @@ struct Fx {
     user: Uuid,
     actor: String,
     g: Uuid,
-    /// Hàng quản lý theo lô.
     gly: Uuid,
-    /// Hàng không quản lý theo lô.
     eth: Uuid,
     k1: Uuid,
     nl: Uuid,
@@ -171,7 +175,6 @@ impl Fx {
                 }
             }
         }
-        // ids: [K1, NL, TT, A01, A02, TRA, X01, BB, P01, K2, K2/NL, K2/NL/A01]
         Self {
             issues: PgStockIssueRepo::new(pool.clone()),
             adjustments: PgStockAdjustmentRepo::new(pool.clone()),
@@ -195,7 +198,6 @@ impl Fx {
         }
     }
 
-    /// Ghi sổ tồn đầu kỳ ngày 01/11/2026, mỗi dòng một lô, giá vốn 10.000 / kg.
     async fn opening(&self, seeds: &[Seed<'_>]) -> Vec<Uuid> {
         let repo = PgStockOpeningRepo::new(self.pool.clone());
         let kg = scalar(&self.pool, "SELECT id FROM uoms WHERE code = 'KG'").await;
@@ -409,7 +411,6 @@ fn adj_rejected<T: std::fmt::Debug>(w: AdjustmentWrite<T>) -> Vec<(i32, Adjustme
     }
 }
 
-/// Loại + lượng các bút toán của phiếu xuất (theo dòng).
 async fn issue_movements(pool: &PgPool, issue: Uuid) -> Vec<(String, Decimal)> {
     sqlx::query_as(
         "SELECT m.movement_type, m.qty_base FROM inventory_movements m \
@@ -428,7 +429,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     let released = LotStatus::Released;
     let lots = fx
         .opening(&[
-            // 0: hạn xa
             Seed {
                 item: fx.eth,
                 bin: fx.a01,
@@ -436,7 +436,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
                 status: released,
                 expiry: Some("2099-06-01"),
             },
-            // 1: hạn gần nhất → lấy trước
             Seed {
                 item: fx.eth,
                 bin: fx.a02,
@@ -444,7 +443,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
                 status: released,
                 expiry: Some("2099-03-01"),
             },
-            // 2: không hạn → xếp cuối
             Seed {
                 item: fx.eth,
                 bin: fx.a01,
@@ -452,7 +450,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
                 status: released,
                 expiry: None,
             },
-            // 3: đã hết hạn → không xuất bán
             Seed {
                 item: fx.eth,
                 bin: fx.a02,
@@ -460,7 +457,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
                 status: released,
                 expiry: Some("2020-01-01"),
             },
-            // 4: chờ QC → không xuất bán
             Seed {
                 item: fx.eth,
                 bin: fx.tt,
@@ -471,8 +467,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
         ])
         .await;
 
-    // 45 kg: lô 1 (20) rồi lô 0 (25). Dòng thứ hai (60 000 g = 60 kg) lấy tiếp phần còn lại:
-    // lô 0 còn 5, rồi lô 2 (55) — không lấy trùng phần dòng trước đã xếp.
     let mut in_grams = fx.line(fx.eth, "60000");
     in_grams.uom_id = Some(fx.g);
     let draft = fx
@@ -502,7 +496,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     );
     assert!(draft.issue.issue_number.starts_with("GI"));
 
-    // Thiếu tồn khi thêm dòng → từ chối, báo lượng còn xuất được (sau phần đã xếp).
     let short = fx
         .issues
         .add_line(draft.issue.id, fx.line(fx.eth, "51"), &fx.actor)
@@ -518,7 +511,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
         )]
     );
 
-    // Thêm nhiều dòng một lần: dòng sau thiếu tồn → không thêm dòng nào.
     let bulk = fx
         .issues
         .add_lines(
@@ -575,7 +567,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     assert_eq!(fx.balance(lots[0], fx.a01).await, dec("30"));
     assert_eq!(fx.balance(lots[2], fx.a01).await, dec("100"));
 
-    // Gợi ý: không ghi gì, thiếu tồn trả phần thiếu.
     let s = fx
         .issues
         .suggest(IssueType::Sale, None, Utc::now(), &[fx.line(fx.eth, "200")])
@@ -590,7 +581,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
         .collect();
     assert_eq!(picked.len(), 3);
     assert_eq!(picked.iter().map(|p| p.1).sum::<Decimal>(), dec("150"));
-    // Huỷ hàng lấy được lô đã hết hạn (hạn sớm nhất trước); mẫu QC lấy được lô chờ QC.
     let s = fx
         .issues
         .suggest(IssueType::Scrap, None, Utc::now(), &[fx.line(fx.eth, "10")])
@@ -607,7 +597,6 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(s[0].as_ref().unwrap().picks[0].bin.id, fx.tt);
-    // Chỉ trong kho K2 → không có gì.
     let mut k2_only = fx.line(fx.eth, "1");
     k2_only.location_id = Some(fx.k2);
     let s = fx
@@ -696,7 +685,6 @@ async fn issue_lines_follow_the_issue_type(pool: PgPool) {
             ),
         ]
     );
-    // Gợi ý: hàng theo lô không cần gửi lô — chọn lô theo FEFO (thêm dòng thật vẫn phải có lô).
     let s = fx
         .issues
         .suggest(IssueType::Sale, None, Utc::now(), &[fx.line(fx.gly, "5")])
@@ -706,14 +694,12 @@ async fn issue_lines_follow_the_issue_type(pool: PgPool) {
     assert_eq!(o.short_qty_base, Decimal::ZERO);
     assert_eq!(o.picks.len(), 1);
     assert_eq!(o.picks[0].lot.id, lots[0]);
-    // Không lấy số phiếu khi bị từ chối.
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_issues")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
     assert_eq!(n, 0);
 
-    // Trả NCC lô không đạt → RETURN_OUT; huỷ lô hết hạn → SCRAP; mẫu QC lô chờ QC → ISSUE.
     for (t, lot, bin, kind) in [
         (IssueType::ReturnVendor, lots[3], fx.tra, "RETURN_OUT"),
         (IssueType::Scrap, lots[2], fx.a02, "SCRAP"),
@@ -731,7 +717,6 @@ async fn issue_lines_follow_the_issue_type(pool: PgPool) {
         );
     }
 
-    // Ghi sổ kiểm lại theo trạng thái lô lúc đó: QC tạm giữ lô sau khi lập phiếu.
     let production = fx
         .issue_draft(IssueType::Sale, vec![at(lots[0], None, fx.gly, "5")])
         .await;
@@ -757,7 +742,6 @@ async fn issue_lines_follow_the_issue_type(pool: PgPool) {
             IssueLineRejection::LotStatusNotAllowed(LotStatus::Quarantine)
         )]
     );
-    // Phiếu nháp không có dòng → không ghi sổ được.
     let empty = fx.issue_draft(IssueType::Scrap, vec![]).await;
     assert_eq!(fx.post_issue(empty.issue.id).await, IssueWrite::NoLines);
 }
@@ -774,7 +758,6 @@ async fn concurrent_issues_cannot_oversell_a_lot(pool: PgPool) {
             expiry: None,
         }])
         .await;
-    // Hai nháp cùng lấy 7 / 10 kg (nháp không giữ hàng).
     let a = fx
         .issue_draft(IssueType::Sale, vec![fx.line(fx.eth, "7")])
         .await;
@@ -837,7 +820,6 @@ async fn adjustments_follow_the_reason_and_reverse(pool: PgPool) {
         ]
     );
 
-    // Hỏng 4 kg ở A01; đổi lý do sang "tìm thấy" bị chặn vì dòng âm.
     let AdjustmentWrite::Done(damage) = fx
         .adjustment(AdjustmentReason::Damage, &[(lot, fx.a01, "-4")])
         .await
@@ -864,7 +846,6 @@ async fn adjustments_follow_the_reason_and_reverse(pool: PgPool) {
             AdjustmentLineRejection::WrongDirection(AdjustmentReason::Found)
         )]
     );
-    // Sửa dòng thành giảm quá tồn → ghi sổ báo thiếu.
     fx.adjustments
         .update_line(
             damage.adjustment.id,
@@ -919,7 +900,6 @@ async fn adjustments_follow_the_reason_and_reverse(pool: PgPool) {
     assert_eq!(kind, MovementType::Adjustment.as_str());
     assert_eq!(value, dec("-40000"));
 
-    // Tìm thấy 5 kg ở A02 rồi xuất hết → huỷ phiếu tìm thấy báo thiếu.
     let AdjustmentWrite::Done(found) = fx
         .adjustment(AdjustmentReason::Found, &[(lot, fx.a02, "5")])
         .await
@@ -955,7 +935,6 @@ async fn adjustments_follow_the_reason_and_reverse(pool: PgPool) {
         .unwrap();
     assert!(matches!(w, AdjustmentWrite::Shortfall(_)), "{w:?}");
 
-    // Huỷ phiếu hỏng → tồn về lại.
     let AdjustmentWrite::Done(c) = fx
         .adjustments
         .cancel(
@@ -1009,7 +988,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
         ])
         .await;
 
-    // Phạm vi sai.
     let bad = fx
         .counts
         .create(
@@ -1038,7 +1016,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
     };
     let count = fx.count_draft(zone_scope).await;
     assert!(count.count.count_number.starts_with("SC"));
-    // Một phiếu xuất nháp lập trước khi đếm.
     let pending = fx
         .issue_draft(IssueType::Sale, vec![fx.line(fx.eth, "1")])
         .await;
@@ -1052,7 +1029,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
         panic!("bắt đầu đếm");
     };
     assert_eq!(started.count.status, CountStatus::Counting);
-    // Chụp tồn theo vị trí → mã hàng: A01/ETH, A01/GLY, A02/ETH; K2 ngoài phạm vi.
     let snap: Vec<(Uuid, Uuid, Decimal)> = started
         .lines
         .iter()
@@ -1067,8 +1043,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
         ]
     );
 
-    // Đang đếm: ghi sổ chứng từ chạm vị trí trong phạm vi bị chặn; phiếu khác chồng phạm vi
-    // không bắt đầu được.
     assert_eq!(
         issue_rejected(fx.post_issue(pending.issue.id).await),
         [(1, IssueLineRejection::BinCounting)]
@@ -1090,7 +1064,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
     };
     assert!(paths.contains(&"K1/NL/A01".to_owned()), "{paths:?}");
 
-    // Ghi sổ khi chưa đếm đủ.
     assert_eq!(
         fx.counts
             .post(count.count.id, fx.user, &fx.actor)
@@ -1099,7 +1072,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
         CountWrite::Uncounted(3)
     );
 
-    // Lô tìm thấy ngoài danh sách: lô ETH đầu tiên nằm ở A02, thấy thêm 2 kg ở A01.
     let add = |lot: Uuid, bin: Uuid| NewCountLine {
         lot_id: lot,
         storage_bin_id: bin,
@@ -1138,7 +1110,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
         (4, Decimal::ZERO, Some(dec("2")))
     );
 
-    // Đếm: A01/ETH thiếu 1,5; A01/GLY đúng; A02/ETH thừa 0,25. Dòng cuối → thông báo một lần.
     let ids: Vec<Uuid> = started.lines.iter().map(|l| l.id).collect();
     fx.count_line(count.count.id, ids[0], "18.5").await;
     fx.count_line(count.count.id, ids[1], "5").await;
@@ -1199,7 +1170,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(diffs, [dec("-1.5"), dec("0.25"), dec("2")]);
-    // Đã ghi sổ → hết báo, vị trí mở khoá: phiếu xuất chờ ghi sổ được.
     assert_eq!(
         notifications
             .facts(
@@ -1216,7 +1186,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
         IssueWrite::Done(_)
     ));
 
-    // Huỷ kiểm kê đã ghi sổ → đảo chênh lệch (phần thừa ở A01 chưa bị xuất).
     let CountWrite::Done(c) = fx
         .counts
         .cancel(count.count.id, fx.user, "đếm nhầm khu".into(), &fx.actor)
@@ -1226,7 +1195,6 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
         panic!("huỷ kiểm kê");
     };
     assert_eq!(c.count.status, CountStatus::Cancelled);
-    // Phiếu xuất chờ đã lấy 1 kg của lô 0 ở A02 (cùng hạn, cùng ngày nhận → mã lô nhỏ trước).
     assert_eq!(fx.balance(lots[0], fx.a02).await, dec("9"));
     assert_eq!(fx.balance(lots[0], fx.a01).await, Decimal::ZERO);
     assert_eq!(fx.balance(lots[1], fx.a01).await, dec("20"));
@@ -1261,7 +1229,6 @@ async fn count_start_waits_for_posting_documents_and_cancel_unlocks(pool: PgPool
         })
         .await;
 
-    // Chứng từ đang ghi sổ giữ khoá `FOR SHARE` trên vị trí (như `ledger::lock_bins`).
     let mut posting = fx.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM storage_bins WHERE id = $1 FOR SHARE")
         .bind(fx.a01)
@@ -1279,7 +1246,6 @@ async fn count_start_waits_for_posting_documents_and_cancel_unlocks(pool: PgPool
     };
     assert_eq!(started.lines.len(), 1);
 
-    // Huỷ khi đang đếm: không bút toán, vị trí mở khoá.
     let CountWrite::Done(c) = fx
         .counts
         .cancel(count.count.id, fx.user, "đổi lịch".into(), &fx.actor)
@@ -1288,6 +1254,7 @@ async fn count_start_waits_for_posting_documents_and_cancel_unlocks(pool: PgPool
     else {
         panic!("huỷ khi đang đếm");
     };
+    assert_eq!(recall_jobs(&fx.pool, count.count.id).await, ["STOCK_COUNT"]);
     assert_eq!(c.count.status, CountStatus::Cancelled);
     let d = fx
         .issue_draft(IssueType::Sale, vec![fx.line(fx.eth, "1")])
@@ -1296,7 +1263,6 @@ async fn count_start_waits_for_posting_documents_and_cancel_unlocks(pool: PgPool
         fx.post_issue(d.issue.id).await,
         IssueWrite::Done(_)
     ));
-    // Nháp đã xoá được; phiếu đã huỷ thì không.
     assert!(matches!(
         fx.counts.delete(count.count.id, &fx.actor).await.unwrap(),
         CountWrite::WrongStatus(CountStatus::Cancelled)

@@ -1,4 +1,3 @@
--- Gỡ quyền gán vai trò riêng: quay về luật "chỉ gán vai trò có quyền ⊆ quyền của mình".
 DELETE FROM role_permissions
 WHERE
     permission_id IN (

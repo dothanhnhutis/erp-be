@@ -1,7 +1,3 @@
-//! Bộ đếm rate limit trên Redis thật.
-//! Chạy: cargo test -p infrastructure --test rate_limit  (cần REDIS_URL)
-//! Mỗi test dùng tiền tố khoá ngẫu nhiên và tự xoá khoá của mình.
-
 use domain::cache::{RateKey, RateLimiter};
 use infrastructure::cache::{connect::init_redis, rate_limit::RedisRateLimiter};
 use uuid::Uuid;
@@ -37,7 +33,6 @@ async fn hit_counts_and_starts_window_on_first_hit() {
 
     let second = l.hit(&rk).await.unwrap();
     assert_eq!(second[0].count, 2);
-    // Lần đếm sau không gia hạn cửa sổ.
     assert!(second[0].ttl_secs <= first[0].ttl_secs, "{second:?}");
 
     cleanup(&l, &k).await;

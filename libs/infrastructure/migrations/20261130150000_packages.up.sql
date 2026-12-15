@@ -1,25 +1,12 @@
--- ==========================================================
--- THÙNG (PACKAGES) + NHẬT KÝ IN NHÃN
---
--- - Thùng chỉ để NHẬN DIỆN (dán nhãn, quét mã); tồn kho vẫn theo (lô, vị trí), không có tồn
---   theo thùng. Lượng của thùng là danh nghĩa (lúc nhận), không trừ khi xuất.
--- - Mã thùng `{lot_code}-{seq:03}` (vd LOT2611-0001-003) — mã vạch / QR trên nhãn CHỈ chứa mã
---   này; mọi thông tin khác tra qua API nên nhãn không lệch với hệ thống.
--- - Tạo lúc ghi sổ phiếu nhập / tồn đầu kỳ theo `package_count` của dòng; sửa (chia lại) được
---   cho tới lần in nhãn đầu tiên. Huỷ phiếu → thùng VOID (mã không bao giờ cấp lại).
--- - label_prints: mỗi lần in một nhãn (thùng / trạng thái QC của lô / vị trí) một dòng — đối
---   chiếu số nhãn đã in (GMP). In lại phải ghi lý do. Chỉ ghi thêm.
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     packages (
         id UUID NOT NULL DEFAULT uuidv7 (),
         package_code VARCHAR(60) NOT NULL,
         lot_id UUID NOT NULL,
         item_id UUID NOT NULL,
-        seq_no INT NOT NULL, -- STT trong lô, tăng dần, không dùng lại (kể cả thùng đã huỷ)
-        qty_base NUMERIC(18, 6) NOT NULL, -- lượng danh nghĩa (đơn vị chính)
-        status VARCHAR(10) NOT NULL DEFAULT 'ACTIVE', -- ACTIVE | VOID
-        -- Dòng chứng từ tạo ra thùng; NULL = thùng khai lại sau khi nhận (PUT /lots/{id}/packages).
+        seq_no INT NOT NULL,
+        qty_base NUMERIC(18, 6) NOT NULL,
+        status VARCHAR(10) NOT NULL DEFAULT 'ACTIVE',
         gr_line_id UUID,
         opening_line_id UUID,
         created_by UUID NOT NULL,
@@ -61,19 +48,16 @@ ADD CONSTRAINT fk_packages_voided_by FOREIGN KEY (voided_by) REFERENCES users (i
 CREATE TABLE IF NOT EXISTS
     label_prints (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        label_kind VARCHAR(20) NOT NULL, -- PACKAGE | LOT_STATUS | BIN
+        label_kind VARCHAR(20) NOT NULL,
         package_id UUID,
         lot_id UUID,
         storage_bin_id UUID,
-        -- Nhãn trạng thái QC: trạng thái in trên nhãn. Đổi trạng thái rồi in = lần in đầu của
-        -- trạng thái mới, không phải in lại.
         lot_status VARCHAR(20),
         copies INT NOT NULL,
         is_reprint BOOLEAN NOT NULL,
         reason VARCHAR(500),
         printed_by UUID NOT NULL,
         printed_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
-        -- CỐ Ý KHÔNG CÓ updated_at: bảng bất biến.
         CONSTRAINT pk_label_prints PRIMARY KEY (id),
         CONSTRAINT chk_label_prints_kind CHECK (label_kind IN ('PACKAGE', 'LOT_STATUS', 'BIN')),
         CONSTRAINT chk_label_prints_target CHECK (
@@ -150,7 +134,6 @@ VALUES
     )
 ON CONFLICT (table_name) DO NOTHING;
 
--- Số thùng của dòng tồn đầu kỳ (giống goods_receipt_lines.package_count).
 ALTER TABLE stock_opening_lines
 ADD COLUMN IF NOT EXISTS package_count INT;
 
@@ -160,9 +143,6 @@ ADD CONSTRAINT chk_stock_opening_lines_package_count CHECK (
     OR package_count > 0
 );
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

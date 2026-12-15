@@ -1,11 +1,3 @@
-//! Phiếu kiểm kê (`/stock-counts`): nháp → `start` (khoá vị trí, chụp tồn sổ thành dòng) →
-//! nhập số đếm (`PATCH /lines/{line_id}`, `POST /lines` cho lô tìm thấy ngoài danh sách) →
-//! `post` / `cancel`.
-//!
-//! - Phạm vi: `location_id` (+ `zone_id`) (+ `storage_bin_id`); vị trí đòi khu vực.
-//! - Số lượng theo đơn vị chính.
-//! - Đếm mù: người không có `STOCK_COUNT_POST` nhận `system_qty_base` / `diff_qty_base` = `null`.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::stock_count::{
@@ -29,24 +21,19 @@ use crate::dto::{
     warehouse::ParentResponse,
 };
 
-/// `GET /stock-counts?page=&page_size=&q=&status=&location_id=&zone_id=&date_from=&date_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct StockCountListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số phiếu, ghi chú.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<CountStatus>,
     pub location_id: Option<Uuid>,
     pub zone_id: Option<Uuid>,
-    /// `YYYY-MM-DD` (ngày bắt đầu đếm; chưa đếm thì ngày tạo — giờ Việt Nam), cả 2 đầu.
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
-    /// Cột: `status` (mặc định asc), `count_number` | `started_at` | `created_at` | `updated_at`
-    /// (mặc định desc). Vắng mặt → `created_at:desc,count_number:desc`.
     pub sort: Option<SortParam<StockCountSort>>,
 }
 
@@ -72,9 +59,6 @@ impl StockCountListQuery {
     }
 }
 
-// ---------------------------------------------------------------- request
-
-/// `POST /stock-counts`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateStockCountRequest {
@@ -85,8 +69,6 @@ pub struct CreateStockCountRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /stock-counts/{id}` (chỉ phiếu nháp). Đổi phạm vi = gửi lại đủ `location_id` (+
-/// `zone_id`, `storage_bin_id`; vắng = cả kho / cả khu vực).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateStockCountRequest {
@@ -97,7 +79,6 @@ pub struct UpdateStockCountRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /stock-counts/{id}/lines/{line_id}`: nhập / sửa số đếm (đơn vị chính, ≥ 0).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCountLineRequest {
@@ -106,7 +87,6 @@ pub struct UpdateCountLineRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /stock-counts/{id}/lines`: lô tìm thấy ngoài danh sách (vị trí trong phạm vi).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct AddCountLineRequest {
@@ -116,8 +96,6 @@ pub struct AddCountLineRequest {
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
-
-// ---------------------------------------------------------------- response
 
 #[derive(Debug, Serialize)]
 pub struct StockCountResponse {
@@ -180,10 +158,8 @@ pub struct StockCountLineResponse {
     pub item: ItemRefResponse,
     pub lot: LotSummaryResponse,
     pub bin: StockBinResponse,
-    /// `null` khi người xem không có quyền ghi sổ kiểm kê (đếm mù).
     pub system_qty_base: Option<Decimal>,
     pub counted_qty_base: Option<Decimal>,
-    /// Đếm − sổ; `null` khi chưa đếm hoặc đếm mù.
     pub diff_qty_base: Option<Decimal>,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub counted_at: Option<DateTime<Utc>>,
@@ -223,7 +199,6 @@ pub struct StockCountDetailResponse {
 }
 
 impl StockCountDetailResponse {
-    /// `show_book = false` → ẩn tồn sổ và chênh lệch (đếm mù).
     pub fn new(d: StockCountDetail, show_book: bool) -> Self {
         Self {
             count: d.count.into(),

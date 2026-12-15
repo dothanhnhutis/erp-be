@@ -4,7 +4,6 @@ use jsonwebtoken::{DecodingKey, EncodingKey};
 use std::{env, fmt, net::IpAddr, num::ParseIntError, str::FromStr};
 use thiserror::Error;
 
-/// Môi trường chạy, đọc từ `APP_ENV` (`dev` | `test` | `production`, mặc định `dev`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppEnv {
     Dev,
@@ -50,17 +49,12 @@ impl fmt::Display for AppEnv {
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    // server
     pub app_env: AppEnv,
     pub host: String,
     pub port: u16,
-    // log
     pub log_filter: String,
-    // databse
     pub db_url: String,
-    // cache
     pub redis_url: String,
-    // session
     pub access_token_name: String,
     pub access_token_ttl_secs: i64,
     pub refresh_token_name: String,
@@ -68,37 +62,19 @@ pub struct AppConfig {
     pub max_refresh_token_ttl_secs: i64,
     pub jwt_enc: EncodingKey,
     pub jwt_dec: DecodingKey,
-    /// TTL của bản cache phiên trong Redis (giây). Ngắn hơn session TTL để giới hạn staleness.
     pub session_cache_ttl_secs: i64,
-    /// Khoảng tối thiểu giữa 2 lần ghi `expires_at` xuống DB (giây) — throttle.
     pub session_db_sync_secs: i64,
-    // cookie
     pub cookie_secure: bool,
     pub cookie_domain: Option<String>,
-    // rate limit
-    /// Request/phút cho mỗi user có access token hợp lệ (`RATE_LIMIT_USER_PER_MIN`, 0 = tắt).
     pub rate_limit_user_per_min: u32,
-    /// Request/phút cho mỗi IP chưa đăng nhập (`RATE_LIMIT_ANON_PER_MIN`, 0 = tắt).
     pub rate_limit_anon_per_min: u32,
-    /// Proxy tin cậy (`TRUSTED_PROXIES`): chỉ đọc `X-Forwarded-For` khi request đến từ đây.
     pub trusted_proxies: Vec<IpNet>,
-    // cors
-    /// Origin được gọi API từ trình duyệt, kèm cookie (`CORS_ALLOWED_ORIGINS`). Rỗng = tắt CORS.
     pub cors_allowed_origins: Vec<String>,
-    // file
     pub storage: StorageConfig,
-    /// Xoá file avatar cũ khỏi storage sau bao lâu (`AVATAR_DELETE_DELAY_SECS`, mặc định 1 giờ):
-    /// client đang giữ URL cũ (danh sách đang mở) vẫn hiện được ảnh trong lúc đó.
     pub avatar_delete_delay_secs: u32,
-    /// Phiếu nhập được nhận vượt số đặt của dòng PO tối đa bao nhiêu % (0–100, mặc định 0).
     pub gr_over_receipt_pct: u32,
-    /// Hoá đơn NCC: đơn giá lệch so với phiếu nhập quá bao nhiêu % thì cần duyệt (0–100, mặc
-    /// định 0 = lệch bao nhiêu cũng cần duyệt).
     pub vendor_invoice_price_tolerance_pct: u32,
-    /// Hoá đơn NCC: tổng lập hoá đơn của dòng PO vượt lượng đặt quá bao nhiêu % thì cần duyệt
-    /// (0–100, mặc định 0).
     pub vendor_invoice_qty_tolerance_pct: u32,
-    /// Ngưỡng mặc định của các API cảnh báo kho.
     pub stock_alerts: StockAlertConfig,
 }
 
@@ -132,10 +108,8 @@ pub fn required(key: &'static str) -> Result<String, ConfigError> {
     })
 }
 
-/// Tên biến môi trường chứa chuỗi kết nối Postgres (trùng với tên `sqlx-cli` đọc).
 pub const DATABASE_URL: &str = "DATABASE_URL";
 
-/// Đọc chuỗi kết nối database. Dùng chung cho api và erp-seeder.
 pub fn database_url() -> Result<String, ConfigError> {
     required(DATABASE_URL)
 }
@@ -159,7 +133,6 @@ fn optional_u32(key: &'static str, default: u32) -> Result<u32, ConfigError> {
         })
 }
 
-/// Phần trăm 0–100.
 fn percent(value: u32, key: &'static str) -> Result<u32, ConfigError> {
     if value > 100 {
         return Err(ConfigError::InvalidValue {
@@ -170,9 +143,6 @@ fn percent(value: u32, key: &'static str) -> Result<u32, ConfigError> {
     Ok(value)
 }
 
-/// `CORS_ALLOWED_ORIGINS`: danh sách origin `scheme://host[:port]`, ngăn cách bằng dấu phẩy
-/// (vd `http://localhost:3000, https://erp.example.com, tauri://localhost`).
-/// Bỏ `/` ở cuối; từ chối `*` (CORS gửi kèm cookie không cho phép wildcard), path, query.
 pub fn parse_cors_origins(raw: &str) -> Result<Vec<String>, ConfigError> {
     let invalid = |value: &str| ConfigError::InvalidValue {
         key: "CORS_ALLOWED_ORIGINS",
@@ -204,8 +174,6 @@ pub fn parse_cors_origins(raw: &str) -> Result<Vec<String>, ConfigError> {
         .collect()
 }
 
-/// `TRUSTED_PROXIES`: danh sách IP hoặc CIDR, ngăn cách bằng dấu phẩy
-/// (vd `127.0.0.1, 10.0.0.0/8, ::1`). Chuỗi rỗng → không tin proxy nào.
 pub fn parse_trusted_proxies(raw: &str) -> Result<Vec<IpNet>, ConfigError> {
     raw.split(',')
         .map(str::trim)
@@ -292,26 +260,20 @@ impl AppConfig {
                 "LOG_FILTER",
                 "info,erp_api=debug,tower_http=debug,sqlx=warn",
             )?,
-            // token
             access_token_name: required("ACCESS_TOKEN_NAME")?,
             access_token_ttl_secs,
             refresh_token_name: required("REFRESH_TOKEN_NAME")?,
             refresh_token_ttl_secs,
             max_refresh_token_ttl_secs,
-            //jwt
             jwt_enc: EncodingKey::from_secret(jwt_secret.as_bytes()),
             jwt_dec: DecodingKey::from_secret(jwt_secret.as_bytes()),
-            // session
             session_cache_ttl_secs,
             session_db_sync_secs,
-            // cookie
             cookie_domain: optional("COOKIE_DOMAIN", "").ok(),
             cookie_secure,
-            // rate limit
             rate_limit_user_per_min: optional_u32("RATE_LIMIT_USER_PER_MIN", 600)?,
             rate_limit_anon_per_min: optional_u32("RATE_LIMIT_ANON_PER_MIN", 120)?,
             trusted_proxies: parse_trusted_proxies(&optional("TRUSTED_PROXIES", "")?)?,
-            // cors
             cors_allowed_origins: parse_cors_origins(&optional("CORS_ALLOWED_ORIGINS", "")?)?,
             storage: StorageConfig::from_env()?,
             avatar_delete_delay_secs: optional_u32("AVATAR_DELETE_DELAY_SECS", 3600)?,
@@ -368,11 +330,6 @@ impl From<&AppConfig> for SessionConfig {
     }
 }
 
-// ==========================================================
-// Worker + mail
-// ==========================================================
-
-/// Đọc biến môi trường qua một hàm tra cứu → test được mà không phải sửa env của tiến trình.
 struct Lookup<'a>(&'a dyn Fn(&str) -> Option<String>);
 
 impl Lookup<'_> {
@@ -400,24 +357,18 @@ fn env_lookup(key: &str) -> Option<String> {
     env::var(key).ok()
 }
 
-/// Cấu hình erp-worker. Tách khỏi `AppConfig` để worker không cần JWT/cookie/session.
-/// Không derive Debug: chứa URL có mật khẩu.
 #[derive(Clone)]
 pub struct WorkerConfig {
     pub app_env: AppEnv,
     pub log_filter: String,
     pub database_url: String,
     pub rabbitmq_url: String,
-    /// `REDIS_URL` (dùng chung với API): publish thông báo trong app lên kênh pub/sub.
     pub redis_url: String,
-    /// Gốc URL frontend, dùng dựng link trong email (vd `https://erp.example.com`).
     pub web_app_url: String,
     pub activation_token_ttl: Duration,
-    /// Hạn link đặt lại mật khẩu (`PASSWORD_RESET_TOKEN_TTL_SECS`, mặc định 30 phút).
     pub password_reset_token_ttl: Duration,
     pub mail: MailConfig,
     pub storage: StorageConfig,
-    /// Ngưỡng của thông báo cảnh báo kho hằng ngày.
     pub stock_alerts: StockAlertConfig,
     pub schedule: ScheduleConfig,
 }
@@ -448,7 +399,6 @@ impl WorkerConfig {
     }
 }
 
-/// Số ngày 1–3650 (`parse_or` + kiểm khoảng).
 fn days_or(env: &Lookup<'_>, key: &'static str, default: u32) -> Result<u32, ConfigError> {
     let days: u32 = env.parse_or(key, default)?;
     if !(1..=3650).contains(&days) {
@@ -460,13 +410,9 @@ fn days_or(env: &Lookup<'_>, key: &'static str, default: u32) -> Result<u32, Con
     Ok(days)
 }
 
-/// Ngưỡng cảnh báo kho mặc định, dùng chung API và worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StockAlertConfig {
-    /// `STOCK_EXPIRY_WARNING_DAYS` (1–3650, mặc định 90): báo trước hạn dùng, khi hàng không đặt
-    /// ngưỡng riêng.
     pub expiry_warning_days: u32,
-    /// `STOCK_RETEST_WARNING_DAYS` (1–3650, mặc định 30): báo trước ngày kiểm lại.
     pub retest_warning_days: u32,
 }
 
@@ -480,13 +426,9 @@ impl StockAlertConfig {
     }
 }
 
-/// Lịch chạy hằng ngày của worker (giờ Việt Nam).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduleConfig {
-    /// `STOCK_ALERT_DIGEST_AT` (`HH:MM`, mặc định `07:00`): giờ tạo thông báo cảnh báo kho và
-    /// dọn thông báo cũ.
     pub stock_alert_digest_at: NaiveTime,
-    /// `NOTIFICATION_RETENTION_DAYS` (1–3650, mặc định 180): xoá thông báo cũ hơn số ngày này.
     pub notification_retention_days: u32,
 }
 
@@ -509,26 +451,14 @@ impl ScheduleConfig {
     }
 }
 
-/// Lưu trữ file kiểu S3: Cloudflare R2 (production) hoặc emulator S3 như Floci (dev).
-///
-/// - Bucket public (avatar, ảnh hàng hoá): đọc thẳng qua `public_base_url` (custom domain gắn
-///   vào bucket R2).
-/// - Bucket private (tài liệu hàng hoá): không gắn domain, chỉ đọc qua URL ký tạm thời. R2 đặt
-///   quyền public ở mức bucket, không theo từng file, nên phải là bucket riêng.
 #[derive(Clone, PartialEq, Eq)]
 pub struct StorageConfig {
-    /// `STORAGE_ENDPOINT`, vd `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, `http://localhost:4566`.
     pub endpoint: String,
-    /// `STORAGE_REGION` (mặc định `auto` — giá trị R2 yêu cầu).
     pub region: String,
     pub access_key_id: String,
     pub secret_access_key: String,
-    /// `STORAGE_PUBLIC_BUCKET`
     pub public_bucket: String,
-    /// `STORAGE_PUBLIC_BASE_URL`: gốc URL công khai của bucket public, không có `/` cuối
-    /// (vd `https://cdn.example.com`, dev: `http://localhost:4566/erp-public`).
     pub public_base_url: String,
-    /// `STORAGE_PRIVATE_BUCKET` (mặc định `erp-private`).
     pub private_bucket: String,
 }
 
@@ -575,11 +505,8 @@ impl StorageConfig {
     }
 }
 
-/// Cấu hình gửi mail. Thêm nhà cung cấp mới = thêm variant ở đây + adapter ở
-/// `infrastructure::mail`, không phải sửa worker/application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailConfig {
-    /// Người gửi, vd `ERP <no-reply@erp.vn>`.
     pub from: String,
     pub transport: MailTransport,
 }
@@ -587,7 +514,6 @@ pub struct MailConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MailTransport {
     Smtp(SmtpConfig),
-    // Sau này: GmailApi(..), SendGrid(..)...
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,24 +526,45 @@ pub struct SmtpConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmtpTls {
-    /// Không mã hoá — chỉ dùng cho SMTP nội bộ/dev (Mailpit).
     None,
-    /// Kết nối thường rồi nâng lên TLS (cổng 587).
     StartTls,
-    /// TLS ngay từ đầu (cổng 465).
     Tls,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum SmtpAuth {
     None,
-    /// Gmail App Password, SES, Mailgun, Office365...
     Password {
         username: String,
         password: String,
     },
-    // Sau này: XOAuth2 { username, client_id, client_secret, refresh_token }
+    XOAuth2(OAuth2Config),
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct OAuth2Config {
+    pub username: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub refresh_token: String,
+    pub token_url: String,
+    pub scope: Option<String>,
+}
+
+impl fmt::Debug for OAuth2Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuth2Config")
+            .field("username", &self.username)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"***")
+            .field("refresh_token", &"***")
+            .field("token_url", &self.token_url)
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
+const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
 impl fmt::Debug for SmtpAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -628,6 +575,7 @@ impl fmt::Debug for SmtpAuth {
                 .field("username", username)
                 .field("password", &"***")
                 .finish(),
+            SmtpAuth::XOAuth2(config) => f.debug_tuple("XOAuth2").field(config).finish(),
         }
     }
 }
@@ -637,8 +585,6 @@ impl MailConfig {
         Self::from_lookup(&env_lookup)
     }
 
-    /// `MAIL_TRANSPORT` (smtp), `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS` (none|starttls|tls),
-    /// `SMTP_AUTH` (none|password), `SMTP_USERNAME`, `SMTP_PASSWORD`.
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let env = Lookup(get);
         let from = env.req("MAIL_FROM")?;
@@ -694,10 +640,23 @@ fn smtp_config(env: &Lookup<'_>) -> Result<SmtpConfig, ConfigError> {
             password: env.req("SMTP_PASSWORD")?,
         },
         "xoauth2" | "oauth2" => {
-            return Err(ConfigError::Unsupported {
-                key: "SMTP_AUTH",
-                value: auth_raw,
-            });
+            let token_url = env
+                .opt("SMTP_OAUTH_TOKEN_URL")
+                .unwrap_or_else(|| GOOGLE_TOKEN_URL.to_owned());
+            if !token_url.starts_with("https://") && tls != SmtpTls::None {
+                return Err(ConfigError::InvalidValue {
+                    key: "SMTP_OAUTH_TOKEN_URL",
+                    value: token_url,
+                });
+            }
+            SmtpAuth::XOAuth2(OAuth2Config {
+                username: env.req("SMTP_USERNAME")?,
+                client_id: env.req("SMTP_OAUTH_CLIENT_ID")?,
+                client_secret: env.req("SMTP_OAUTH_CLIENT_SECRET")?,
+                refresh_token: env.req("SMTP_OAUTH_REFRESH_TOKEN")?,
+                token_url,
+                scope: env.opt("SMTP_OAUTH_SCOPE"),
+            })
         }
         _ => {
             return Err(ConfigError::InvalidValue {
@@ -935,23 +894,54 @@ mod tests {
         );
     }
 
+    const XOAUTH2_OK: [(&str, &str); 7] = [
+        ("MAIL_FROM", "no-reply@erp.vn"),
+        ("SMTP_HOST", "smtp.gmail.com"),
+        ("SMTP_AUTH", "xoauth2"),
+        ("SMTP_USERNAME", "no-reply@erp.vn"),
+        ("SMTP_OAUTH_CLIENT_ID", "client-1"),
+        ("SMTP_OAUTH_CLIENT_SECRET", "bi-mat-1"),
+        ("SMTP_OAUTH_REFRESH_TOKEN", "bi-mat-2"),
+    ];
+
     #[test]
-    fn xoauth2_is_not_supported_yet() {
-        let err = parse(&[
-            ("MAIL_FROM", "no-reply@erp.vn"),
-            ("SMTP_HOST", "smtp.gmail.com"),
-            ("SMTP_AUTH", "xoauth2"),
-        ])
-        .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                ConfigError::Unsupported {
-                    key: "SMTP_AUTH",
-                    ..
-                }
-            ),
-            "{err}"
-        );
+    fn xoauth2_defaults_to_google_and_hides_secrets() {
+        let cfg = parse(&XOAUTH2_OK).unwrap();
+        let MailTransport::Smtp(smtp) = cfg.transport;
+        assert_eq!((smtp.port, smtp.tls), (587, SmtpTls::StartTls));
+        let SmtpAuth::XOAuth2(oauth) = &smtp.auth else {
+            panic!("{:?}", smtp.auth);
+        };
+        assert_eq!(oauth.token_url, GOOGLE_TOKEN_URL);
+        assert_eq!(oauth.scope, None);
+        assert_eq!(oauth.refresh_token, "bi-mat-2");
+        let dbg = format!("{smtp:?}");
+        assert!(!dbg.contains("bi-mat") && dbg.contains("client-1"), "{dbg}");
+    }
+
+    #[test]
+    fn xoauth2_requires_every_credential_and_https() {
+        for key in [
+            "SMTP_USERNAME",
+            "SMTP_OAUTH_CLIENT_ID",
+            "SMTP_OAUTH_CLIENT_SECRET",
+            "SMTP_OAUTH_REFRESH_TOKEN",
+        ] {
+            let mut pairs = XOAUTH2_OK.to_vec();
+            pairs.retain(|(k, _)| *k != key);
+            assert!(
+                matches!(parse(&pairs), Err(ConfigError::Missing(k)) if k == key),
+                "{key}"
+            );
+        }
+        let mut pairs = XOAUTH2_OK.to_vec();
+        pairs.push(("SMTP_OAUTH_TOKEN_URL", "http://login.example.com/token"));
+        assert!(matches!(
+            parse(&pairs),
+            Err(ConfigError::InvalidValue {
+                key: "SMTP_OAUTH_TOKEN_URL",
+                ..
+            })
+        ));
     }
 }

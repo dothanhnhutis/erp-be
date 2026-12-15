@@ -1,7 +1,3 @@
-//! Adapter S3 trên storage thật (Floci khi dev, có thể trỏ R2 để smoke test trước production).
-//! Bỏ qua nếu chưa cấu hình `STORAGE_*`.
-//! Chạy: set -a; . ./.env; set +a; cargo test -p infrastructure --test s3_storage
-
 use std::time::Duration;
 
 use domain::storage::ObjectStorage;
@@ -31,7 +27,6 @@ async fn public_object_is_readable_anonymously_until_deleted() {
         .unwrap();
 
     let url = format!("{}/{key}", cfg.public_base_url);
-    // Không gửi chữ ký / credential: đọc như trình duyệt.
     let resp = reqwest::get(&url).await.unwrap();
     assert_eq!(resp.status(), 200, "{url}");
     assert_eq!(resp.headers()["content-type"], "image/jpeg");
@@ -86,7 +81,6 @@ async fn private_object_is_read_through_presigned_url_with_overridden_headers() 
     assert_eq!(resp.headers()["content-disposition"], disposition);
     assert_eq!(resp.bytes().await.unwrap().as_ref(), body.as_slice());
 
-    // Object private không nằm trong bucket public.
     let public = format!("{}/{key}", cfg.public_base_url);
     assert_eq!(reqwest::get(&public).await.unwrap().status(), 404);
 

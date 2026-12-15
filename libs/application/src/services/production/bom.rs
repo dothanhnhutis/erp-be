@@ -1,5 +1,3 @@
-//! Công thức (BOM): nháp → gửi duyệt → duyệt / trả lại → ngưng; chép sang version mới.
-
 use domain::{
     entities::production::{BomProblem, BomRecord, BomStatus},
     permissions::{BomApprove, BomCreate, BomDelete, BomUpdate, BomView},
@@ -81,7 +79,6 @@ fn wrong_status(op: Op, status: BomStatus) -> AppError {
     })
 }
 
-/// Lỗi nội dung công thức → câu tiếng Việt.
 pub(crate) fn problem_message(p: &BomProblem) -> String {
     use BomProblem::*;
     match p {
@@ -166,7 +163,6 @@ fn user_id(actor: &Actor) -> Result<Uuid, AppError> {
         .ok_or_else(|| AppError::Forbidden(USER_REQUIRED.into()))
 }
 
-/// Mã pha: trim + viết hoa; khớp CHECK `chk_bom_phases_code`.
 fn phase_code(code: &str) -> Result<String, AppError> {
     let code = code.trim().to_ascii_uppercase();
     let mut chars = code.chars();

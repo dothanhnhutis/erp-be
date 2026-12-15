@@ -1,25 +1,14 @@
-//! Chuẩn hoá dữ liệu dùng chung (kho, đơn vị tính, hàng hoá, nhà cung cấp, chứng từ).
-//!
-//! - Mã: trim + viết hoa, chỉ chữ cái không dấu / số / `.` `_` `-`, bắt đầu bằng chữ hoặc số —
-//!   khớp CHECK `chk_*_code` trong DB.
-//! - Số thập phân: phải vừa cột `NUMERIC(p, s)` — Postgres làm tròn thầm phần thập phân dư nên
-//!   phải chặn ở đây.
-
 use rust_decimal::Decimal;
 
 use crate::errors::AppError;
 
-/// Giới hạn của một cột `NUMERIC(p, s)`: `max_scale` = s, `int_digits` = p − s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecimalLimit {
     pub max_scale: u32,
     pub int_digits: u32,
-    /// `true` → chấp nhận 0 (vd đơn giá hàng tặng); `false` → phải > 0.
     pub allow_zero: bool,
 }
 
-/// Không âm (hoặc > 0), tối đa `max_scale` chữ số thập phân và `int_digits` chữ số phần nguyên;
-/// sai → 422 với `message`. Trả về giá trị đã bỏ số 0 thừa.
 pub fn check_decimal(
     value: Decimal,
     limit: DecimalLimit,
@@ -37,7 +26,6 @@ pub fn check_decimal(
     Ok(value)
 }
 
-/// 10^n (n ≤ 28).
 pub fn ten_pow(n: u32) -> Decimal {
     Decimal::from_i128_with_scale(10i128.pow(n), 0)
 }
@@ -49,7 +37,6 @@ pub fn invalid_code_message(max_chars: usize) -> String {
     )
 }
 
-/// Trim, viết hoa; sai định dạng hoặc dài quá `max_chars` → 422.
 pub fn normalize_code(code: &str, max_chars: usize) -> Result<String, AppError> {
     let code = code.trim().to_ascii_uppercase();
     let mut chars = code.chars();
@@ -62,7 +49,6 @@ pub fn normalize_code(code: &str, max_chars: usize) -> Result<String, AppError> 
     Ok(code)
 }
 
-/// Trim; rỗng hoặc quá `max_chars` ký tự → 422 với `required_message`.
 pub fn normalize_name(
     name: &str,
     max_chars: usize,
@@ -75,7 +61,6 @@ pub fn normalize_name(
     Ok(name.to_owned())
 }
 
-/// Trim; rỗng → không có giá trị (địa chỉ, tên gọi khác...). Độ dài do DTO chặn.
 pub fn normalize_optional_text(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())

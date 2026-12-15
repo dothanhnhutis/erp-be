@@ -30,7 +30,6 @@ use crate::{
     state::AppState,
 };
 
-/// `/uoms`: đơn vị tính.
 pub fn create_uom_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -46,13 +45,11 @@ where
         )
 }
 
-/// `/items`: hàng hoá + quy đổi theo từng hàng hoá + ảnh + tài liệu.
 pub fn create_item_routes<S>(state: AppState) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AppState: FromRef<S>,
 {
-    // Route upload: chặn body lớn ở tầng dưới (413) + giới hạn số lần upload mỗi user.
     let upload_limit = from_fn_with_state(
         RouteLimit::new(state, &policy::ITEM_FILE_UPLOAD),
         route_limit,
@@ -82,7 +79,6 @@ where
         )
         .route(
             "/{id}/documents",
-            // `.layer` chỉ bọc các method đã thêm trước nó → GET danh sách không bị tính lượt.
             post(upload_item_document_handler)
                 .layer(DefaultBodyLimit::max(
                     MAX_DOCUMENT_BYTES + MULTIPART_OVERHEAD,

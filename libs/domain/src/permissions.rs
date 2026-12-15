@@ -1,12 +1,3 @@
-//! Danh mục permission và role hệ thống — nguồn sự thật duy nhất.
-//!
-//! - Kiểm tra quyền dùng marker type (vd [`UserCreate`]) qua `Require<P>` / `Actor::require::<P>()`.
-//! - Chỗ cần chuỗi (seeder, SQL) dùng hằng trong [`codes`] — không gõ chuỗi tay.
-//! - `erp-seeder system` đồng bộ [`ALL`] và [`SYSTEM_ROLES`] xuống DB (idempotent).
-//! - Thêm permission mới: thêm MỘT dòng vào `define_permissions!` bên dưới, rồi chạy `erp-seeder system`.
-
-/// Một permission ở dạng kiểu: mỗi permission là một marker type, mã nằm ở associated const.
-/// Cho phép kiểm tra quyền theo kiểu (`Require<UserCreate>`) thay vì chuỗi.
 pub trait Permission {
     const CODE: &'static str;
 }
@@ -17,11 +8,8 @@ pub struct PermissionDef {
     pub description: &'static str,
 }
 
-/// Sinh cùng lúc từ một danh sách: hằng `codes::*`, marker type và [`ALL`].
-/// Mã permission = đúng tên hằng (`stringify!`) → ba thứ không thể lệch nhau.
 macro_rules! define_permissions {
     ($( $ty:ident => $code:ident : $desc:literal; )*) => {
-        /// Mã permission. Quy ước: `<ĐỐI_TƯỢNG>_<HÀNH_ĐỘNG>`, chữ hoa, gạch dưới.
         pub mod codes {
             $( pub const $code: &str = stringify!($code); )*
         }
@@ -145,16 +133,11 @@ define_permissions! {
     LabelPrint        => LABEL_PRINT         : "In nhãn thùng, nhãn trạng thái QC của lô, nhãn vị trí (in lại phải ghi lý do)";
 }
 
-/// Role hệ thống: định danh bằng `roles.code` (NOT NULL), id do DB sinh.
-/// Luật: không xoá / vô hiệu hoá / đổi code; được đổi `name`, `description`
-/// (DB chặn bằng trigger `trg_roles_protect_system`).
 #[derive(Debug, Clone, Copy)]
 pub struct SystemRoleDef {
     pub code: &'static str,
-    /// Tên mặc định khi tạo lần đầu; sau đó admin đổi tên thì seeder không ghi đè.
     pub default_name: &'static str,
     pub description: &'static str,
-    /// `true` → luôn được gán toàn bộ permission mỗi lần `system` chạy.
     pub grant_all_permissions: bool,
 }
 

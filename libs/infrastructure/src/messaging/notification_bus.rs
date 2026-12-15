@@ -1,13 +1,3 @@
-//! Kênh Redis pub/sub `erp:notifications` cho thông báo trong app.
-//!
-//! ```text
-//! worker: commit thông báo ──PUBLISH {"kind":"created","id"}──▶ Redis ──▶ mọi instance API ──SSE──▶ trình duyệt
-//! API:    user đọc / đọc hết ──PUBLISH {"kind":"read","user_id"}──▶ các tab khác của người đó
-//! ```
-//! - Message chỉ mang id; API tự đọc nội dung từ Postgres.
-//! - Redis pub/sub không lưu message: subscriber mất kết nối thì bỏ lỡ message trong lúc đó →
-//!   kết nối lại xong phát [`BusSignal::Reconnected`] để API báo trình duyệt tải lại.
-
 use std::time::Duration;
 
 use domain::{
@@ -22,13 +12,10 @@ pub const CHANNEL: &str = "erp:notifications";
 
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// PING định kỳ để phát hiện kết nối chết (TCP nửa mở) thay vì chờ mãi.
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
-/// Hàng đợi giữa task subscribe và hub của API.
 const SIGNAL_BUFFER: usize = 256;
 
-/// Publish qua `ConnectionManager` dùng chung (tự kết nối lại).
 #[derive(Clone)]
 pub struct RedisNotificationPublisher {
     conn: ConnectionManager,
@@ -55,13 +42,9 @@ impl NotificationPublisher for RedisNotificationPublisher {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusSignal {
     Event(NotificationEvent),
-    /// Vừa subscribe lại sau khi mất kết nối: có thể đã lỡ message.
     Reconnected,
 }
 
-/// Chạy task subscribe trên kết nối RIÊNG (pub/sub chiếm trọn kết nối, không dùng chung
-/// `ConnectionManager`). Kết nối lại với backoff 1–30 s; dừng khi `shutdown` = true hoặc phía
-/// nhận đóng.
 pub fn spawn_subscriber(
     redis_url: &str,
     shutdown: watch::Receiver<bool>,
@@ -76,7 +59,6 @@ enum Flow {
     Stop,
 }
 
-/// Chờ tín hiệu tắt. Bọc lại để guard `watch::Ref` (không `Send`) không sống qua `select!`.
 pub async fn stopped(shutdown: &mut watch::Receiver<bool>) {
     let _ = shutdown.wait_for(|stop| *stop).await;
 }

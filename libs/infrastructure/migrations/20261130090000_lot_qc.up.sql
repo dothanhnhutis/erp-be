@@ -1,25 +1,12 @@
--- ==========================================================
--- QC LÔ + CHUYỂN KHO
---
--- - lot_status_events: hồ sơ QC của lô — mỗi lần đổi trạng thái (duyệt / loại / tạm giữ) và lúc
---   lô được tạo (phiếu nhập, tồn đầu kỳ) ghi MỘT dòng. Chỉ ghi thêm. Audit log của `lots` vẫn
---   ghi như cũ; bảng này là lịch sử hiển thị trên màn hình lô.
--- - Thông báo: thêm LOT_RELEASED (QC duyệt → cất hàng), LOT_REJECTED (QC loại → chuyển khu trả /
---   huỷ, báo mua hàng).
--- - Phiếu chuyển kho (stock_transfers) đã có từ migration kho; ở đây chỉ thêm index tra cứu.
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     lot_status_events (
         id UUID NOT NULL DEFAULT uuidv7 (),
         lot_id UUID NOT NULL,
-        -- NULL = lô vừa được tạo (ghi sổ phiếu nhập / tồn đầu kỳ) hoặc khởi tạo lại (tồn đầu kỳ
-        -- dùng lại mã lô của phiếu đã huỷ).
         from_status VARCHAR(20),
         to_status VARCHAR(20) NOT NULL,
-        notes VARCHAR(1000), -- lý do / kết luận QC; tạo lô: chứng từ tạo ra lô
+        notes VARCHAR(1000),
         created_by UUID NOT NULL,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
-        -- CỐ Ý KHÔNG CÓ updated_at: bảng bất biến.
         CONSTRAINT pk_lot_status_events PRIMARY KEY (id),
         CONSTRAINT chk_lot_status_events_from_status CHECK (
             from_status IS NULL
@@ -52,8 +39,6 @@ UPDATE
 OR DELETE ON lot_status_events FOR EACH ROW
 EXECUTE FUNCTION protect_lot_status_events ();
 
--- Lô đã có trước migration: một dòng "tạo lô" với trạng thái hiện tại, người = người ghi sổ
--- chứng từ tạo ra lô (hoặc người duyệt / loại gần nhất).
 INSERT INTO
     lot_status_events (lot_id, from_status, to_status, notes, created_by, created_at)
 SELECT
@@ -114,9 +99,6 @@ VALUES
     )
 ON CONFLICT (table_name) DO NOTHING;
 
--- ==========================================================
--- Loại thông báo mới
--- ==========================================================
 ALTER TABLE notifications
 DROP CONSTRAINT IF EXISTS chk_notifications_type;
 
@@ -143,9 +125,6 @@ ADD CONSTRAINT chk_notification_preferences_type CHECK (
     )
 );
 
--- ==========================================================
--- Tra cứu phiếu chuyển kho
--- ==========================================================
 CREATE INDEX IF NOT EXISTS idx_stock_transfers_status ON stock_transfers (status);
 
 CREATE INDEX IF NOT EXISTS idx_stock_transfers_transferred_at ON stock_transfers (transferred_at DESC);
@@ -154,9 +133,6 @@ CREATE INDEX IF NOT EXISTS idx_stock_transfer_lines_lot_id ON stock_transfer_lin
 
 CREATE INDEX IF NOT EXISTS idx_stock_transfer_lines_item_id ON stock_transfer_lines (item_id);
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

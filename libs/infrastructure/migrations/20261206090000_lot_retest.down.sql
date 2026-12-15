@@ -1,8 +1,3 @@
--- Gỡ trạng thái RETEST: lô đang chờ kiểm nghiệm lại về chờ QC (QUARANTINE — vẫn bị khoá xuất SX /
--- bán, QC duyệt / loại như cũ). Hồ sơ QC và nhật ký in nhãn là bảng chỉ ghi thêm → tạm tắt trigger
--- bảo vệ để đổi RETEST thành QUARANTINE; dòng hệ thống (created_by NULL) gán cho người của dòng
--- đầu tiên có người của lô (luôn có: dòng tạo lô).
--- Thông báo / tuỳ chọn / lần chạy của loại mới không còn hợp CHECK cũ → xoá trước.
 DELETE FROM notifications
 WHERE
     type = 'LOT_RETEST_DUE';

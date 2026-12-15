@@ -1,27 +1,9 @@
--- ==========================================================
--- KHO: CHỨNG TỪ KHO + SỔ KHO + TỒN KHO
---
--- - Mọi chứng từ (tồn đầu, nhập, chuyển, xuất, kiểm kê, điều chỉnh) khi GHI SỔ đẻ dòng vào
---   inventory_movements — NGUỒN SỰ THẬT DUY NHẤT. Tồn hiện tại (stock_balances) do trigger
---   cộng dồn từ sổ trong cùng transaction → sổ và tồn không bao giờ lệch.
--- - Mọi tồn đều theo LÔ nội bộ (mỗi lần nhận sinh một lô) và theo BIN.
--- - Số chứng từ (app cấp qua document_number_counters): OB tồn đầu, ST chuyển kho, GI xuất kho,
---   SC kiểm kê, SA điều chỉnh — vd `ST2611-0001`.
--- - Trạng thái chứng từ: DRAFT → POSTED → CANCELLED (kiểm kê có thêm COUNTING). Nháp xoá
---   thật (app xoá dòng trước); đã ghi sổ chỉ huỷ bằng bút toán đảo.
--- - Thẻ kho / báo cáo nhập – xuất – tồn: truy vấn trên sổ theo (item_id, movement_at).
--- ==========================================================
--- ==========================================================
--- TỒN ĐẦU KỲ (khởi tạo số lượng hiện có trước khi chạy hệ thống)
--- ==========================================================
--- Mỗi dòng: hàng + bin + số lượng + giá vốn (từ sổ kế toán cũ). Ghi sổ: tạo lô (mã lô cũ nếu
--- có, cùng mã → cùng lô dù nằm nhiều bin) + bút toán OPENING.
 CREATE TABLE IF NOT EXISTS
     stock_openings (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        opening_number VARCHAR(20) NOT NULL, -- OB{YYMM}-0001
-        opening_date DATE NOT NULL, -- ngày chốt số liệu tồn
-        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT', -- DRAFT | POSTED | CANCELLED
+        opening_number VARCHAR(20) NOT NULL,
+        opening_date DATE NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         notes TEXT,
         created_by UUID NOT NULL,
         posted_at TIMESTAMPTZ (3),
@@ -53,16 +35,16 @@ CREATE TABLE IF NOT EXISTS
         item_id UUID NOT NULL,
         storage_bin_id UUID NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
         qty NUMERIC(15, 3) NOT NULL,
         qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (qty * conversion_factor) STORED,
-        lot_code VARCHAR(50), -- mã lô đang dán trên hàng (hệ thống cũ); trống → app sinh mới
+        lot_code VARCHAR(50),
         vendor_lot_id UUID,
-        lot_status VARCHAR(20) NOT NULL DEFAULT 'RELEASED', -- trạng thái QC hiện tại của lô
-        unit_cost_vnd NUMERIC(18, 6) NOT NULL, -- giá vốn / đơn vị chính (VND)
-        lot_id UUID, -- app gán lúc ghi sổ
+        lot_status VARCHAR(20) NOT NULL DEFAULT 'RELEASED',
+        unit_cost_vnd NUMERIC(18, 6) NOT NULL,
+        lot_id UUID,
         notes TEXT,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
@@ -81,19 +63,14 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT chk_stock_opening_lines_unit_cost_vnd CHECK (unit_cost_vnd >= 0)
     );
 
--- ==========================================================
--- CHUYỂN KHO (đổi bin, KHÔNG đổi lượng và giá vốn)
--- ==========================================================
--- Mỗi dòng đẻ HAI bút toán: TRANSFER_OUT (âm, bin đi) + TRANSFER_IN (dương, bin đến).
--- Đóng luồng QC: lô RELEASED từ bin TEMPORARY → PRESERVATION; REJECTED → RETURNS / DISPOSAL.
 CREATE TABLE IF NOT EXISTS
     stock_transfers (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        transfer_number VARCHAR(20) NOT NULL, -- ST{YYMM}-0001
+        transfer_number VARCHAR(20) NOT NULL,
         transferred_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         reason VARCHAR(255),
         notes TEXT,
-        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT', -- DRAFT | POSTED | CANCELLED
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         created_by UUID NOT NULL,
         posted_at TIMESTAMPTZ (3),
         posted_by UUID,
@@ -126,9 +103,9 @@ CREATE TABLE IF NOT EXISTS
         from_bin_id UUID NOT NULL,
         to_bin_id UUID NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
         qty NUMERIC(15, 3) NOT NULL,
         qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (qty * conversion_factor) STORED,
         notes TEXT,
@@ -142,25 +119,18 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT chk_stock_transfer_lines_bins_differ CHECK (from_bin_id <> to_bin_id)
     );
 
--- ==========================================================
--- XUẤT KHO — một chứng từ cho mọi kiểu xuất; issue_type quyết định movement_type:
---   PRODUCTION / QC_SAMPLE / SALE → ISSUE, RETURN_VENDOR → RETURN_OUT, SCRAP → SCRAP.
--- PRODUCTION / SALE chỉ lấy lô RELEASED còn hạn; QC_SAMPLE lấy được lô QUARANTINE (app kiểm).
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     stock_issues (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        issue_number VARCHAR(20) NOT NULL, -- GI{YYMM}-0001
-        issue_type VARCHAR(20) NOT NULL, -- PRODUCTION | QC_SAMPLE | SALE | RETURN_VENDOR | SCRAP
-        -- Xuất sản xuất phải ghi số lô / lệnh sản xuất để truy vết. Có module sản xuất thì thêm
-        -- cột mo_id (FK lệnh sản xuất) và đổi CHECK.
+        issue_number VARCHAR(20) NOT NULL,
+        issue_type VARCHAR(20) NOT NULL,
         batch_ref VARCHAR(50),
-        vendor_id UUID, -- trả hàng NCC
-        counterparty VARCHAR(255), -- bên nhận khi không có trong danh mục (người bán tiểu ngạch, khách hàng)
+        vendor_id UUID,
+        counterparty VARCHAR(255),
         issued_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         reason VARCHAR(255),
         notes TEXT,
-        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT', -- DRAFT | POSTED | CANCELLED
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         created_by UUID NOT NULL,
         posted_at TIMESTAMPTZ (3),
         posted_by UUID,
@@ -201,13 +171,13 @@ CREATE TABLE IF NOT EXISTS
         issue_id UUID NOT NULL,
         line_no INT NOT NULL,
         item_id UUID NOT NULL,
-        lot_id UUID NOT NULL, -- hàng không theo lô: app tự chọn lô theo FEFO rồi FIFO
+        lot_id UUID NOT NULL,
         storage_bin_id UUID NOT NULL,
         uom_id UUID NOT NULL,
-        uom_code VARCHAR(20) NOT NULL, -- SNAPSHOT
-        uom_name VARCHAR(100) NOT NULL, -- SNAPSHOT
-        conversion_factor NUMERIC(18, 6) NOT NULL, -- SNAPSHOT
-        qty NUMERIC(15, 3) NOT NULL, -- lượng XUẤT, luôn dương ở chứng từ
+        uom_code VARCHAR(20) NOT NULL,
+        uom_name VARCHAR(100) NOT NULL,
+        conversion_factor NUMERIC(18, 6) NOT NULL,
+        qty NUMERIC(15, 3) NOT NULL,
         qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (qty * conversion_factor) STORED,
         notes TEXT,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
@@ -219,21 +189,15 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT chk_stock_issue_lines_conversion_factor CHECK (conversion_factor > 0)
     );
 
--- ==========================================================
--- KIỂM KÊ — DRAFT → COUNTING (chụp tồn sổ, khoá phạm vi) → POSTED / CANCELLED.
--- ==========================================================
--- Phạm vi: cả kho, hoặc một khu vực, hoặc một bin. Khi đang COUNTING app từ chối mọi chứng từ
--- khác chạm vào bin trong phạm vi → tồn sổ đã chụp không bị sai. Ghi sổ: dòng lệch đẻ bút
--- toán ADJUSTMENT = counted − system.
 CREATE TABLE IF NOT EXISTS
     stock_counts (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        count_number VARCHAR(20) NOT NULL, -- SC{YYMM}-0001
+        count_number VARCHAR(20) NOT NULL,
         location_id UUID NOT NULL,
-        zone_id UUID, -- NULL = cả kho
-        storage_bin_id UUID, -- NULL = cả khu vực / kho
-        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT', -- DRAFT | COUNTING | POSTED | CANCELLED
-        started_at TIMESTAMPTZ (3), -- lúc chụp tồn sổ, bắt đầu đếm
+        zone_id UUID,
+        storage_bin_id UUID,
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
+        started_at TIMESTAMPTZ (3),
         started_by UUID,
         notes TEXT,
         created_by UUID NOT NULL,
@@ -253,7 +217,6 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT chk_stock_counts_status CHECK (
             status IN ('DRAFT', 'COUNTING', 'POSTED', 'CANCELLED')
         ),
-        -- Huỷ được khi đang đếm (chưa ghi sổ) hoặc sau khi ghi sổ (đảo bút toán).
         CONSTRAINT chk_stock_counts_started CHECK (
             (started_by IS NULL) = (started_at IS NULL)
             AND CASE status
@@ -285,9 +248,8 @@ CREATE TABLE IF NOT EXISTS
         item_id UUID NOT NULL,
         lot_id UUID NOT NULL,
         storage_bin_id UUID NOT NULL,
-        system_qty_base NUMERIC(18, 6) NOT NULL, -- tồn sổ, CHỤP lúc bắt đầu đếm
-        counted_qty_base NUMERIC(18, 6), -- NULL = chưa đếm; ghi sổ cần đếm đủ (app kiểm)
-        -- Chênh lệch = bút toán ADJUSTMENT: dương = thừa, âm = thiếu.
+        system_qty_base NUMERIC(18, 6) NOT NULL,
+        counted_qty_base NUMERIC(18, 6),
         diff_qty_base NUMERIC(18, 6) GENERATED ALWAYS AS (counted_qty_base - system_qty_base) STORED,
         counted_at TIMESTAMPTZ (3),
         counted_by UUID,
@@ -309,18 +271,15 @@ CREATE TABLE IF NOT EXISTS
         )
     );
 
--- ==========================================================
--- ĐIỀU CHỈNH LẺ (hỏng, hao hụt, phát hiện thừa...) — ngoài đợt kiểm kê.
--- ==========================================================
 CREATE TABLE IF NOT EXISTS
     stock_adjustments (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        adjustment_number VARCHAR(20) NOT NULL, -- SA{YYMM}-0001
+        adjustment_number VARCHAR(20) NOT NULL,
         adjusted_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
-        reason_code VARCHAR(20) NOT NULL, -- DAMAGE | LOSS | FOUND | EXPIRED | OTHER
+        reason_code VARCHAR(20) NOT NULL,
         reason VARCHAR(255),
         notes TEXT,
-        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT', -- DRAFT | POSTED | CANCELLED
+        status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
         created_by UUID NOT NULL,
         posted_at TIMESTAMPTZ (3),
         posted_by UUID,
@@ -354,7 +313,7 @@ CREATE TABLE IF NOT EXISTS
         item_id UUID NOT NULL,
         lot_id UUID NOT NULL,
         storage_bin_id UUID NOT NULL,
-        qty_delta_base NUMERIC(18, 6) NOT NULL, -- dương = thừa / tìm thấy, âm = thiếu / hỏng
+        qty_delta_base NUMERIC(18, 6) NOT NULL,
         notes TEXT,
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
@@ -364,24 +323,16 @@ CREATE TABLE IF NOT EXISTS
         CONSTRAINT chk_stock_adjustment_lines_qty_delta CHECK (qty_delta_base <> 0)
     );
 
--- ==========================================================
--- SỔ KHO (INVENTORY MOVEMENTS) — APPEND-ONLY
--- ==========================================================
--- Không sửa, không xoá (trigger chặn). Sai thì ghi BÚT TOÁN ĐẢO: cùng lô / bin / loại / chứng
--- từ, số lượng ngược dấu, reverses_movement_id trỏ dòng gốc (mỗi dòng đảo tối đa một lần).
--- Chứng từ gốc: FK nullable + CHECK đúng MỘT nguồn. Thêm loại chứng từ (vd nhập thành phẩm
--- PRODUCTION_IN) = thêm cột ở đây VÀ vào num_nonnulls.
 CREATE TABLE IF NOT EXISTS
     inventory_movements (
         id UUID NOT NULL DEFAULT uuidv7 (),
-        -- OPENING | RECEIPT | TRANSFER_OUT | TRANSFER_IN | ISSUE | RETURN_OUT | SCRAP | ADJUSTMENT
         movement_type VARCHAR(20) NOT NULL,
-        movement_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(), -- thời điểm nghiệp vụ (ngày chứng từ)
+        movement_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
         item_id UUID NOT NULL,
         lot_id UUID NOT NULL,
         storage_bin_id UUID NOT NULL,
-        qty_base NUMERIC(18, 6) NOT NULL, -- DƯƠNG = nhập, ÂM = xuất (đơn vị chính)
-        unit_cost_vnd NUMERIC(18, 6) NOT NULL, -- giá vốn / đơn vị chính, chụp từ lô
+        qty_base NUMERIC(18, 6) NOT NULL,
+        unit_cost_vnd NUMERIC(18, 6) NOT NULL,
         value_vnd NUMERIC(20, 2) GENERATED ALWAYS AS (round(qty_base * unit_cost_vnd, 2)) STORED,
         opening_line_id UUID,
         gr_line_id UUID,
@@ -393,7 +344,6 @@ CREATE TABLE IF NOT EXISTS
         created_by UUID NOT NULL,
         notes VARCHAR(500),
         created_at TIMESTAMPTZ (3) NOT NULL DEFAULT NOW(),
-        -- CỐ Ý KHÔNG CÓ updated_at: bảng bất biến.
         CONSTRAINT pk_inventory_movements PRIMARY KEY (id),
         CONSTRAINT uq_inventory_movements_reverses UNIQUE (reverses_movement_id),
         CONSTRAINT chk_inventory_movements_type CHECK (
@@ -409,7 +359,6 @@ CREATE TABLE IF NOT EXISTS
             )
         ),
         CONSTRAINT chk_inventory_movements_qty CHECK (qty_base <> 0),
-        -- Chiều số lượng theo loại; bút toán đảo thì ngược chiều.
         CONSTRAINT chk_inventory_movements_direction CHECK (
             CASE
                 WHEN movement_type IN ('OPENING', 'RECEIPT', 'TRANSFER_IN') THEN (qty_base > 0) = (reverses_movement_id IS NULL)
@@ -430,10 +379,8 @@ CREATE TABLE IF NOT EXISTS
         )
     );
 
--- Thẻ kho / nhập – xuất – tồn theo hàng hoá.
 CREATE INDEX IF NOT EXISTS idx_inventory_movements_item_id_movement_at ON inventory_movements (item_id, movement_at, id);
 
--- Truy vết lô.
 CREATE INDEX IF NOT EXISTS idx_inventory_movements_lot_id_movement_at ON inventory_movements (lot_id, movement_at);
 
 CREATE INDEX IF NOT EXISTS idx_inventory_movements_storage_bin_id ON inventory_movements (storage_bin_id);
@@ -462,11 +409,6 @@ CREATE INDEX IF NOT EXISTS idx_inventory_movements_adjustment_line_id ON invento
 WHERE
     adjustment_line_id IS NOT NULL;
 
--- ==========================================================
--- TỒN HIỆN TẠI theo (lô, bin) — CHỈ trigger của sổ kho ghi vào.
--- ==========================================================
--- CHECK qty_base >= 0: xuất quá tồn → bút toán bị từ chối → cả chứng từ rollback. Upsert khoá
--- dòng tồn nên hai chứng từ ghi đồng thời vẫn trừ đúng. Dòng về 0 vẫn giữ (lọc qty_base > 0).
 CREATE TABLE IF NOT EXISTS
     stock_balances (
         lot_id UUID NOT NULL,
@@ -496,9 +438,6 @@ VALUES
     )
 ON CONFLICT (table_name) DO NOTHING;
 
--- ==========================================================
--- Khoá ngoại. Khoá kép (lot_id, item_id) ép lô thuộc đúng hàng hoá của dòng.
--- ==========================================================
 ALTER TABLE stock_openings
 ADD CONSTRAINT fk_stock_openings_created_by FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE RESTRICT ON UPDATE CASCADE;
 
@@ -676,11 +615,6 @@ ADD CONSTRAINT fk_stock_balances_lot FOREIGN KEY (lot_id, item_id) REFERENCES lo
 ALTER TABLE stock_balances
 ADD CONSTRAINT fk_stock_balances_storage_bin_id FOREIGN KEY (storage_bin_id) REFERENCES storage_bins (id) ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- ==========================================================
--- Trigger sổ kho. Lỗi mang ERRCODE check_violation + tên ràng buộc để app dịch thông báo.
--- TRUNCATE không kích hoạt trigger row-level nên `erp-seeder dev --reset` vẫn chạy được.
--- ==========================================================
--- Trước khi ghi bút toán: hàng phải có quản lý tồn kho; bút toán đảo phải khớp dòng gốc.
 CREATE
 OR REPLACE FUNCTION check_inventory_movement () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
@@ -732,11 +666,6 @@ UPDATE
 OR DELETE ON inventory_movements FOR EACH ROW
 EXECUTE FUNCTION protect_inventory_movements ();
 
--- Sau khi ghi bút toán: cộng vào tồn (lô, bin). Âm quá tồn → chk_stock_balances_qty.
--- Không dùng INSERT ... ON CONFLICT DO UPDATE: Postgres kiểm CHECK trên dòng định INSERT (số
--- âm của bút toán xuất) TRƯỚC khi xét trùng khoá → mọi bút toán xuất đều bị từ chối. UPDATE
--- trước (khoá dòng tồn → hai giao dịch trừ cùng lô chạy tuần tự); chưa có dòng thì INSERT, hai
--- giao dịch cùng tạo dòng đầu tiên → bên chậm gặp unique_violation → UPDATE lại.
 CREATE
 OR REPLACE FUNCTION apply_inventory_movement () RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
@@ -752,7 +681,6 @@ BEGIN
             VALUES (NEW.lot_id, NEW.storage_bin_id, NEW.item_id, NEW.qty_base);
             RETURN NULL;
         EXCEPTION WHEN unique_violation THEN
-            -- dòng tồn vừa được giao dịch khác tạo: thử UPDATE lại
         END;
     END LOOP;
 END;
@@ -762,9 +690,6 @@ CREATE TRIGGER trg_inventory_movements_apply
 AFTER INSERT ON inventory_movements FOR EACH ROW
 EXECUTE FUNCTION apply_inventory_movement ();
 
--- ==========================================================
--- Gắn trigger cho các bảng hiện có (luôn đặt cuối file)
--- ==========================================================
 SELECT sync_updated_at_triggers ();
 
 SELECT sync_audit_triggers ();

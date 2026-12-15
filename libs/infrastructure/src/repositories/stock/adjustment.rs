@@ -1,8 +1,3 @@
-//! Phiếu điều chỉnh tồn: nháp + dòng, ghi sổ (`ADJUSTMENT` theo giá vốn lô), huỷ (đảo).
-//!
-//! Alias riêng: `sa` = stock_adjustments, `sal` = stock_adjustment_lines. Thứ tự khoá lúc ghi
-//! sổ theo [`ledger`](super::ledger): đầu phiếu → vị trí → lô (`FOR SHARE`) → tồn.
-
 use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -52,7 +47,6 @@ use crate::{
     repositories::catalog::count,
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "SA";
 const SOURCE: Source = Source::AdjustmentLine;
 
@@ -359,8 +353,6 @@ fn retype<T>(w: AdjustmentWrite<()>) -> AdjustmentWrite<T> {
     }
 }
 
-// ---------------------------------------------------------------- kiểm tra dòng
-
 #[derive(Debug, Clone, Copy, sqlx::FromRow)]
 struct LineInput {
     line_no: i32,
@@ -371,12 +363,9 @@ struct LineInput {
 
 struct LineChecks {
     rejected: Vec<(i32, AdjustmentLineRejection)>,
-    /// Hàng của từng lô.
     lot_items: HashMap<Uuid, Uuid>,
 }
 
-/// Kiểm tra lô / vị trí / chiều lượng. `posting = Some(thời điểm điều chỉnh)`: khoá lô
-/// `FOR SHARE`, thêm kiểm kê đang đếm và thời điểm nhận lô.
 async fn check_lines(
     conn: &mut PgConnection,
     reason: AdjustmentReason,
@@ -579,7 +568,6 @@ impl StockAdjustmentRepo for PgStockAdjustmentRepo {
             Ok(locked) => locked,
             Err(w) => return Ok(retype(w)),
         };
-        // Đổi lý do: các dòng hiện có phải hợp chiều của lý do mới.
         if let Some(reason) = patch.reason_code.filter(|r| *r != locked.reason_code) {
             let bad: Vec<(i32, AdjustmentLineRejection)> = current_lines(&mut tx, id)
                 .await?
@@ -780,8 +768,6 @@ impl StockAdjustmentRepo for PgStockAdjustmentRepo {
             return Ok(AdjustmentWrite::Shortfall(short));
         }
 
-        // Dòng tăng ghi trước: (lô, vị trí) vừa tăng vừa giảm trong cùng phiếu không âm giữa
-        // chừng.
         let mut moves: Vec<NewMovement> = lines
             .iter()
             .map(|l| NewMovement {

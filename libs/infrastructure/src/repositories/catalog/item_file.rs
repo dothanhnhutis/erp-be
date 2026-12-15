@@ -1,10 +1,3 @@
-//! Ảnh (`item_images`, bucket public) + tài liệu (`item_documents`, bucket private) của hàng
-//! hoá. Metadata chung ở `files`. Alias: `ii` = item_images, `d` = item_documents, `f` = files,
-//! `u` = users (người upload), `v` = vendors.
-//!
-//! Ghi: khoá dòng `items` `FOR NO KEY UPDATE` trước (các thao tác file trên cùng hàng hoá chạy
-//! tuần tự, xoá hàng hoá `FOR UPDATE` phải chờ) nhưng không chặn khoá ngoại từ bảng khác.
-
 use std::str::FromStr;
 
 use domain::{
@@ -68,13 +61,9 @@ macro_rules! select_images {
     };
 }
 
-/// Ảnh của hàng hoá `$1`: ảnh chính trước, rồi theo thời điểm upload.
 pub(crate) const SELECT_IMAGES: &str = select_images!("ii.item_id = $1");
 const SELECT_IMAGE: &str = select_images!("ii.item_id = $1 AND ii.file_id = $2");
 
-/// Tài liệu của hàng hoá `$1` (`$2` NULL = mọi tài liệu). `rn` tính trên MỌI tài liệu của hàng
-/// hoá rồi mới lọc theo `$2`: `rn = 1` = mới nhất của nhóm (loại, NCC) theo ngày ban hành (thiếu
-/// thì ngày upload, giờ Việt Nam) rồi thời điểm upload.
 const SELECT_DOCUMENTS: &str = r#"
     SELECT * FROM (
         SELECT d.file_id, d.item_id, d.doc_type, d.title, d.version, d.issued_on, d.expires_on,
@@ -111,7 +100,6 @@ const INSERT_FILE: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 "#;
 
-/// `$5`..`$14`: từng cặp (có đổi không, giá trị mới — NULL = xoá) cho trường xoá được.
 const UPDATE_DOCUMENT: &str = r#"
     UPDATE item_documents
     SET doc_type = COALESCE($3::VARCHAR, doc_type),
@@ -235,7 +223,6 @@ impl TryFrom<DocumentRow> for ItemDocumentRecord {
     }
 }
 
-/// `true` nếu hàng hoá tồn tại (và đã khoá).
 async fn lock_item(tx: &mut Transaction<'_, Postgres>, item_id: Uuid) -> Result<bool, RepoError> {
     let found: Option<i32> = sqlx::query_scalar(LOCK_ITEM)
         .bind(item_id)
@@ -288,7 +275,6 @@ where
     Ok(row.map(Into::into))
 }
 
-/// `file_id` NULL = mọi tài liệu của hàng hoá.
 async fn fetch_documents<'e, E>(
     executor: E,
     item_id: Uuid,
@@ -320,7 +306,6 @@ async fn fetch_document(
         .next())
 }
 
-/// `None` = không có, `Some(false)` = đang tắt. Khoá `FOR SHARE`: không bị tắt / xoá xen giữa.
 async fn vendor_active(
     tx: &mut Transaction<'_, Postgres>,
     vendor_id: Uuid,
@@ -332,7 +317,6 @@ async fn vendor_active(
         .map_err(map_sqlx_error)
 }
 
-/// Xếp job xoá object sau `delay_secs` (bỏ qua nếu không có key).
 async fn queue_delete<J: Serialize>(
     tx: &mut Transaction<'_, Postgres>,
     topic: &'static str,
@@ -348,7 +332,6 @@ async fn queue_delete<J: Serialize>(
         .map_err(map_sqlx_error)
 }
 
-/// Xoá mềm các dòng `files` của ảnh vừa gỡ và xếp job xoá object (ảnh chính + ảnh nhỏ).
 async fn retire_image_files(
     tx: &mut Transaction<'_, Postgres>,
     file_ids: &[Uuid],
@@ -377,8 +360,6 @@ async fn retire_image_files(
     queue_delete(tx, STORAGE_DELETE_PUBLIC, &job, IMAGE_DELETE_DELAY_SECS).await
 }
 
-/// Xoá mềm các dòng `files` của tài liệu vừa gỡ và xếp job xoá object khỏi bucket private
-/// sau [`DOCUMENT_DELETE_DELAY_SECS`] (dùng chung cho mọi file private: COA, hoá đơn...).
 pub(crate) async fn retire_document_files(
     tx: &mut Transaction<'_, Postgres>,
     file_ids: &[Uuid],
@@ -401,7 +382,6 @@ pub(crate) async fn retire_document_files(
     .await
 }
 
-/// Gỡ mọi ảnh + tài liệu của hàng hoá (xoá hàng hoá), trong transaction của tầng gọi.
 pub(crate) async fn retire_item_files(
     tx: &mut Transaction<'_, Postgres>,
     item_id: Uuid,
@@ -422,7 +402,6 @@ pub(crate) async fn retire_item_files(
     retire_document_files(tx, &documents).await
 }
 
-/// Trường có thể xoá: (có đổi không, giá trị mới).
 fn change<T>(value: Option<Option<T>>) -> (bool, Option<T>) {
     match value {
         Some(v) => (true, v),
@@ -445,7 +424,6 @@ impl ItemFileRepo for PgItemFileRepo {
         image: NewItemImage,
         uploader: Uuid,
     ) -> Result<ImageWrite, RepoError> {
-        // Trả về trước commit → `tx` bị drop → rollback.
         let mut tx = begin_as(&self.pool, &uploader.to_string())
             .await
             .map_err(map_sqlx_error)?;
@@ -519,7 +497,6 @@ impl ItemFileRepo for PgItemFileRepo {
             None => return Ok(None),
             Some(true) => {}
             Some(false) => {
-                // Hai câu: unique index kiểm tra từng dòng ngay lúc ghi → bỏ ảnh chính cũ trước.
                 for sql in [
                     "UPDATE item_images SET is_primary = FALSE WHERE item_id = $1 AND is_primary",
                     "UPDATE item_images SET is_primary = TRUE WHERE item_id = $1 AND file_id = $2",
@@ -584,7 +561,6 @@ impl ItemFileRepo for PgItemFileRepo {
         if documents.is_empty() && !item_exists(&self.pool, item_id).await? {
             return Ok(None);
         }
-        // Lọc sau khi tính bản hiện hành (cần mọi tài liệu của hàng hoá); mỗi hàng chỉ vài chục.
         Ok(Some(
             documents
                 .into_iter()
@@ -690,7 +666,6 @@ impl ItemFileRepo for PgItemFileRepo {
         let Some(current_vendor) = current else {
             return Ok(DocumentWrite::DocumentNotFound);
         };
-        // Chỉ kiểm tra khi đổi sang NCC khác: sửa tên tài liệu của NCC đã tắt vẫn được.
         if let Some(Some(vendor_id)) = patch.vendor_id
             && current_vendor != Some(vendor_id)
         {

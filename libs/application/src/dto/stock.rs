@@ -1,12 +1,3 @@
-//! Tồn kho (`/stock/...`), lô nội bộ (`/lots`), lô NCC + COA (`/vendor-lots`).
-//!
-//! - Số lượng `*_base` theo đơn vị chính của hàng (`item.base_uom_code`); giá trị bằng VND.
-//!   Số trả về dạng chuỗi (vd `"1250.5"`) để không mất chính xác.
-//! - Ngày lọc `YYYY-MM-DD` theo giờ Việt Nam, tính cả 2 đầu.
-//! - Ngày sản xuất / hạn dùng của lô NCC: `YYYY-MM-DD` hoặc `YYYY-MM` (COA chỉ ghi tháng); trả
-//!   về đúng dạng đã nhập. Lô hết hạn TỪ ngày hạn (dạng tháng: từ ngày 01).
-//! - PATCH: trường vắng mặt = giữ nguyên; văn bản `""` = xoá; ngày `null` = xoá.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -42,16 +33,12 @@ use crate::dto::{
 pub const VENDOR_LOT_CODE_MAX_CHARS: usize = 100;
 pub const MANUFACTURER_MAX_CHARS: usize = 255;
 
-// ---------------------------------------------------------------- query
-
-/// `GET /stock/balances?page=&page_size=&q=&item_id=&lot_id=&location_id=&zone_id=&storage_bin_id=&item_type=&lot_status=&bin_type=&expires_before=&include_zero=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct BalanceListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong mã / tên hàng, mã lô, số lô NCC.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub item_id: Option<Uuid>,
@@ -62,12 +49,8 @@ pub struct BalanceListQuery {
     pub item_type: Option<ItemType>,
     pub lot_status: Option<LotStatus>,
     pub bin_type: Option<BinType>,
-    /// Lô hết hạn trước ngày này (gồm lô đã hết hạn).
     pub expires_before: Option<NaiveDate>,
-    /// `true` = gồm cả dòng tồn đã về 0.
     pub include_zero: Option<bool>,
-    /// Cột: `item_code` | `lot_code` | `expiry_date` | `received_at` | `bin_code` (mặc định asc),
-    /// `qty_base` (mặc định desc). Vắng mặt → `item_code,expiry_date,received_at` (FEFO).
     pub sort: Option<SortParam<BalanceSort>>,
 }
 
@@ -99,8 +82,6 @@ impl BalanceListQuery {
     }
 }
 
-/// `GET /stock/movements?page=&page_size=&item_id=&lot_id=&storage_bin_id=&location_id=&movement_type=&from=&to=`
-/// — mới nhất trước.
 #[derive(Debug, Deserialize, Validate)]
 pub struct MovementListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -133,8 +114,6 @@ impl MovementListQuery {
     }
 }
 
-/// `GET /stock/items/{item_id}/card?from=&to=&lot_id=&storage_bin_id=&location_id=&page=&page_size=`
-/// — `from`, `to` bắt buộc; tối đa 100 dòng mỗi trang.
 #[derive(Debug, Deserialize, Validate)]
 pub struct StockCardParams {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -158,7 +137,6 @@ impl StockCardParams {
     }
 }
 
-/// `GET /stock/summary?from=&to=&location_id=&item_type=&q=&page=&page_size=` — theo mã hàng.
 #[derive(Debug, Deserialize, Validate)]
 pub struct StockSummaryQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
@@ -169,7 +147,6 @@ pub struct StockSummaryQuery {
     pub to: NaiveDate,
     pub location_id: Option<Uuid>,
     pub item_type: Option<ItemType>,
-    /// Tìm trong mã / tên hàng.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
 }
@@ -189,26 +166,20 @@ impl StockSummaryQuery {
     }
 }
 
-/// `GET /lots?page=&page_size=&q=&item_id=&status=&vendor_lot_id=&has_stock=&bin_type=&expired=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct LotListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong mã lô, mã / tên hàng, số lô NCC.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub item_id: Option<Uuid>,
     pub status: Option<LotStatus>,
     pub vendor_lot_id: Option<Uuid>,
-    /// `true` = còn tồn, `false` = đã hết.
     pub has_stock: Option<bool>,
-    /// Chỉ lô đang có tồn ở loại vị trí này. `status=RELEASED&bin_type=TEMPORARY` = chờ cất hàng.
     pub bin_type: Option<BinType>,
     pub expired: Option<bool>,
-    /// Cột: `item_code` | `expiry_date` (mặc định asc), `lot_code` | `received_at` | `qty_base`
-    /// (mặc định desc). Vắng mặt → `received_at:desc`.
     pub sort: Option<SortParam<LotSort>>,
 }
 
@@ -233,22 +204,18 @@ impl LotListQuery {
     }
 }
 
-/// `GET /vendor-lots?page=&page_size=&q=&item_id=&vendor_id=&has_coa=&expired=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct VendorLotListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số lô NCC, nhà sản xuất, mã / tên hàng.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub item_id: Option<Uuid>,
     pub vendor_id: Option<Uuid>,
     pub has_coa: Option<bool>,
     pub expired: Option<bool>,
-    /// Cột: `vendor_lot_code` | `item_code` | `expiry_date` (mặc định asc), `created_at` (mặc
-    /// định desc). Vắng mặt → `created_at:desc`.
     pub sort: Option<SortParam<VendorLotSort>>,
 }
 
@@ -271,9 +238,6 @@ impl VendorLotListQuery {
     }
 }
 
-// ---------------------------------------------------------------- request
-
-/// `PATCH /lots/{id}`: `vendor_lot_id` = lô NCC (`null` = gỡ).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateLotRequest {
@@ -281,18 +245,14 @@ pub struct UpdateLotRequest {
     pub vendor_lot_id: Option<Option<Uuid>>,
 }
 
-/// `POST /lots/{id}/release` | `/reject` | `/hold`. `notes`: kết luận QC (duyệt, tuỳ chọn) hoặc
-/// lý do (loại / tạm giữ, bắt buộc). Body có thể bỏ trống khi duyệt.
 #[derive(Debug, Default, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct LotQcRequest {
     #[validate(length(max = 1000, message = "Ghi chú QC tối đa 1000 ký tự"))]
     pub notes: Option<String>,
-    /// Chỉ khi duyệt: ngày kiểm lại (sau hôm nay). Vắng = lô không có ngày kiểm lại.
     pub retest_date: Option<NaiveDate>,
 }
 
-/// `PUT /lots/{id}/retest-date`: `{"retest_date": "2027-06-01"}` đặt, `{"retest_date": null}` bỏ.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct RetestDateRequest {
@@ -300,7 +260,6 @@ pub struct RetestDateRequest {
     pub retest_date: Option<Option<NaiveDate>>,
 }
 
-/// `PUT /lots/{id}/dates` (lô tự sản xuất): `expiry_date` null = không có hạn.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct LotDatesRequest {
@@ -308,15 +267,8 @@ pub struct LotDatesRequest {
     pub expiry_date: Option<NaiveDate>,
 }
 
-/// Số lô áp chung tối đa trong một lần đánh giá lại.
 pub const MAX_REEVALUATION_LOTS: usize = 50;
 
-/// `POST /lots/{id}/reevaluations` — multipart: các field text dưới đây + `file` (bằng chứng:
-/// COA / thư gia hạn của NCC, kết quả tự kiểm, phiếu kết quả kiểm nghiệm; PDF hoặc ảnh).
-/// - `result = PASS`: lô được duyệt lại. `new_expiry_date` bắt buộc nếu lô đã hết hạn (phải sau
-///   hôm nay và sau HSD hiện tại); `new_retest_date` tuỳ chọn.
-/// - `result = FAIL`: lô bị loại; `notes` bắt buộc, không gửi ngày mới.
-/// - `also_lot_ids`: id các lô nội bộ khác cùng lô NCC áp chung kết quả, cách nhau bằng dấu phẩy.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReevaluateLotRequest {
@@ -336,7 +288,6 @@ pub struct ReevaluateLotRequest {
     pub also_lot_ids: Vec<Uuid>,
 }
 
-/// `"id1,id2"` (field text của multipart) → danh sách id; phần rỗng bị bỏ qua.
 fn comma_separated_uuids<'de, D>(d: D) -> Result<Vec<Uuid>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -349,14 +300,12 @@ where
         .collect()
 }
 
-/// `PUT /lots/{id}/market-lot-code` (lô tự sản xuất): null / chuỗi rỗng = bỏ.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct MarketLotCodeRequest {
     pub market_lot_code: Option<String>,
 }
 
-/// `POST /vendor-lots`. `vendor_id` vắng = mua trực tiếp / tiểu ngạch.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateVendorLotRequest {
@@ -372,7 +321,6 @@ pub struct CreateVendorLotRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /vendor-lots/{id}`. Hàng hoá và NCC không đổi được.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateVendorLotRequest {
@@ -388,15 +336,12 @@ pub struct UpdateVendorLotRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /{chứng từ kho}/{id}/cancel`: huỷ chứng từ đã ghi sổ (đảo bút toán).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CancelStockDocRequest {
     #[validate(length(max = 500, message = "Lý do huỷ tối đa 500 ký tự"))]
     pub reason: String,
 }
-
-// ---------------------------------------------------------------- response
 
 #[derive(Debug, Serialize)]
 pub struct StockBinResponse {
@@ -455,9 +400,7 @@ pub struct BalanceResponse {
     pub lot: LotSummaryResponse,
     pub bin: StockBinResponse,
     pub qty_base: Decimal,
-    /// Đang giữ cho lệnh sản xuất.
     pub reserved_qty_base: Decimal,
-    /// Còn xuất được cho chứng từ khác = tồn − đang giữ.
     pub available_qty_base: Decimal,
     pub unit_cost_vnd: Decimal,
     pub value_vnd: Decimal,
@@ -486,6 +429,7 @@ pub struct StockDocResponse {
     pub kind: StockDocKind,
     pub id: Uuid,
     pub number: String,
+    pub production_order_id: Option<Uuid>,
 }
 
 impl From<StockDocRef> for StockDocResponse {
@@ -494,6 +438,7 @@ impl From<StockDocRef> for StockDocResponse {
             kind: d.kind,
             id: d.id,
             number: d.number,
+            production_order_id: d.production_order_id,
         }
     }
 }
@@ -507,7 +452,6 @@ pub struct MovementResponse {
     pub item: ItemRefResponse,
     pub lot: LotSummaryResponse,
     pub bin: StockBinResponse,
-    /// Dương = nhập, âm = xuất.
     pub qty_base: Decimal,
     pub unit_cost_vnd: Decimal,
     pub value_vnd: Decimal,
@@ -548,10 +492,8 @@ pub struct StockTotalsResponse {
     pub in_value: Decimal,
     pub out_qty: Decimal,
     pub out_value: Decimal,
-    /// Điều chỉnh giá vốn trong kỳ (hoá đơn NCC; không có lượng).
     pub adjust_value: Decimal,
     pub closing_qty: Decimal,
-    /// = đầu kỳ + nhập − xuất + điều chỉnh giá.
     pub closing_value: Decimal,
 }
 
@@ -579,9 +521,7 @@ pub struct StockCardEntryResponse {
     pub out_qty: Decimal,
     pub in_value: Decimal,
     pub out_value: Decimal,
-    /// Bút toán điều chỉnh giá vốn (`COST_ADJUSTMENT`, lượng 0): chênh lệch giá trị; dòng khác 0.
     pub adjust_value: Decimal,
-    /// Tồn luỹ kế sau bút toán.
     pub balance_qty: Decimal,
     pub balance_value: Decimal,
 }
@@ -601,7 +541,6 @@ impl From<StockCardEntry> for StockCardEntryResponse {
     }
 }
 
-/// Thẻ kho: số tổng của cả khoảng ngày + các dòng (phân trang).
 #[derive(Debug, Serialize)]
 pub struct StockCardResponse {
     pub item: ItemRefResponse,
@@ -685,22 +624,14 @@ pub struct LotResponse {
     pub rejected_at: Option<DateTime<Utc>>,
     pub rejected_by: Option<UserRefResponse>,
     pub qc_notes: Option<String>,
-    /// Ngày kiểm lại (QC đặt lúc duyệt); quá ngày chỉ cảnh báo, không chặn xuất.
     pub retest_date: Option<NaiveDate>,
-    /// NSX của lô tự sản xuất (lô mua về: xem `vendor_lot`).
     pub mfg_date: Option<NaiveDate>,
-    /// Hạn dùng: của lô tự sản xuất, không thì theo lô NCC.
     pub expiry_date: Option<PartialDate>,
     pub is_expired: bool,
-    /// HSD đã được gia hạn qua đánh giá lại (`expiry_date` là HSD mới).
     pub expiry_extended: bool,
-    /// Lệnh sản xuất ra lô (lô tự sản xuất).
     pub production_order_id: Option<Uuid>,
-    /// Số lô thị trường (lô tự sản xuất).
     pub market_lot_code: Option<String>,
-    /// Tổng tồn mọi vị trí.
     pub qty_base: Decimal,
-    /// Chứng từ tạo ra lô.
     pub source: Option<StockDocResponse>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -758,8 +689,6 @@ impl From<LotBalance> for LotBalanceResponse {
     }
 }
 
-/// Một dòng hồ sơ QC. `from_status: null` = lô được tạo (ghi sổ phiếu nhập / tồn đầu kỳ);
-/// `created_by: null` = hệ thống (tự chuyển sang chờ kiểm nghiệm lại khi tới ngày kiểm lại).
 #[derive(Debug, Serialize)]
 pub struct LotStatusEventResponse {
     pub id: Uuid,
@@ -788,11 +717,8 @@ impl From<LotStatusEvent> for LotStatusEventResponse {
 pub struct LotDetailResponse {
     #[serde(flatten)]
     pub lot: LotResponse,
-    /// Vị trí còn tồn.
     pub balances: Vec<LotBalanceResponse>,
-    /// Hồ sơ QC, cũ nhất trước.
     pub qc_events: Vec<LotStatusEventResponse>,
-    /// Các lần đánh giá lại, cũ nhất trước.
     pub reevaluations: Vec<LotReevaluationResponse>,
 }
 
@@ -807,8 +733,6 @@ impl From<LotDetail> for LotDetailResponse {
     }
 }
 
-/// Một lần đánh giá lại lô. File bằng chứng tải qua
-/// `GET /lots/{lot_id}/reevaluations/{id}/file`.
 #[derive(Debug, Serialize)]
 pub struct LotReevaluationResponse {
     pub id: Uuid,
@@ -817,9 +741,7 @@ pub struct LotReevaluationResponse {
     pub report_no: Option<String>,
     pub tested_on: NaiveDate,
     pub result: ReevaluationResult,
-    /// HSD hiệu lực trước khi đánh giá lại (hạn dạng tháng: ngày 01).
     pub old_expiry_date: Option<NaiveDate>,
-    /// `null` = giữ HSD cũ (hoặc không đạt).
     pub new_expiry_date: Option<NaiveDate>,
     pub new_retest_date: Option<NaiveDate>,
     pub file: CoaResponse,
@@ -849,7 +771,6 @@ impl From<LotReevaluation> for LotReevaluationResponse {
     }
 }
 
-/// File COA (tải qua `GET /vendor-lots/{id}/coa`).
 #[derive(Debug, Serialize)]
 pub struct CoaResponse {
     pub file_id: Uuid,
@@ -886,7 +807,6 @@ pub struct VendorLotResponse {
     pub is_expired: bool,
     pub coa: Option<CoaResponse>,
     pub notes: Option<String>,
-    /// Số lô nội bộ đang gắn lô NCC này.
     pub lot_count: u64,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,

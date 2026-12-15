@@ -13,7 +13,6 @@ use crate::{
     state::AppState,
 };
 
-/// `/notifications`: hộp thư của chính user + SSE + tuỳ chọn email.
 pub fn create_notification_routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,

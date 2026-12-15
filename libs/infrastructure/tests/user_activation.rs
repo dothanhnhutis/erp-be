@@ -1,6 +1,3 @@
-//! Tạo user chờ kích hoạt (outbox) + token kích hoạt dùng một lần.
-//! Chạy: cargo test -p infrastructure --test user_activation  (cần DATABASE_URL, user có quyền CREATE DATABASE)
-
 use chrono::{Duration, Utc};
 use domain::{
     entities::{
@@ -113,7 +110,6 @@ async fn activation_token_is_single_use_and_revokes_siblings(pool: PgPool) {
     let tokens = PgPasswordTokenRepo::new(pool.clone());
     let in_1h = Utc::now() + Duration::hours(1);
 
-    // worker retry → 2 token cùng hợp lệ
     assert!(tokens.issue(Init, id, "hash-a", in_1h).await.unwrap());
     assert!(tokens.issue(Init, id, "hash-b", in_1h).await.unwrap());
     let pending = tokens
@@ -132,7 +128,6 @@ async fn activation_token_is_single_use_and_revokes_siblings(pool: PgPool) {
             .await
             .unwrap()
     );
-    // dùng lại → từ chối; token còn lại cũng bị vô hiệu
     assert!(
         !tokens
             .activate_with_init_token("hash-a", FAKE_PASSWORD_HASH, "Tên tôi chọn")
@@ -156,7 +151,6 @@ async fn activation_token_is_single_use_and_revokes_siblings(pool: PgPool) {
     assert_eq!(status, "ACTIVE");
     assert_eq!(username.as_deref(), Some("Tên tôi chọn"));
 
-    // đã ACTIVE → không cấp token kích hoạt nữa
     assert!(!tokens.issue(Init, id, "hash-c", in_1h).await.unwrap());
 }
 
@@ -213,7 +207,6 @@ async fn resend(pool: &PgPool, user_id: Uuid, cooldown_secs: i64) -> UserEmailEn
 async fn resend_right_after_create_is_too_soon(pool: PgPool) {
     let id = create_pending(&pool, "a@erp.vn").await;
 
-    // Event lúc tạo user cũng tính vào cooldown.
     match resend(&pool, id, 60).await {
         UserEmailEnqueue::TooSoon { retry_after_secs } => {
             assert!((1..=60).contains(&retry_after_secs), "{retry_after_secs}");
@@ -262,7 +255,6 @@ async fn resend_rejects_activated_and_unknown_users(pool: PgPool) {
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn resend_waits_for_user_row_lock_then_sees_committed_job(pool: PgPool) {
-    // User chờ kích hoạt nhưng chưa có job nào trong outbox (vd outbox đã được dọn).
     let id = Uuid::now_v7();
     sqlx::query("INSERT INTO users (id, email) VALUES ($1, 'a@erp.vn')")
         .bind(id)
@@ -270,7 +262,6 @@ async fn resend_waits_for_user_row_lock_then_sees_committed_job(pool: PgPool) {
         .await
         .unwrap();
 
-    // Một yêu cầu "gửi lại" khác đang giữ khoá dòng user và chuẩn bị ghi job.
     let mut other = pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(id)
@@ -292,7 +283,6 @@ async fn resend_waits_for_user_row_lock_then_sees_committed_job(pool: PgPool) {
         .unwrap();
     other.commit().await.unwrap();
 
-    // Sau khi được nhả khoá, thấy job vừa commit → không xếp thêm job thứ 2.
     let outcome = pending.await.unwrap();
     assert!(matches!(outcome, UserEmailEnqueue::TooSoon { .. }), "{outcome:?}");
     assert_eq!(count(&pool, "outbox_events").await, 1);

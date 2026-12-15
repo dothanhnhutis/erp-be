@@ -1,6 +1,3 @@
-//! Phiếu xuất kho + dòng + gợi ý lô. Thứ tự extractor: `Require<P>` trước path/query/body →
-//! thiếu quyền nhận 403 trước 400/422.
-
 use application::dto::{
     stock::CancelStockDocRequest,
     stock_issue::{
@@ -27,7 +24,6 @@ use crate::{
     state::AppState,
 };
 
-/// `GET /stock-issues?page=&page_size=&q=&status=&issue_type=&vendor_id=&production_order_id=&item_id=&lot_id=&location_id=&date_from=&date_to=&sort=`
 pub async fn list_stock_issues_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockIssueView>,
@@ -36,7 +32,6 @@ pub async fn list_stock_issues_handler(
     Ok(Json(state.stock_issue_service.list(granted, query).await?))
 }
 
-/// `GET /stock-issues/{id}` — phần đầu phiếu + các dòng.
 pub async fn get_stock_issue_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockIssueView>,
@@ -45,7 +40,6 @@ pub async fn get_stock_issue_handler(
     Ok(Json(state.stock_issue_service.get(granted, id).await?))
 }
 
-/// `POST /stock-issues` → 201. Dòng sai (lô không được xuất, thiếu tồn…) → 422 liệt kê từng dòng.
 pub async fn create_stock_issue_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -59,7 +53,6 @@ pub async fn create_stock_issue_handler(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// `PATCH /stock-issues/{id}` — chỉ phiếu nháp (khác → 409).
 pub async fn update_stock_issue_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -75,7 +68,6 @@ pub async fn update_stock_issue_handler(
     ))
 }
 
-/// `DELETE /stock-issues/{id}` — chỉ phiếu nháp → 204.
 pub async fn delete_stock_issue_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -89,8 +81,6 @@ pub async fn delete_stock_issue_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /stock-issues/{id}/lines` → 201 (chi tiết phiếu; một dòng gửi lên có thể thành nhiều
-/// dòng theo lô).
 pub async fn add_stock_issue_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -105,7 +95,6 @@ pub async fn add_stock_issue_line_handler(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
-/// `POST /stock-issues/{id}/lines/bulk` → 201 + chi tiết phiếu. Một dòng sai → 422, không thêm gì.
 pub async fn add_stock_issue_lines_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -120,7 +109,6 @@ pub async fn add_stock_issue_lines_handler(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
-/// `POST /stock-issues/{id}/lines/{line_id}/weigh` `{"qty"}` — người cân nhập số cân thực tế.
 pub async fn weigh_stock_issue_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -136,7 +124,6 @@ pub async fn weigh_stock_issue_line_handler(
     ))
 }
 
-/// `PATCH /stock-issues/{id}/lines/{line_id}` → chi tiết phiếu.
 pub async fn update_stock_issue_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -152,7 +139,6 @@ pub async fn update_stock_issue_line_handler(
     ))
 }
 
-/// `DELETE /stock-issues/{id}/lines/{line_id}` → 204.
 pub async fn delete_stock_issue_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -166,8 +152,6 @@ pub async fn delete_stock_issue_line_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /stock-issues/{id}/lines/{line_id}/verify` — người kiểm cân xác nhận dòng (phiếu nháp;
-/// khác người lập phiếu → không thì 422). Sửa dòng sau đó phải kiểm lại.
 pub async fn verify_stock_issue_line_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -182,8 +166,6 @@ pub async fn verify_stock_issue_line_handler(
     ))
 }
 
-/// `POST /stock-issues/{id}/post` — DRAFT → POSTED (trừ tồn). Lô / vị trí không còn hợp luật →
-/// 422; không đủ tồn → 409.
 pub async fn post_stock_issue_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -195,7 +177,6 @@ pub async fn post_stock_issue_handler(
     ))
 }
 
-/// `POST /stock-issues/{id}/cancel` — `{reason}`; POSTED → CANCELLED (hàng về lại lô + vị trí).
 pub async fn cancel_stock_issue_handler(
     State(state): State<AppState>,
     CurrentActor(actor): CurrentActor,
@@ -211,8 +192,6 @@ pub async fn cancel_stock_issue_handler(
     ))
 }
 
-/// `POST /stock/pick-suggestions` — `{issue_type, issued_at?, lines}`: gợi ý lô FEFO cho từng
-/// dòng, không ghi gì.
 pub async fn pick_suggestions_handler(
     State(state): State<AppState>,
     Require(granted): Require<StockView>,

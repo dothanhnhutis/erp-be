@@ -1,7 +1,3 @@
-//! Ảnh + tài liệu của hàng hoá: ảnh chính duy nhất, giới hạn số ảnh, bản hiện hành theo
-//! (loại, NCC), luật NCC, job xoá object khi gỡ file / xoá hàng hoá, chặn xoá NCC có tài liệu.
-//! Chạy: cargo test -p infrastructure --test item_files  (cần DATABASE_URL)
-
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
@@ -172,7 +168,6 @@ impl Fx {
             .unwrap()
     }
 
-    /// (keys, giây còn lại tới lúc xoá) của các job xoá object theo topic.
     async fn delete_jobs(&self, topic: &str) -> Vec<(Vec<String>, i64)> {
         let rows: Vec<(serde_json::Value, i64)> = sqlx::query_as(
             "SELECT payload, EXTRACT(EPOCH FROM available_at - NOW())::BIGINT FROM outbox_events \
@@ -216,7 +211,6 @@ async fn images_have_one_primary_a_limit_and_retire_their_objects(pool: PgPool) 
     assert_eq!(fx.files.images(Uuid::now_v7()).await.unwrap(), None);
     assert_eq!(fx.add_image(Uuid::now_v7()).await, ImageWrite::ItemNotFound);
 
-    // Ảnh đầu tiên tự thành ảnh chính; ảnh sau thì không.
     let first = fx.image(item.id).await;
     let second = fx.image(item.id).await;
     assert_eq!(fx.primaries(item.id).await, [first]);
@@ -233,7 +227,6 @@ async fn images_have_one_primary_a_limit_and_retire_their_objects(pool: PgPool) 
     assert_eq!(order, [first, second]);
     assert_eq!(detail.images[0].uploaded_by.id, fx.user);
 
-    // Đổi ảnh chính; ảnh của hàng khác / không tồn tại → None.
     let primary = fx
         .files
         .set_primary_image(item.id, second, &fx.actor())
@@ -255,7 +248,6 @@ async fn images_have_one_primary_a_limit_and_retire_their_objects(pool: PgPool) 
             .unwrap()
             .is_none()
     );
-    // Đặt lại đúng ảnh đang là ảnh chính: không lỗi.
     assert!(
         fx.files
             .set_primary_image(item.id, second, &fx.actor())
@@ -283,7 +275,6 @@ async fn images_have_one_primary_a_limit_and_retire_their_objects(pool: PgPool) 
         Some(second)
     );
 
-    // DB chặn ảnh chính thứ hai.
     let err = sqlx::query("UPDATE item_images SET is_primary = TRUE WHERE file_id = $1")
         .bind(first)
         .execute(&fx.pool)
@@ -294,7 +285,6 @@ async fn images_have_one_primary_a_limit_and_retire_their_objects(pool: PgPool) 
         "{err}"
     );
 
-    // Xoá ảnh chính → ảnh còn lại lên thay, object hẹn xoá sau ~1 giờ.
     assert!(
         fx.files
             .delete_image(item.id, second, &fx.actor())
@@ -324,7 +314,6 @@ async fn images_have_one_primary_a_limit_and_retire_their_objects(pool: PgPool) 
     assert!((3590..=3600).contains(&jobs[0].1), "{}", jobs[0].1);
     assert_eq!(fx.deleted_files().await, 1);
 
-    // Tối đa 10 ảnh; ảnh bị từ chối không để lại dòng `files`.
     for _ in 1..MAX_IMAGES_PER_ITEM {
         fx.image(item.id).await;
     }
@@ -338,7 +327,6 @@ async fn images_have_one_primary_a_limit_and_retire_their_objects(pool: PgPool) 
         .await
         .unwrap();
     assert_eq!(files_before, files_after);
-    // Hàng khác không bị tính chung.
     assert!(matches!(fx.add_image(other.id).await, ImageWrite::Done(r) if r.is_primary));
 }
 
@@ -354,7 +342,6 @@ async fn concurrent_uploads_make_exactly_one_primary(pool: PgPool) {
     assert_eq!(fx.primaries(item.id).await.len(), 1);
 }
 
-/// Chạy `n` lần thêm ảnh song song trên các kết nối khác nhau của pool.
 async fn futures_join(fx: &Fx, item_id: Uuid, n: usize) -> Vec<ImageWrite> {
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..n {
@@ -391,7 +378,6 @@ async fn documents_keep_history_and_mark_the_current_version(pool: PgPool) {
     let msds_2026 = fx
         .document(item.id, DocType::Msds, Some(v), Some("2026-01-01"))
         .await;
-    // Upload bù bản cũ hơn: không chiếm chỗ bản hiện hành.
     let msds_2024 = fx
         .document(item.id, DocType::Msds, Some(v), Some("2024-06-01"))
         .await;
@@ -428,9 +414,7 @@ async fn documents_keep_history_and_mark_the_current_version(pool: PgPool) {
     ] {
         assert_eq!(current[&doc.file_id], expected, "{}", doc.title);
     }
-    // Ghi xong trả về trạng thái tính trên mọi tài liệu của hàng (bản 2024 vừa thêm ≠ hiện hành).
     assert!(!msds_2024.is_current && msds_2026.is_current);
-    // Thứ tự: MSDS (không NCC trước, rồi theo mã NCC; bản hiện hành trước) → TDS → CERTIFICATE.
     let order: Vec<Uuid> = all.iter().map(|d| d.file_id).collect();
     assert_eq!(
         order,
@@ -492,7 +476,6 @@ async fn documents_keep_history_and_mark_the_current_version(pool: PgPool) {
             .is_none()
     );
 
-    // find_document tính bản hiện hành trên mọi tài liệu, không chỉ dòng tìm.
     let found = fx
         .files
         .find_document(item.id, msds_2025.file_id)
@@ -508,7 +491,6 @@ async fn documents_keep_history_and_mark_the_current_version(pool: PgPool) {
             .is_none()
     );
 
-    // Xoá bản hiện hành → bản 2025 lên thay; object hẹn xoá sau ~10 phút.
     assert!(
         fx.files
             .delete_document(item.id, msds_2026.file_id, &fx.actor())
@@ -583,7 +565,6 @@ async fn document_vendor_rules_dates_and_patches(pool: PgPool) {
         .await;
     let patch = |p: ItemDocumentPatch| fx.files.update_document(item.id, doc.file_id, p, "TEST");
 
-    // Sửa tiêu đề, xoá phiên bản, thêm hạn.
     let updated = patch(ItemDocumentPatch {
         title: Some("MSDS Glycerin".into()),
         version: Some(None),
@@ -605,7 +586,6 @@ async fn document_vendor_rules_dates_and_patches(pool: PgPool) {
     );
     assert!(!updated.is_expired);
 
-    // Hết hạn trước ngày ban hành → CHECK.
     let err = patch(ItemDocumentPatch {
         expires_on: Some(Some(date("2025-12-31"))),
         ..Default::default()
@@ -617,7 +597,6 @@ async fn document_vendor_rules_dates_and_patches(pool: PgPool) {
         "{err:?}"
     );
 
-    // Đổi sang NCC đang tắt → từ chối; NCC hiện tại bị tắt thì sửa tài liệu vẫn được.
     assert_eq!(
         patch(ItemDocumentPatch {
             vendor_id: Some(Some(off)),
@@ -638,7 +617,6 @@ async fn document_vendor_rules_dates_and_patches(pool: PgPool) {
     assert!(
         matches!(&kept, DocumentWrite::Done(d) if d.vendor.as_ref().is_some_and(|x| !x.is_active))
     );
-    // Bỏ NCC (tài liệu nội bộ), đổi loại.
     let internal = patch(ItemDocumentPatch {
         vendor_id: Some(None),
         doc_type: Some(DocType::Specification),
@@ -650,7 +628,6 @@ async fn document_vendor_rules_dates_and_patches(pool: PgPool) {
         matches!(&internal, DocumentWrite::Done(d) if d.vendor.is_none() && d.doc_type == DocType::Specification)
     );
 
-    // Hết hạn trong quá khứ → is_expired.
     let expired = patch(ItemDocumentPatch {
         issued_on: Some(None),
         expires_on: Some(Some(date("2020-01-01"))),
@@ -660,7 +637,6 @@ async fn document_vendor_rules_dates_and_patches(pool: PgPool) {
     .unwrap();
     assert!(matches!(&expired, DocumentWrite::Done(d) if d.is_expired));
 
-    // Không tìm thấy.
     let missing = fx
         .files
         .update_document(
@@ -694,13 +670,11 @@ async fn deleting_item_retires_its_files_and_vendor_with_documents_is_kept(pool:
     let b = fx.image(item.id).await;
     let doc = fx.document(item.id, DocType::Msds, Some(v), None).await;
 
-    // NCC là nguồn của tài liệu → không xoá được (lịch sử phải giữ).
     assert_eq!(
         fx.vendors.delete(v, "TEST").await.unwrap(),
         VendorDeletion::HasDocuments(1)
     );
 
-    // Bảng khác còn trỏ tới hàng hoá → rollback cả phần gỡ file.
     sqlx::query("CREATE TABLE t_ref (item_id UUID REFERENCES items (id))")
         .execute(&fx.pool)
         .await
@@ -751,7 +725,6 @@ async fn deleting_item_retires_its_files_and_vendor_with_documents_is_kept(pool:
     assert_eq!(private.len(), 1);
     assert_eq!(private[0].0.as_slice(), std::slice::from_ref(&doc.key));
 
-    // Hàng không có file: không xếp job rỗng.
     let bare = fx.item("BARE").await;
     assert_eq!(
         fx.items.delete(bare.id, "TEST").await.unwrap(),
@@ -760,7 +733,6 @@ async fn deleting_item_retires_its_files_and_vendor_with_documents_is_kept(pool:
     assert_eq!(fx.delete_jobs("storage.delete_public").await.len(), 1);
     assert_eq!(fx.delete_jobs("storage.delete_private").await.len(), 1);
 
-    // Hết tài liệu → xoá được NCC.
     assert_eq!(
         fx.vendors.delete(v, "TEST").await.unwrap(),
         VendorDeletion::Deleted

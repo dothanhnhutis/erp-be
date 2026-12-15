@@ -1,10 +1,3 @@
-//! Phiếu xuất kho: nháp + dòng (chọn lô FEFO), ghi sổ (`ISSUE` / `RETURN_OUT` / `SCRAP`, lượng
-//! âm), huỷ (đảo).
-//!
-//! Alias riêng: `gi` = stock_issues, `gil` = stock_issue_lines. Thứ tự khoá lúc ghi sổ theo
-//! [`ledger`](super::ledger): đầu phiếu → vị trí → lô (`FOR SHARE`, chặn QC đổi trạng thái xen
-//! giữa) → tồn.
-
 use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -58,7 +51,6 @@ use crate::{
     },
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "GI";
 const SOURCE: Source = Source::IssueLine;
 
@@ -73,7 +65,6 @@ impl PgStockIssueRepo {
     }
 }
 
-/// Đầu phiếu + NCC + người tạo / ghi sổ / huỷ + số dòng. Ghép thêm WHERE / ORDER BY.
 const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
      po.id AS order_id, po.order_number, po.batch_no, gi.counterparty, gi.issued_at, gi.reason, gi.notes, gi.status, gi.posted_at, \
      gi.cancelled_at, gi.cancel_reason, gi.created_at, gi.updated_at, \
@@ -91,7 +82,6 @@ const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
      LEFT JOIN users pu ON pu.id = gi.posted_by \
      LEFT JOIN users xu ON xu.id = gi.cancelled_by";
 
-/// Dòng + hàng + lô rút gọn + vị trí.
 static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gil.id, gil.issue_id, gil.line_no, gil.uom_id, gil.uom_code, gil.uom_name, \
@@ -123,9 +113,6 @@ const INSERT_LINE: &str = r#"
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $10)
 "#;
 
-/// Đổi đơn vị thì đổi cả bản chụp (`$3`–`$6` cùng có hoặc cùng NULL). `$8` = có đổi ghi chú
-/// không (giá trị NULL = xoá). Kho đổi đơn vị / số lượng → SL công thức mới, bỏ số cân + xác nhận
-/// (số ghi sổ quay về SL kho lập).
 const UPDATE_LINE: &str = r#"
     UPDATE stock_issue_lines
     SET verified_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN verified_by END,
@@ -143,8 +130,6 @@ const UPDATE_LINE: &str = r#"
     WHERE id = $2 AND issue_id = $1
 "#;
 
-/// Lô + hạn dùng tại ngày `$2`. Hết hạn TỪ ngày hạn dùng (của lô, không thì của lô NCC). Tới
-/// ngày kiểm lại TỪ ngày kiểm lại (chỉ lô đã duyệt; lô chờ kiểm nghiệm lại đã bị chặn theo trạng thái).
 const SELECT_LOTS: &str = "SELECT l.id, l.item_id, l.status, l.received_at, \
      COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) AS expired, \
      COALESCE(l.status = 'RELEASED' AND l.retest_date <= $2::DATE, FALSE) AS retest_due \
@@ -152,9 +137,6 @@ const SELECT_LOTS: &str = "SELECT l.id, l.item_id, l.status, l.received_at, \
 static SELECT_LOTS_LOCKED: LazyLock<String> =
     LazyLock::new(|| format!("{SELECT_LOTS} ORDER BY l.id FOR SHARE OF l"));
 
-/// Các (lô, vị trí) còn tồn chưa ai giữ của hàng được xuất theo luật của loại phiếu, theo
-/// FEFO: hạn dùng sớm nhất (lô không hạn xếp cuối) → ngày nhận → mã lô → vị trí. Bỏ vị trí đang
-/// kiểm kê. Xuất sản xuất / bán (`$7`, `$11`) bỏ lô hết hạn / tới ngày kiểm lại. Có lệnh SX (`$10`) → cộng phần lệnh đang giữ và xếp các chỗ đã giữ lên trước.
 const SELECT_CANDIDATES: &str = r#"
     SELECT sbal.lot_id, sbal.storage_bin_id,
            sbal.qty_base - sbal.reserved_qty_base + COALESCE(own.qty_base, 0) AS available
@@ -425,7 +407,6 @@ fn issue_order_by(f: &StockIssueFilter) -> String {
         |sort| match sort {
             StockIssueSort::IssueNumber => ("gi.issue_number", ""),
             StockIssueSort::IssuedAt => ("gi.issued_at", ""),
-            // Thứ tự nghiệp vụ, không theo chữ cái.
             StockIssueSort::Status => (
                 "CASE gi.status WHEN 'DRAFT' THEN 0 WHEN 'POSTED' THEN 1 ELSE 2 END",
                 "",
@@ -465,12 +446,10 @@ async fn fetch_detail(
     }))
 }
 
-/// Đọc lại chi tiết sau khi ghi trong cùng transaction (phải còn tồn tại).
 async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<StockIssueDetail, RepoError> {
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
 
-/// Đầu phiếu đã khoá `FOR UPDATE`.
 struct LockedIssue {
     status: StockDocStatus,
     number: String,
@@ -502,9 +481,6 @@ async fn lock_issue(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedIs
     .transpose()
 }
 
-// ---------------------------------------------------------------- lệnh sản xuất
-
-/// Lệnh SX của phiếu xuất sản xuất + các dòng định mức `(id, hàng)`.
 struct OrderCtx {
     id: Uuid,
     production_type: ProductionType,
@@ -512,7 +488,6 @@ struct OrderCtx {
     materials: Vec<(Uuid, Uuid)>,
 }
 
-/// Đọc lệnh (khoá `FOR UPDATE` khi `lock`: ghi sổ / huỷ phiếu đổi lượng đã xuất của lệnh).
 async fn load_order(
     conn: &mut PgConnection,
     id: Uuid,
@@ -546,7 +521,6 @@ async fn load_order(
     }))
 }
 
-/// Lệnh đang mở của phiếu, hoặc kết quả lỗi.
 async fn open_order(
     conn: &mut PgConnection,
     id: Uuid,
@@ -559,8 +533,6 @@ async fn open_order(
     })
 }
 
-/// Dòng định mức của dòng xuất: chỉ xuất sản xuất mới có; vắng thì tự gắn khi lệnh chỉ có một
-/// dòng định mức của hàng.
 fn resolve_material(
     order: Option<&OrderCtx>,
     line: &NewIssueLine,
@@ -589,7 +561,6 @@ fn resolve_material(
     }
 }
 
-/// Khoá đầu phiếu và đòi phiếu nháp.
 async fn lock_draft(
     conn: &mut PgConnection,
     id: Uuid,
@@ -601,7 +572,6 @@ async fn lock_draft(
     })
 }
 
-/// `IssueWrite<()>` không mang dữ liệu → đổi sang kiểu kết quả khác.
 fn retype<T>(w: IssueWrite<()>) -> IssueWrite<T> {
     match w {
         IssueWrite::Done(()) => unreachable!("chỉ đổi kiểu cho kết quả lỗi"),
@@ -617,7 +587,6 @@ fn retype<T>(w: IssueWrite<()>) -> IssueWrite<T> {
     }
 }
 
-/// Ngày theo giờ Việt Nam của thời điểm `at` (hạn dùng tính theo ngày xuất).
 fn vn_date(at: DateTime<Utc>) -> NaiveDate {
     let vn = FixedOffset::east_opt(7 * 3600).expect("UTC+7 hợp lệ");
     at.with_timezone(&vn).date_naive()
@@ -630,13 +599,8 @@ fn unit_rejection(r: UnitRejection) -> IssueLineRejection {
     }
 }
 
-// ---------------------------------------------------------------- chọn lô
-
-/// Lượng đã xếp vào phiếu theo (lô, vị trí) — trừ khỏi tồn khi chọn tiếp để hai dòng không
-/// cùng lấy một phần tồn.
 type Used = HashMap<(Uuid, Uuid), Decimal>;
 
-/// Hàng của dòng + đơn vị.
 struct ItemInfo {
     item: ItemRef,
     is_lot_managed: bool,
@@ -651,14 +615,11 @@ struct ItemInfoRow {
     base_uom_id: Uuid,
 }
 
-/// Kết quả chọn lô cho một dòng gửi lên.
 struct Planned {
     item: ItemInfo,
     uom_id: Uuid,
     unit: ResolvedUnit,
-    /// Đơn vị chính (chỉ đọc khi có phần ghi theo đơn vị chính).
     base_unit: Option<ResolvedUnit>,
-    /// `(lô, vị trí, tồn còn lại sau khi trừ phần đã xếp)`, theo FEFO.
     candidates: Vec<(Uuid, Uuid, Decimal)>,
     plan: PickPlan,
 }
@@ -669,10 +630,6 @@ impl Planned {
     }
 }
 
-/// Kiểm tra hàng / lô / vị trí / đơn vị của dòng rồi chọn (lô, vị trí) theo FEFO tại thời điểm
-/// `at`, sau khi trừ phần `used` đã xếp. Không đổi `used`.
-/// `require_lot`: thêm dòng thật → hàng theo lô phải chỉ rõ lô; gợi ý → được chọn lô theo FEFO
-/// (người dùng xem rồi gửi lại kèm lô).
 async fn plan_line(
     conn: &mut PgConnection,
     issue_type: IssueType,
@@ -805,7 +762,6 @@ async fn plan_line(
     }))
 }
 
-/// Một dòng sẽ ghi.
 struct LineToInsert {
     item_id: Uuid,
     lot_id: Uuid,
@@ -819,7 +775,6 @@ struct LineToInsert {
     material_id: Option<Uuid>,
 }
 
-/// Đơn vị + số lượng ghi trên dòng của một phần.
 fn piece_unit(planned: &Planned, qty: PieceQty) -> (Uuid, &ResolvedUnit, Decimal) {
     match qty {
         PieceQty::Requested(q) => (planned.uom_id, &planned.unit, q),
@@ -831,7 +786,6 @@ fn piece_unit(planned: &Planned, qty: PieceQty) -> (Uuid, &ResolvedUnit, Decimal
     }
 }
 
-/// Dòng gửi lên → các dòng theo (lô, vị trí); thiếu tồn / không tách được → lý do.
 fn lines_to_insert(
     planned: &Planned,
     material_id: Option<Uuid>,
@@ -867,8 +821,6 @@ fn lines_to_insert(
         .collect())
 }
 
-/// Chọn lô cho các dòng gửi lên theo thứ tự, trừ dần phần đã xếp (bắt đầu từ `used`). `Err` =
-/// mọi dòng sai `(thứ tự từ first_no, lý do)`.
 #[allow(clippy::too_many_arguments)]
 async fn plan_lines(
     conn: &mut PgConnection,
@@ -915,7 +867,6 @@ async fn plan_lines(
     })
 }
 
-/// Lượng đã xếp trong phiếu theo (lô, vị trí).
 async fn used_by_issue(conn: &mut PgConnection, issue_id: Uuid) -> Result<Used, RepoError> {
     let rows: Vec<(Uuid, Uuid, Decimal)> = sqlx::query_as(
         "SELECT lot_id, storage_bin_id, sum(qty_base) FROM stock_issue_lines \
@@ -958,9 +909,6 @@ async fn insert_lines(
     Ok(())
 }
 
-// ---------------------------------------------------------------- ghi sổ
-
-/// Dòng đọc lúc ghi sổ.
 #[derive(sqlx::FromRow)]
 struct PostLine {
     id: Uuid,
@@ -973,8 +921,6 @@ struct PostLine {
     verified: bool,
 }
 
-/// Kiểm tra lại mọi dòng lúc ghi sổ: khoá vị trí rồi lô (`FOR SHARE`), theo trạng thái lô / hạn
-/// dùng tại ngày xuất / loại vị trí / kiểm kê / lúc nhận lô.
 async fn check_post_lines(
     conn: &mut PgConnection,
     issue: &LockedIssue,
@@ -1038,8 +984,6 @@ async fn check_post_lines(
     }
     Ok(rejected)
 }
-
-// ---------------------------------------------------------------- gợi ý
 
 async fn suggest_line(
     conn: &mut PgConnection,
@@ -1158,7 +1102,6 @@ impl StockIssueRepo for PgStockIssueRepo {
         actor: &str,
     ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        // Thời điểm xuất quyết định lô còn hạn → lấy trước khi chọn lô.
         let at: DateTime<Utc> = match issue.issued_at {
             Some(at) => at,
             None => sqlx::query_scalar("SELECT now()")
@@ -1281,7 +1224,6 @@ impl StockIssueRepo for PgStockIssueRepo {
             Ok(locked) => locked,
             Err(w) => return Ok(retype(w)),
         };
-        // Phiếu đã khoá → không có dòng nào chen vào giữa lúc tính và lúc ghi.
         let line_no: i32 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(line_no), 0) + 1 FROM stock_issue_lines WHERE issue_id = $1",
         )
@@ -1415,7 +1357,6 @@ impl StockIssueRepo for PgStockIssueRepo {
             Ok(locked) => locked,
             Err(w) => return Ok(retype(w)),
         };
-        // Khoá lệnh sau đầu phiếu: hoàn thành / huỷ lệnh chờ phiếu này xong.
         let order = match locked.order_id {
             None => None,
             Some(order_id) => match open_order(&mut tx, order_id, true).await? {
@@ -1459,7 +1400,6 @@ impl StockIssueRepo for PgStockIssueRepo {
             *delta.entry((l.lot_id, l.storage_bin_id)).or_default() -= l.qty_base;
         }
         if let Some(order) = &order {
-            // Khoá tồn theo thứ tự trước, rồi mới trừ phần lệnh đang giữ (trigger sửa tồn).
             lock_balances(&mut tx, delta.keys().copied()).await?;
             consume_reservations(&mut tx, order.id, &delta).await?;
         }
@@ -1583,8 +1523,6 @@ impl StockIssueRepo for PgStockIssueRepo {
                 IssueLineRejection::FactorTooPrecise,
             )]));
         }
-        // Còn dùng được tại (lô, vị trí): tồn − phần mọi lệnh giữ + phần lệnh này giữ − dòng khác
-        // của phiếu cùng (lô, vị trí).
         let available: Decimal = sqlx::query_scalar(
             "SELECT COALESCE((SELECT sb.qty_base - sb.reserved_qty_base FROM stock_balances sb \
                               WHERE sb.lot_id = $1 AND sb.storage_bin_id = $2), 0) \
@@ -1685,7 +1623,6 @@ impl StockIssueRepo for PgStockIssueRepo {
         at: DateTime<Utc>,
         lines: &[NewIssueLine],
     ) -> Result<Vec<Result<PickOutcome, IssueLineRejection>>, RepoError> {
-        // Transaction chỉ đọc: `lock_bins` khoá `FOR SHARE` tới hết hàm rồi rollback.
         let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
         let mut used = Used::new();
         let mut out = Vec::with_capacity(lines.len());

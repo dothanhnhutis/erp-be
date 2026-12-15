@@ -23,8 +23,6 @@ impl PgSessionRepo {
     }
 }
 
-/// Struct riêng cho DB layer — tách biệt khỏi domain entity.
-/// `ip_address` lấy về dạng text (`host(ip_address) AS ip_address`) vì cột là kiểu INET.
 #[derive(Debug, sqlx::FromRow)]
 struct SessionRow {
     id: uuid::Uuid,
@@ -46,7 +44,6 @@ struct SessionRow {
     updated_at: DateTime<Utc>,
 }
 
-/// Mapping từ DB row → Domain entity (1:1, không có field nào cần convert).
 impl TryFrom<SessionRow> for Session {
     type Error = DomainError;
     fn try_from(row: SessionRow) -> Result<Self, Self::Error> {
@@ -125,12 +122,8 @@ const ROTATE_SESSION: &str = r#"
         created_at, updated_at
 "#;
 
-/// Điều kiện "phiên còn sống" dùng chung (khớp kiểm tra trong `AuthService::refresh`):
-/// phiên hết hạn không dùng lại được nên không cần thu hồi, không hiện trong danh sách.
 const ALIVE: &str = "revoked_at IS NULL AND expires_at > NOW() AND absolute_expires_at > NOW()";
 
-/// Đăng xuất mọi thiết bị (trừ `$2` nếu có): ai đang giữ phiên (kể cả kẻ gian) đều phải
-/// đăng nhập lại.
 static REVOKE_ALL_FOR_USER: LazyLock<String> = LazyLock::new(|| {
     format!(
         "UPDATE user_sessions SET revoked_at = NOW(), revoke_reason = $3 \
@@ -161,11 +154,8 @@ static LIST_ACTIVE_FOR_USER: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Lý do thu hồi khi user bị buộc đăng xuất (đổi / đặt lại mật khẩu, khoá, xoá, admin thu hồi).
 pub(crate) const REASON_FORCED: &str = revoke_reason::FORCED;
 
-/// Thu hồi mọi phiên chưa thu hồi của user trong transaction `tx`, trừ `except`.
-/// Trả id các phiên vừa thu hồi để tầng gọi ghi tombstone cache sau khi commit.
 pub(crate) async fn revoke_all_for_user<'c, E>(
     executor: E,
     user_id: uuid::Uuid,
@@ -202,7 +192,6 @@ impl SessionRepo for PgSessionRepo {
             .await
             .map_err(map_sqlx_error)?;
 
-        // Ok(row.try_into())
         Ok(Session::try_from(row)?)
     }
 

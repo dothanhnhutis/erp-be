@@ -1,11 +1,3 @@
-//! Sản xuất: công thức (`/boms`) và lệnh sản xuất (`/production-orders`).
-//!
-//! - Số lượng `*_qty_base` theo đơn vị chính của hàng; số lượng trên chứng từ (`*_qty`) theo
-//!   đơn vị đã chọn (`uom_id`, vắng → đơn vị chính).
-//! - BOM: nội dung (pha + dòng) gửi cả khối khi tạo và khi thay (`PUT /boms/{id}/content`).
-//!   Pha chế: mỗi dòng gắn `phase_code` của một pha; chiết rót: không có pha.
-//! - PATCH: trường vắng mặt = giữ nguyên; `notes: ""` / `effective_to: null` = xoá.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -38,8 +30,6 @@ use crate::dto::{
     stock::{LotSummaryResponse, StockBinResponse},
 };
 
-// ================================================================ dùng chung
-
 #[derive(Debug, Serialize)]
 pub struct ProductionOrderRefResponse {
     pub id: Uuid,
@@ -57,7 +47,6 @@ impl From<ProductionOrderRef> for ProductionOrderRefResponse {
     }
 }
 
-/// Body chỉ có lý do (trả lại công thức, huỷ lệnh, huỷ phiếu trả).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReasonRequest {
@@ -65,29 +54,20 @@ pub struct ReasonRequest {
     pub reason: String,
 }
 
-// ================================================================ BOM
-
-/// `GET /boms?page=&page_size=&q=&item_id=&component_item_id=&production_type=&status=&submitted=&effective_on=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct BomListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong mã / tên hàng ra, ghi chú.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub item_id: Option<Uuid>,
-    /// Công thức có dùng hàng này làm thành phần.
     pub component_item_id: Option<Uuid>,
     pub production_type: Option<ProductionType>,
     pub status: Option<BomStatus>,
-    /// `true` = nháp đã gửi duyệt (chờ duyệt), `false` = nháp chưa gửi.
     pub submitted: Option<bool>,
-    /// Công thức đang dùng (ACTIVE) có hiệu lực tại ngày này.
     pub effective_on: Option<NaiveDate>,
-    /// Cột: `item_code` | `status` (mặc định asc), `version` | `effective_from` | `created_at` |
-    /// `updated_at` (mặc định desc). Vắng mặt → `item_code:asc,version:desc`.
     pub sort: Option<SortParam<BomSort>>,
 }
 
@@ -114,20 +94,15 @@ impl BomListQuery {
     }
 }
 
-/// Pha (pha chế): mã A, B, C… (chữ hoa, số, `.`, `_`, `-`; tối đa 10 ký tự), duy nhất trong công
-/// thức; thứ tự thực hiện = thứ tự trong danh sách.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct BomPhaseRequest {
     pub code: String,
     pub name: String,
-    /// Nhiệt độ, tốc độ khuấy, thời gian…
     #[validate(length(max = 5000, message = "Hướng dẫn của pha tối đa 5000 ký tự"))]
     pub instructions: Option<String>,
 }
 
-/// Một thành phần. `qty` theo `uom_id` (vắng → đơn vị chính), cho lượng quy chiếu của công thức.
-/// `scrap_rate` = hao hụt [0, 1), vd `0.02` = 2 %.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct BomLineRequest {
@@ -141,7 +116,6 @@ pub struct BomLineRequest {
     pub notes: Option<String>,
 }
 
-/// `PUT /boms/{id}/content` (chỉ nháp): thay toàn bộ pha + dòng. Tối đa 50 pha, 500 dòng.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct BomContentRequest {
@@ -152,18 +126,15 @@ pub struct BomContentRequest {
     pub lines: Vec<BomLineRequest>,
 }
 
-/// `POST /boms`: version tự cấp (lớn nhất của hàng + 1). `yield_rate` (0, 1], mặc định 1.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateBomRequest {
     pub item_id: Uuid,
     pub production_type: ProductionType,
-    /// Lượng quy chiếu (vd công thức cho 100 kg / cho 24 hộp).
     pub output_qty: Decimal,
     pub uom_id: Option<Uuid>,
     pub yield_rate: Option<Decimal>,
     pub effective_from: NaiveDate,
-    /// Hiệu lực tới trước ngày này; vắng = không hạn.
     pub effective_to: Option<NaiveDate>,
     #[validate(length(max = 2000, message = "Ghi chú tối đa 2000 ký tự"))]
     pub notes: Option<String>,
@@ -174,7 +145,6 @@ pub struct CreateBomRequest {
     pub lines: Vec<BomLineRequest>,
 }
 
-/// `PATCH /boms/{id}` (chỉ nháp). Không đổi hàng ra / loại sản xuất.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateBomRequest {
@@ -182,14 +152,12 @@ pub struct UpdateBomRequest {
     pub uom_id: Option<Uuid>,
     pub yield_rate: Option<Decimal>,
     pub effective_from: Option<NaiveDate>,
-    /// `null` = không hạn.
     #[serde(default, deserialize_with = "nullable")]
     pub effective_to: Option<Option<NaiveDate>>,
     #[validate(length(max = 2000, message = "Ghi chú tối đa 2000 ký tự"))]
     pub notes: Option<String>,
 }
 
-/// `POST /boms/{id}/copy`: chép sang version mới (nháp) hiệu lực từ ngày này.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CopyBomRequest {
@@ -210,7 +178,6 @@ pub struct BomResponse {
     pub output_qty_base: Decimal,
     pub yield_rate: Decimal,
     pub status: BomStatus,
-    /// Nháp đã gửi duyệt.
     pub submitted: bool,
     pub effective_from: NaiveDate,
     pub effective_to: Option<NaiveDate>,
@@ -223,7 +190,6 @@ pub struct BomResponse {
     pub approved_by: Option<UserRefResponse>,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub approved_at: Option<DateTime<Utc>>,
-    /// Lý do trả lại gần nhất.
     pub review_notes: Option<String>,
     pub obsoleted_by: Option<UserRefResponse>,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
@@ -295,7 +261,6 @@ pub struct BomLineResponse {
     pub line_no: i32,
     pub phase_code: Option<String>,
     pub component: ItemRefResponse,
-    /// `false` = hàng không quản lý tồn (nước RO): không giữ / xuất kho.
     pub is_stock_tracked: bool,
     pub uom_id: Uuid,
     pub uom_code: String,
@@ -327,7 +292,6 @@ impl From<BomLineRecord> for BomLineResponse {
     }
 }
 
-/// `GET /boms/{id}`: đầu công thức + pha (theo thứ tự) + dòng (theo pha rồi số dòng).
 #[derive(Debug, Serialize)]
 pub struct BomDetailResponse {
     #[serde(flatten)]
@@ -346,29 +310,21 @@ impl From<BomDetail> for BomDetailResponse {
     }
 }
 
-// ================================================================ lệnh sản xuất
-
-/// `GET /production-orders?page=&page_size=&q=&status=&production_type=&item_id=&bom_id=&material_item_id=&planned_from=&planned_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct ProductionOrderListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số lệnh, số lô ra, mã / tên hàng, ghi chú.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub status: Option<ProductionOrderStatus>,
     pub production_type: Option<ProductionType>,
     pub item_id: Option<Uuid>,
     pub bom_id: Option<Uuid>,
-    /// Lệnh có dòng định mức dùng hàng này.
     pub material_item_id: Option<Uuid>,
-    /// Ngày bắt đầu kế hoạch, cả 2 đầu.
     pub planned_from: Option<NaiveDate>,
     pub planned_to: Option<NaiveDate>,
-    /// Cột: `status` (mặc định asc), `order_number` | `planned_start` | `created_at` |
-    /// `updated_at` (mặc định desc). Vắng mặt → `planned_start:desc,order_number:desc`.
     pub sort: Option<SortParam<ProductionOrderSort>>,
 }
 
@@ -399,15 +355,12 @@ impl ProductionOrderListQuery {
     }
 }
 
-/// `POST /production-orders`: gửi đúng một trong `bom_id` / `item_id` (theo hàng → công thức
-/// đang dùng có hiệu lực tại `planned_start`). `batch_no` vắng → hệ thống cấp `LOTyymm-nnnn`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateProductionOrderRequest {
     pub bom_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
     pub batch_no: Option<String>,
-    /// Số lô thị trường (nhiều mẻ dùng chung); trống → chưa đặt.
     pub market_lot_code: Option<String>,
     pub planned_qty: Decimal,
     pub uom_id: Option<Uuid>,
@@ -417,8 +370,6 @@ pub struct CreateProductionOrderRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /production-orders/{id}`: lệnh nháp sửa mọi trường; lệnh đã phát / đang sản xuất chỉ
-/// sửa `market_lot_code` (chuỗi rỗng = xoá).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateProductionOrderRequest {
@@ -433,7 +384,6 @@ pub struct UpdateProductionOrderRequest {
     pub notes: Option<String>,
 }
 
-/// Giữ đúng (lô, vị trí) này, theo đơn vị chính.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReservationItemRequest {
@@ -442,8 +392,6 @@ pub struct ReservationItemRequest {
     pub qty_base: Decimal,
 }
 
-/// `POST /production-orders/{id}/release` và `/reservations`: các dòng giữ chỉ định (hàng theo
-/// lô); hàng không theo lô server tự giữ theo FEFO. Tối đa 500 dòng.
 #[derive(Debug, Default, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReserveRequest {
@@ -452,7 +400,6 @@ pub struct ReserveRequest {
     pub reservations: Vec<ReservationItemRequest>,
 }
 
-/// Một dòng trả: lô đã xuất cho lệnh về vị trí `storage_bin_id` (đúng trạng thái QC của lô).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReturnLineRequest {
@@ -465,8 +412,6 @@ pub struct ReturnLineRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /production-orders/{id}/returns`: lập + ghi sổ phiếu trả ngay. `returned_at` vắng →
-/// hiện tại; không được sau hiện tại.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ProductionReturnRequest {
@@ -477,7 +422,6 @@ pub struct ProductionReturnRequest {
     pub lines: Vec<ReturnLineRequest>,
 }
 
-/// Lượng dùng / hỏng (đơn vị chính) của một dòng định mức; lệch phải ghi chú.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialUsageRequest {
@@ -488,21 +432,15 @@ pub struct MaterialUsageRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /production-orders/{id}/complete`: nhập lô ra (mã = số lô ra của lệnh) vào
-/// `storage_bin_id`. Chiết rót: mọi dòng bao bì phải khai `used_qty_base` + `damaged_qty_base`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CompleteProductionOrderRequest {
     pub produced_qty: Decimal,
     pub uom_id: Option<Uuid>,
     pub storage_bin_id: Uuid,
-    /// Thời điểm nhập kho; vắng → hiện tại.
     pub completed_at: Option<DateTime<Utc>>,
-    /// NSX; vắng → ngày nhập kho.
     pub mfg_date: Option<NaiveDate>,
-    /// HSD; vắng → tính theo hạn dùng của hàng (chiết rót: không quá HSD bán thành phẩm).
     pub expiry_date: Option<NaiveDate>,
-    /// Số lô thị trường; vắng → lấy của lệnh.
     pub market_lot_code: Option<String>,
     pub package_count: Option<i32>,
     #[serde(default)]
@@ -512,7 +450,6 @@ pub struct CompleteProductionOrderRequest {
     pub notes: Option<String>,
 }
 
-/// `GET /production-orders/{id}/completion-defaults?mfg_date=`
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CompletionDefaultsQuery {
@@ -522,12 +459,9 @@ pub struct CompletionDefaultsQuery {
 #[derive(Debug, Serialize)]
 pub struct CompletionDefaultsResponse {
     pub production_type: ProductionType,
-    /// Hạn dùng (tháng) của hàng; vắng → hàng chưa khai.
     pub shelf_life_months: Option<i32>,
-    /// HSD sớm nhất của các lô bán thành phẩm đã xuất cho lệnh (chiết rót không được vượt).
     pub bulk_expiry_min: Option<NaiveDate>,
     pub mfg_date: NaiveDate,
-    /// HSD tính sẵn theo `mfg_date`.
     pub expiry_date: Option<NaiveDate>,
     pub market_lot_code: Option<String>,
 }
@@ -650,16 +584,12 @@ pub struct OrderMaterialResponse {
     pub item: ItemRefResponse,
     pub is_stock_tracked: bool,
     pub is_lot_managed: bool,
-    /// Định mức cho lượng lệnh, chưa tính hao hụt.
     pub standard_qty_base: Decimal,
     pub scrap_rate: Decimal,
-    /// Lượng cần xuất (đã tính hiệu suất + hao hụt, làm tròn lên).
     pub required_qty_base: Decimal,
     pub issued_qty_base: Decimal,
     pub returned_qty_base: Decimal,
-    /// Đã xuất − đã trả.
     pub net_issued_qty_base: Decimal,
-    /// Còn phải xuất.
     pub remaining_qty_base: Decimal,
     pub used_qty_base: Option<Decimal>,
     pub damaged_qty_base: Option<Decimal>,
@@ -860,8 +790,6 @@ impl From<ProductionReceiptRecord> for ProductionReceiptResponse {
     }
 }
 
-/// `GET /production-orders/{id}`: đầu lệnh + pha + định mức (đã xuất / trả) + phần đang giữ +
-/// phiếu xuất / trả + phiếu nhập thành phẩm.
 #[derive(Debug, Serialize)]
 pub struct ProductionOrderDetailResponse {
     #[serde(flatten)]
@@ -888,7 +816,6 @@ impl From<ProductionOrderDetail> for ProductionOrderDetailResponse {
     }
 }
 
-/// Tình hình nguyên vật liệu theo hàng.
 #[derive(Debug, Serialize)]
 pub struct MaterialShortageResponse {
     pub item: ItemRefResponse,
@@ -896,9 +823,7 @@ pub struct MaterialShortageResponse {
     pub required_qty_base: Decimal,
     pub issued_qty_base: Decimal,
     pub reserved_qty_base: Decimal,
-    /// Tồn còn dùng được chưa ai giữ (lô đã duyệt, còn hạn tới hết kế hoạch, vị trí bảo quản).
     pub available_qty_base: Decimal,
-    /// Thiếu thật (hàng theo lô: đã trừ tồn còn dùng được — chỉ cần chọn lô để giữ).
     pub short_qty_base: Decimal,
 }
 
@@ -916,7 +841,6 @@ impl From<MaterialShortage> for MaterialShortageResponse {
     }
 }
 
-/// Kết quả phát lệnh / giữ thêm: chi tiết lệnh + các hàng còn thiếu.
 #[derive(Debug, Serialize)]
 pub struct ReserveResponse {
     #[serde(flatten)]

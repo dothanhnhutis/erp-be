@@ -6,7 +6,6 @@ DROP INDEX IF EXISTS idx_stock_transfers_transferred_at;
 
 DROP INDEX IF EXISTS idx_stock_transfers_status;
 
--- Thông báo / tuỳ chọn của loại mới không còn hợp CHECK cũ → xoá trước (người nhận xoá theo).
 DELETE FROM notifications
 WHERE
     type IN ('LOT_RELEASED', 'LOT_REJECTED');

@@ -1,8 +1,3 @@
-//! Thông báo trong app: tạo idempotent, chọn người nhận theo quyền, xếp / gửi email, hộp thư
-//! của từng user, gửi bù cho SSE, tuỳ chọn email; kênh Redis pub/sub.
-//! Chạy: cargo test -p infrastructure --test notification  (cần DATABASE_URL; test pub/sub cần
-//! thêm REDIS_URL)
-
 use std::time::Duration;
 
 use domain::{
@@ -56,7 +51,6 @@ impl Fx {
         .unwrap()
     }
 
-    /// Role mới có các quyền `perms`, gán cho `users`.
     async fn role(&self, name: &str, status: &str, perms: &[&str], users: &[Uuid]) {
         let role: Uuid =
             sqlx::query_scalar("INSERT INTO roles (name, status) VALUES ($1, $2) RETURNING id")
@@ -164,15 +158,12 @@ async fn creates_once_for_active_users_with_the_permission(pool: PgPool) {
         &[actor, qc1, qc2, off, pending, deleted],
     )
     .await;
-    // Có quyền qua hai role → vẫn một dòng người nhận.
     fx.role("QC phụ", "ACTIVE", &[codes::LOT_QC], &[qc1]).await;
     fx.role("QC cũ", "DEACTIVATED", &[codes::LOT_QC], &[via_dead_role])
         .await;
     fx.role("Kho", "ACTIVE", &[codes::GOODS_RECEIPT_VIEW], &[no_perm])
         .await;
 
-    // Người nhận: ACTIVE, chưa xoá, có quyền qua role ACTIVE, trừ người thao tác.
-    // LOT_QC_PENDING mặc định gửi email → xếp một job email.
     let n = new(NotificationType::LotQcPending, Some(actor));
     assert_eq!(
         fx.repo.create(&n).await.unwrap(),
@@ -191,7 +182,6 @@ async fn creates_once_for_active_users_with_the_permission(pool: PgPool) {
             .unwrap();
     assert_eq!((severity.as_str(), created_by), ("WARNING", Some(actor)));
 
-    // Job chạy lại (kể cả sau khi quyền đổi) → không ghi thêm gì.
     fx.role("QC mới", "ACTIVE", &[codes::LOT_QC], &[no_perm])
         .await;
     assert_eq!(
@@ -201,7 +191,6 @@ async fn creates_once_for_active_users_with_the_permission(pool: PgPool) {
     assert_eq!(fx.recipients(n.id).await, sorted(vec![qc1, qc2]));
     assert_eq!(fx.email_jobs(n.id).await, 1);
 
-    // Không ai có quyền → không tạo dòng nào.
     let (id, created) = fx.notify(NotificationType::PoConfirmed, Some(actor)).await;
     assert_eq!(created, NotificationCreated::NoRecipients);
     assert_eq!(
@@ -210,7 +199,6 @@ async fn creates_once_for_active_users_with_the_permission(pool: PgPool) {
         0
     );
 
-    // PO_CONFIRMED mặc định không gửi email; người tự bật thì có job.
     fx.role("Thủ kho", "ACTIVE", &[codes::GOODS_RECEIPT_CREATE], &[qc1])
         .await;
     let (id, created) = fx.notify(NotificationType::PoConfirmed, None).await;
@@ -251,7 +239,6 @@ async fn emails_go_once_to_recipients_who_keep_email_on(pool: PgPool) {
         .unwrap();
     let (id, _) = fx.notify(NotificationType::LotQcPending, None).await;
 
-    // Người bị khoá sau khi tạo cũng không nhận email.
     sqlx::query("UPDATE users SET status = 'DEACTIVATED', deactivated_at = now() WHERE id = $1")
         .bind(qc3)
         .execute(&fx.pool)
@@ -268,7 +255,6 @@ async fn emails_go_once_to_recipients_who_keep_email_on(pool: PgPool) {
     assert_eq!(to, ["qc1@test.vn"]);
     assert_eq!(pending.recipients[0].username.as_deref(), Some("qc1"));
 
-    // Gửi xong ai đánh dấu người đó → chạy lại không gửi trùng.
     fx.repo.mark_emailed(id, qc1).await.unwrap();
     assert!(
         fx.repo
@@ -301,7 +287,6 @@ async fn inbox_only_touches_own_notifications(pool: PgPool) {
     let (qc_a, _) = fx.notify(NotificationType::LotQcPending, Some(kho)).await;
     let (po, _) = fx.notify(NotificationType::PoConfirmed, Some(kho)).await;
     let (qc_b, _) = fx.notify(NotificationType::LotQcPending, Some(kho)).await;
-    // Chỉ `kho` nhận (người thao tác là `me`).
     let (not_mine, _) = fx.notify(NotificationType::PoConfirmed, Some(me)).await;
 
     let all = |unread_only, kind| NotificationFilter { unread_only, kind };
@@ -327,7 +312,6 @@ async fn inbox_only_touches_own_notifications(pool: PgPool) {
         .unwrap();
     assert_eq!(qc_only.total, 2);
 
-    // Đọc: của mình → đổi; đọc lại → không đổi; không phải người nhận → None.
     assert_eq!(fx.repo.mark_read(me, po).await.unwrap(), Some(true));
     assert_eq!(fx.repo.mark_read(me, po).await.unwrap(), Some(false));
     assert_eq!(fx.repo.mark_read(me, not_mine).await.unwrap(), None);
@@ -338,7 +322,6 @@ async fn inbox_only_touches_own_notifications(pool: PgPool) {
     let read = fx.repo.list(me, &all(false, None), PAGE).await.unwrap();
     assert!(read.items[1].read_at.is_some());
 
-    // Đọc hết chỉ chạm hộp thư của mình.
     assert_eq!(fx.repo.mark_all_read(me).await.unwrap(), 2);
     assert_eq!(fx.repo.mark_all_read(me).await.unwrap(), 0);
     let stranger = Uuid::now_v7();
@@ -349,7 +332,6 @@ async fn inbox_only_touches_own_notifications(pool: PgPool) {
         .unwrap();
     assert_eq!(counts, [(me, 0), (other, 2), (kho, 1), (stranger, 0)]);
 
-    // Gửi bù sau Last-Event-ID: cũ nhất trước, có giới hạn.
     let since: Vec<_> = fx
         .repo
         .since(me, qc_a, 50)
@@ -363,7 +345,6 @@ async fn inbox_only_touches_own_notifications(pool: PgPool) {
     assert_eq!(since.len(), 1);
     assert!(fx.repo.since(me, qc_b, 50).await.unwrap().is_empty());
 
-    // Đẩy SSE: chỉ những người đang mở kết nối và là người nhận.
     let (record, users) = fx
         .repo
         .for_push(qc_b, &[other, kho, stranger])
@@ -374,6 +355,49 @@ async fn inbox_only_touches_own_notifications(pool: PgPool) {
     assert!(record.read_at.is_none());
     assert_eq!(users, [other]);
     assert!(fx.repo.for_push(qc_b, &[kho]).await.unwrap().is_none());
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn recall_removes_only_unread_notifications_of_the_document(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let (reader, waiting) = (
+        fx.user("doc-roi", "ACTIVE").await,
+        fx.user("chua-doc", "ACTIVE").await,
+    );
+    fx.role("QC", "ACTIVE", &[codes::LOT_QC], &[reader, waiting])
+        .await;
+    let document = Uuid::now_v7();
+    let entity = NotificationEntity::GoodsReceipt;
+    let mut ids = Vec::new();
+    for entity_id in [document, document, Uuid::now_v7()] {
+        let n = NewNotification {
+            entity: Some((entity, entity_id)),
+            ..new(NotificationType::LotQcPending, None)
+        };
+        assert!(matches!(
+            fx.repo.create(&n).await.unwrap(),
+            NotificationCreated::Created { recipients: 2, .. }
+        ));
+        ids.push(n.id);
+    }
+    assert_eq!(fx.repo.mark_read(reader, ids[0]).await.unwrap(), Some(true));
+
+    let affected = fx.repo.recall(entity, document).await.unwrap();
+    assert_eq!(affected, sorted(vec![reader, waiting]));
+    assert_eq!(fx.recipients(ids[0]).await, [reader]);
+    assert!(fx.recipients(ids[1]).await.is_empty());
+    assert!(fx.repo.pending_emails(ids[1]).await.unwrap().is_none());
+    assert_eq!(fx.recipients(ids[2]).await.len(), 2);
+    assert_eq!(fx.repo.unread_count(waiting).await.unwrap(), 1);
+
+    assert!(fx.repo.recall(entity, document).await.unwrap().is_empty());
+    assert!(
+        fx.repo
+            .recall(NotificationEntity::PurchaseOrder, document)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
@@ -407,7 +431,6 @@ async fn preferences_upsert_per_type(pool: PgPool) {
             (NotificationType::PoConfirmed, true)
         ]
     );
-    // Tuỳ chọn email có audit; thông báo thì không.
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_logs WHERE table_name = 'notification_preferences'",
     )
@@ -453,7 +476,6 @@ async fn schema_rejects_bad_types_and_half_entities(pool: PgPool) {
     assert!(insert("PO_CONFIRMED", None, None).await.is_ok());
 }
 
-/// Hai subscriber (hai instance API) cùng nhận một message; publisher dùng `ConnectionManager`.
 #[tokio::test]
 async fn every_subscriber_receives_published_events() {
     let url = std::env::var("REDIS_URL").expect("cần REDIS_URL để chạy test pub/sub");
@@ -462,7 +484,6 @@ async fn every_subscriber_receives_published_events() {
     let mut b = spawn_subscriber(&url, stop.clone()).unwrap();
     let publisher = RedisNotificationPublisher::new(init_redis(&url).await.unwrap());
 
-    // Chờ cả hai subscribe xong: publish lặp tới khi mỗi bên nhận được message mồi.
     let warmup = Uuid::now_v7();
     let mut ready = (false, false);
     for _ in 0..50 {
@@ -503,7 +524,6 @@ async fn every_subscriber_receives_published_events() {
         assert_eq!(got, id);
     }
 
-    // Tắt → task subscribe dừng, kênh đóng.
     stop_tx.send(true).unwrap();
     for rx in [&mut a, &mut b] {
         let closed = tokio::time::timeout(Duration::from_secs(5), async {

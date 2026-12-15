@@ -1,13 +1,8 @@
-//! Kiểm tra mọi bảng đã được gắn trigger bắt buộc chưa — phát hiện migration quên
-//! `SELECT sync_updated_at_triggers(); SELECT sync_audit_triggers();` ở cuối file.
-//! Điều kiện phải khớp với 2 hàm SQL cùng tên trong migrations.
-
 use sqlx::PgPool;
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct MissingTrigger {
     pub table_name: String,
-    /// `audit` | `updated_at`
     pub kind: String,
 }
 

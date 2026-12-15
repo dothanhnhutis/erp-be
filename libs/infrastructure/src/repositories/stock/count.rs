@@ -1,13 +1,3 @@
-//! Phiếu kiểm kê: nháp → bắt đầu đếm (khoá vị trí + chụp tồn sổ) → nhập số đếm → ghi sổ
-//! (`ADJUSTMENT` cho dòng lệch) / huỷ.
-//!
-//! Alias riêng: `sc` = stock_counts, `scl` = stock_count_lines.
-//!
-//! - Bắt đầu đếm khoá mọi vị trí trong phạm vi `FOR UPDATE` theo id: chứng từ đang ghi sổ trên
-//!   các vị trí đó (khoá `FOR SHARE` qua [`ledger::lock_bins`](super::ledger::lock_bins)) xong
-//!   trước; chứng từ ghi sổ sau đó thấy vị trí đang kiểm kê và bị từ chối.
-//! - Các vị trí được "khoá" bằng trạng thái COUNTING của phiếu (không giữ khoá dòng sau commit).
-
 use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 
 use domain::{
@@ -54,7 +44,6 @@ use crate::{
     repositories::{catalog::count, notification},
 };
 
-/// Loại chứng từ trong `document_number_counters`.
 const DOC_TYPE: &str = "SC";
 const SOURCE: Source = Source::CountLine;
 
@@ -69,7 +58,6 @@ impl PgStockCountRepo {
     }
 }
 
-/// Đầu phiếu + phạm vi + người + số dòng. Ghép thêm WHERE / ORDER BY.
 const SELECT_COUNT: &str = "SELECT sc.id, sc.count_number, sc.status, sc.started_at, sc.notes, \
      sc.posted_at, sc.cancelled_at, sc.cancel_reason, sc.created_at, sc.updated_at, \
      (SELECT count(*) FROM stock_count_lines x WHERE x.count_id = sc.id) AS line_count, \
@@ -114,14 +102,12 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Phạm vi hợp lệ: kho tồn tại; khu vực thuộc kho; vị trí thuộc khu vực.
 const CHECK_SCOPE: &str = r#"
     SELECT EXISTS (SELECT 1 FROM locations WHERE id = $1),
            $2::UUID IS NULL OR EXISTS (SELECT 1 FROM warehouse_zones WHERE id = $2 AND location_id = $1),
            $3::UUID IS NULL OR EXISTS (SELECT 1 FROM storage_bins WHERE id = $3 AND zone_id = $2)
 "#;
 
-/// Vị trí trong phạm vi (kể cả đang tắt), khoá `FOR UPDATE` theo id.
 const LOCK_SCOPE_BINS: &str = r#"
     SELECT sb.id FROM storage_bins sb JOIN warehouse_zones z ON z.id = sb.zone_id
     WHERE z.location_id = $1 AND ($2::UUID IS NULL OR z.id = $2)
@@ -130,7 +116,6 @@ const LOCK_SCOPE_BINS: &str = r#"
     FOR UPDATE OF sb
 "#;
 
-/// Vị trí đã thuộc phiếu khác đang đếm.
 const OVERLAPPING_BINS: &str = r#"
     SELECT lo.code || '/' || z.code || '/' || sb.code AS path
     FROM storage_bins sb JOIN warehouse_zones z ON z.id = sb.zone_id
@@ -143,7 +128,6 @@ const OVERLAPPING_BINS: &str = r#"
     ORDER BY path
 "#;
 
-/// Chụp tồn sổ: các (lô, vị trí) còn tồn, đánh số theo vị trí → mã hàng → mã lô.
 const SNAPSHOT_LINES: &str = r#"
     INSERT INTO stock_count_lines (count_id, line_no, item_id, lot_id, storage_bin_id,
                                    system_qty_base)
@@ -378,14 +362,12 @@ async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<StockCountDetail, 
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
 
-/// Đầu phiếu đã khoá `FOR UPDATE`.
 struct LockedCount {
     status: CountStatus,
     number: String,
     scope: CountScope,
 }
 
-/// `(trạng thái, số phiếu, kho, khu vực, vị trí)`.
 type CountHeaderRow = (String, String, Uuid, Option<Uuid>, Option<Uuid>);
 
 async fn lock_count(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedCount>, RepoError> {
@@ -411,7 +393,6 @@ async fn lock_count(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedCo
     .transpose()
 }
 
-/// Khoá đầu phiếu và đòi trạng thái `want`.
 async fn lock_in(
     conn: &mut PgConnection,
     id: Uuid,
@@ -461,7 +442,6 @@ async fn check_scope(
     })
 }
 
-/// Số dòng chưa đếm.
 async fn uncounted(conn: &mut PgConnection, id: Uuid) -> Result<i64, RepoError> {
     sqlx::query_scalar(
         "SELECT count(*) FROM stock_count_lines WHERE count_id = $1 \
@@ -473,7 +453,6 @@ async fn uncounted(conn: &mut PgConnection, id: Uuid) -> Result<i64, RepoError> 
     .map_err(map_sqlx_error)
 }
 
-/// Báo "đã đếm xong" cho người ghi sổ kiểm kê.
 async fn notify_counted(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -605,7 +584,6 @@ impl StockCountRepo for PgStockCountRepo {
         if let Err(w) = lock_in(&mut tx, id, CountStatus::Draft).await? {
             return Ok(w);
         }
-        // Phiếu nháp chưa có dòng (dòng sinh lúc bắt đầu đếm).
         sqlx::query("DELETE FROM stock_counts WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -707,7 +685,6 @@ impl StockCountRepo for PgStockCountRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        // Vừa đếm dòng cuối cùng → báo người ghi sổ (sửa lại số đã đếm thì không báo lại).
         if !was_counted && patch.counted_qty_base.is_some() && uncounted(&mut tx, id).await? == 0 {
             notify_counted(&mut tx, id, user_id).await?;
         }
@@ -776,8 +753,6 @@ impl StockCountRepo for PgStockCountRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        // Vị trí đang bị phiếu này khoá → tồn không đổi từ lúc chụp (lô còn tồn đã có dòng;
-        // ở đây thường là 0).
         sqlx::query(
             "INSERT INTO stock_count_lines (count_id, line_no, item_id, lot_id, storage_bin_id, \
              system_qty_base, counted_qty_base, counted_at, counted_by, notes) \
@@ -798,7 +773,6 @@ impl StockCountRepo for PgStockCountRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        // Phiếu không có dòng nào lúc chụp (vị trí trống) → dòng đầu tiên cũng là "đếm xong".
         if line_count == 0 && open == 0 {
             notify_counted(&mut tx, id, user_id).await?;
         }
@@ -834,7 +808,6 @@ impl StockCountRepo for PgStockCountRepo {
         for (_, lot, bin, diff) in &diffs {
             *delta.entry((*lot, *bin)).or_default() += *diff;
         }
-        // Vị trí bị phiếu khoá từ lúc chụp nên tồn = tồn sổ; kiểm lại để báo rõ nếu dữ liệu lệch.
         let short = check_shortfalls(&mut tx, &delta).await?;
         if !short.is_empty() {
             return Ok(CountWrite::Shortfall(short));
@@ -882,7 +855,6 @@ impl StockCountRepo for PgStockCountRepo {
             return Ok(CountWrite::NotFound);
         };
         match locked.status {
-            // Đang đếm: chưa có bút toán, chỉ mở khoá vị trí.
             CountStatus::Counting => {}
             CountStatus::Posted => {
                 let notes = format!("Huỷ phiếu {}", locked.number);
@@ -904,6 +876,7 @@ impl StockCountRepo for PgStockCountRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        notification::enqueue_recall(&mut tx, NotificationEntity::StockCount, id).await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;

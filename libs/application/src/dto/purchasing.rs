@@ -1,12 +1,3 @@
-//! Nhà cung cấp (`/vendors`, `/vendors/{id}/items/{item_id}`) và phiếu mua hàng
-//! (`/purchase-orders`, `/purchase-orders/{id}/lines/{line_id}`).
-//!
-//! - Mã NCC được service trim + viết hoa rồi kiểm tra định dạng; DTO chỉ chặn độ dài văn bản.
-//! - PATCH: trường vắng mặt = giữ nguyên; văn bản `""` = xoá giá trị; ngày giao dự kiến `null` =
-//!   xoá ngày. Trường không sửa được (trạng thái, hàng của dòng...) → `deny_unknown_fields` → 422.
-//! - Số lượng / tiền: nhận chuỗi hoặc số JSON, trả về chuỗi (vd `"1250000.5"`) để không mất chính
-//!   xác. Số có hơn 15 chữ số có nghĩa nên gửi dạng chuỗi.
-
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
@@ -35,10 +26,8 @@ use crate::dto::{
     },
 };
 
-/// Tối đa số dòng gửi kèm khi tạo phiếu.
 pub const MAX_LINES_PER_REQUEST: usize = 500;
 
-/// Trường PATCH xoá được bằng `null`: vắng mặt → `None`, `null` → `Some(None)`.
 pub(crate) fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -47,23 +36,16 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-// ---------------------------------------------------------------- danh sách
-
-/// `GET /vendors?page=&page_size=&q=&is_active=&item_id=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct VendorListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong mã, tên, tên gọi khác, MST, số điện thoại, email.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub is_active: Option<bool>,
-    /// Chỉ nhà cung cấp có hàng này trong danh sách.
     pub item_id: Option<Uuid>,
-    /// `cột[:asc|desc],...` (tối đa 3). Cột: `code` | `name` (mặc định asc), `created_at` |
-    /// `updated_at` (mặc định desc). Vắng mặt → `code:asc`.
     pub sort: Option<SortParam<VendorSort>>,
 }
 
@@ -81,17 +63,14 @@ impl VendorListQuery {
     }
 }
 
-/// `GET /vendors/{id}/items?page=&page_size=&q=&is_active=` — sắp theo mã hàng.
 #[derive(Debug, Deserialize, Validate)]
 pub struct VendorItemListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong mã, tên, tên gọi khác của hàng.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
-    /// Trạng thái của hàng hoá.
     pub is_active: Option<bool>,
 }
 
@@ -107,26 +86,19 @@ impl VendorItemListQuery {
     }
 }
 
-/// `GET /purchase-orders?page=&page_size=&q=&vendor_id=&status=&item_id=&order_date_from=&order_date_to=&sort=`
 #[derive(Debug, Deserialize, Validate)]
 pub struct PurchaseOrderListQuery {
     #[validate(range(min = 1, max = 10000, message = "Số trang phải từ 1 đến 10000"))]
     pub page: Option<u32>,
     #[validate(range(min = 1, max = 100, message = "Số dòng mỗi trang phải từ 1 đến 100"))]
     pub page_size: Option<u32>,
-    /// Tìm trong số phiếu, mã và tên nhà cung cấp.
     #[validate(length(max = 100, message = "Từ khoá tìm kiếm tối đa 100 ký tự"))]
     pub q: Option<String>,
     pub vendor_id: Option<Uuid>,
     pub status: Option<PoStatus>,
-    /// Chỉ phiếu có dòng đặt hàng này.
     pub item_id: Option<Uuid>,
-    /// `YYYY-MM-DD`, tính cả 2 đầu.
     pub order_date_from: Option<NaiveDate>,
     pub order_date_to: Option<NaiveDate>,
-    /// Cột: `status` | `vendor_code` (mặc định asc), `po_number` | `order_date` |
-    /// `expected_delivery_date` | `total_amount_vnd` | `created_at` | `updated_at` (mặc định
-    /// desc). Vắng mặt → `order_date:desc,po_number:desc`.
     pub sort: Option<SortParam<PurchaseOrderSort>>,
 }
 
@@ -134,7 +106,6 @@ impl PurchaseOrderListQuery {
     pub fn into_filter(self) -> (PurchaseOrderFilter, PageRequest) {
         let newest = SortKey::new(PurchaseOrderSort::OrderDate, SortOrder::Desc);
         let mut sort = sort_keys(self.sort, newest);
-        // Mặc định: cùng ngày thì phiếu tạo sau (số lớn hơn) lên trước.
         if sort == [newest] {
             sort.push(SortKey::new(PurchaseOrderSort::PoNumber, SortOrder::Desc));
         }
@@ -153,9 +124,6 @@ impl PurchaseOrderListQuery {
     }
 }
 
-// ---------------------------------------------------------------- ghi: nhà cung cấp
-
-/// `POST /vendors`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateVendorRequest {
@@ -176,7 +144,6 @@ pub struct CreateVendorRequest {
     pub notes: Option<String>,
 }
 
-/// `PUT /vendors/{id}/items/{item_id}` — thay toàn bộ mã / tên của NCC; vắng mặt / `""` = không có.
 #[derive(Debug, Default, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct PutVendorItemRequest {
@@ -186,7 +153,6 @@ pub struct PutVendorItemRequest {
     pub vendor_item_name: Option<String>,
 }
 
-/// `PATCH /vendors/{id}`. Trường vắng mặt = giữ nguyên; văn bản `""` = xoá giá trị.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateVendorRequest {
@@ -208,10 +174,6 @@ pub struct UpdateVendorRequest {
     pub is_active: Option<bool>,
 }
 
-// ---------------------------------------------------------------- ghi: phiếu mua hàng
-
-/// Một dòng đặt hàng. `uom_id`: đơn vị chính, đơn vị chuẩn cùng nhóm, hoặc đơn vị đã khai báo
-/// quy đổi của hàng; hệ số về đơn vị chính do hệ thống lấy. `vat_rate_pct` vắng mặt → 0.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct PoLineRequest {
@@ -224,8 +186,6 @@ pub struct PoLineRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /purchase-orders`. `order_date` vắng mặt → hôm nay (giờ Việt Nam); `currency` vắng
-/// mặt → VND (tỉ giá 1); USD bắt buộc có `exchange_rate`. `lines` có thể rỗng (thêm sau).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePurchaseOrderRequest {
@@ -238,14 +198,11 @@ pub struct CreatePurchaseOrderRequest {
     pub discount_amount: Option<Decimal>,
     #[validate(length(max = 2000, message = "Ghi chú tối đa 2000 ký tự"))]
     pub notes: Option<String>,
-    /// Tối đa [`MAX_LINES_PER_REQUEST`] dòng (service kiểm tra).
     #[serde(default)]
     #[validate(nested)]
     pub lines: Vec<PoLineRequest>,
 }
 
-/// `PATCH /purchase-orders/{id}`. Phiếu nháp: sửa được mọi trường. Đã xác nhận / nhận một phần:
-/// chỉ `expected_delivery_date` (`null` = xoá ngày) và `notes` (`""` = xoá).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePurchaseOrderRequest {
@@ -261,8 +218,6 @@ pub struct UpdatePurchaseOrderRequest {
     pub notes: Option<String>,
 }
 
-/// `PATCH /purchase-orders/{id}/lines/{line_id}`. Không đổi được hàng của dòng (xoá rồi thêm lại);
-/// đổi `uom_id` → hệ thống lấy lại hệ số.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePoLineRequest {
@@ -274,15 +229,12 @@ pub struct UpdatePoLineRequest {
     pub notes: Option<String>,
 }
 
-/// `POST /purchase-orders/{id}/cancel`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CancelPurchaseOrderRequest {
     #[validate(length(max = 500, message = "Lý do huỷ tối đa 500 ký tự"))]
     pub reason: String,
 }
-
-// ---------------------------------------------------------------- response: nhà cung cấp
 
 #[derive(Debug, Serialize)]
 pub struct VendorResponse {
@@ -321,14 +273,12 @@ impl From<VendorRecord> for VendorResponse {
     }
 }
 
-/// Hàng kèm trong danh sách của NCC / dòng phiếu.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ItemRefResponse {
     pub id: Uuid,
     pub code: String,
     pub name: String,
     pub item_type: ItemType,
-    /// Đơn vị của các số lượng `*_base`.
     pub base_uom_code: String,
     pub is_active: bool,
 }
@@ -350,11 +300,8 @@ impl From<ItemRef> for ItemRefResponse {
 pub struct VendorItemResponse {
     pub vendor_id: Uuid,
     pub item: ItemRefResponse,
-    /// Mã hàng theo cách gọi của NCC.
     pub vendor_item_code: Option<String>,
-    /// Tên hàng theo cách gọi của NCC.
     pub vendor_item_name: Option<String>,
-    /// Lúc thêm vào danh sách.
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
 }
@@ -370,8 +317,6 @@ impl From<VendorItemRecord> for VendorItemResponse {
         }
     }
 }
-
-// ---------------------------------------------------------------- response: phiếu mua hàng
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct VendorRefResponse {
@@ -409,7 +354,6 @@ impl From<UserRef> for UserRefResponse {
     }
 }
 
-/// Phần đầu phiếu (danh sách, và phần trên của chi tiết).
 #[derive(Debug, Serialize)]
 pub struct PurchaseOrderResponse {
     pub id: Uuid,
@@ -476,11 +420,9 @@ pub struct PurchaseOrderLineResponse {
     pub id: Uuid,
     pub line_no: i32,
     pub item: ItemRefResponse,
-    /// Đơn vị đặt mua; mã / tên là bản chụp lúc ghi.
     pub uom_id: Uuid,
     pub uom_code: String,
     pub uom_name: String,
-    /// 1 đơn vị đặt mua = `conversion_factor` đơn vị chính.
     pub conversion_factor: Decimal,
     pub ordered_qty: Decimal,
     pub ordered_qty_base: Decimal,
@@ -490,7 +432,6 @@ pub struct PurchaseOrderLineResponse {
     pub line_amount: Decimal,
     pub line_vat_amount: Decimal,
     pub line_amount_with_vat: Decimal,
-    /// Theo đơn vị chính.
     pub received_qty: Decimal,
     pub notes: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -525,13 +466,11 @@ impl From<PurchaseOrderLineRecord> for PurchaseOrderLineResponse {
     }
 }
 
-/// `GET /purchase-orders/{id}`: phần đầu phiếu + các dòng theo `line_no`.
 #[derive(Debug, Serialize)]
 pub struct PurchaseOrderDetailResponse {
     #[serde(flatten)]
     pub order: PurchaseOrderResponse,
     pub lines: Vec<PurchaseOrderLineResponse>,
-    /// Phiếu nhập kho có dòng của PO (mọi trạng thái), theo thời điểm nhận.
     pub receipts: Vec<PoReceiptResponse>,
 }
 
@@ -600,12 +539,10 @@ mod tests {
         assert_eq!(req.lines[0].ordered_qty.to_string(), "2.5");
         assert_eq!(req.lines[0].vat_rate_pct, None);
 
-        // Không có dòng nào là hợp lệ (thêm sau).
         let req: CreatePurchaseOrderRequest =
             serde_json::from_value(json!({"vendor_id": Uuid::now_v7()})).unwrap();
         assert!(req.lines.is_empty());
 
-        // Ghi chú dòng quá dài → lỗi ở dòng lồng bên trong.
         let req: CreatePurchaseOrderRequest = serde_json::from_value(json!({
             "vendor_id": Uuid::now_v7(),
             "lines": [{
