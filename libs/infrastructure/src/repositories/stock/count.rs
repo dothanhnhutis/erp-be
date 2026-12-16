@@ -5,7 +5,9 @@ use domain::{
         notification::{NotificationEntity, NotificationType},
         purchase_order::UserRef,
         stock::MovementType,
-        stock_count::{CountStatus, StockCountDetail, StockCountLineRecord, StockCountRecord},
+        stock_count::{
+            CountStatus, StockCountDetail, StockCountLineRecord, StockCountRecord, StockCountScan,
+        },
         warehouse::ParentRef,
     },
     errors::DomainError,
@@ -14,9 +16,9 @@ use domain::{
     repositories::{
         RepoError,
         stock_count::{
-            CountLinePatch, CountLineRejection, CountScope, CountScopeRejection, CountWrite,
-            NewCountLine, NewStockCount, StockCountFilter, StockCountPatch, StockCountRepo,
-            StockCountSort,
+            CountLinePatch, CountLineRejection, CountScanRejection, CountScope,
+            CountScopeRejection, CountWrite, NewCountLine, NewCountScan, NewStockCount,
+            StockCountFilter, StockCountPatch, StockCountRepo, StockCountSort,
         },
     },
 };
@@ -413,6 +415,7 @@ fn retype<T>(w: CountWrite<()>) -> CountWrite<T> {
         CountWrite::WrongStatus(s) => CountWrite::WrongStatus(s),
         CountWrite::ScopeRejected(r) => CountWrite::ScopeRejected(r),
         CountWrite::LineRejected(r) => CountWrite::LineRejected(r),
+        CountWrite::ScanRejected(r) => CountWrite::ScanRejected(r),
         CountWrite::NoBins => CountWrite::NoBins,
         CountWrite::BinsCounting(b) => CountWrite::BinsCounting(b),
         CountWrite::Uncounted(n) => CountWrite::Uncounted(n),
@@ -451,6 +454,76 @@ async fn uncounted(conn: &mut PgConnection, id: Uuid) -> Result<i64, RepoError> 
     .fetch_one(&mut *conn)
     .await
     .map_err(map_sqlx_error)
+}
+
+struct FreePackage {
+    id: Uuid,
+    code: String,
+    lot_id: Uuid,
+    qty_base: Decimal,
+}
+
+async fn free_package(
+    conn: &mut PgConnection,
+    count_id: Uuid,
+    code: &str,
+) -> Result<Result<FreePackage, CountScanRejection>, RepoError> {
+    let row: Option<(Uuid, String, Uuid, Decimal, bool)> = sqlx::query_as(
+        "SELECT id, package_code, lot_id, qty_base, status = 'VOID' FROM packages \
+         WHERE package_code = $1 FOR SHARE",
+    )
+    .bind(code)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let Some((id, code, lot_id, qty_base, void)) = row else {
+        return Ok(Err(CountScanRejection::PackageNotFound));
+    };
+    if void {
+        return Ok(Err(CountScanRejection::PackageVoid));
+    }
+    let scanned: Option<(String, i32)> = sqlx::query_as(
+        "SELECT COALESCE(u.username, u.email), l.line_no FROM stock_count_packages cp \
+         JOIN users u ON u.id = cp.scanned_by \
+         JOIN stock_count_lines l ON l.id = cp.count_line_id \
+         WHERE cp.count_id = $1 AND cp.package_id = $2",
+    )
+    .bind(count_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(match scanned {
+        Some((by, line_no)) => Err(CountScanRejection::AlreadyScanned { by, line_no }),
+        None => Ok(FreePackage {
+            id,
+            code,
+            lot_id,
+            qty_base,
+        }),
+    })
+}
+
+async fn record_package(
+    conn: &mut PgConnection,
+    count_id: Uuid,
+    line_id: Uuid,
+    package: &FreePackage,
+    user_id: Uuid,
+) -> Result<(), RepoError> {
+    sqlx::query(
+        "INSERT INTO stock_count_packages (count_id, count_line_id, package_id, qty_base, \
+         scanned_by) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(count_id)
+    .bind(line_id)
+    .bind(package.id)
+    .bind(package.qty_base)
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
 }
 
 async fn notify_counted(
@@ -685,6 +758,13 @@ impl StockCountRepo for PgStockCountRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        if patch.counted_qty_base.is_some_and(|q| q.is_zero()) {
+            sqlx::query("DELETE FROM stock_count_packages WHERE count_line_id = $1")
+                .bind(line_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+        }
         if !was_counted && patch.counted_qty_base.is_some() && uncounted(&mut tx, id).await? == 0 {
             notify_counted(&mut tx, id, user_id).await?;
         }
@@ -745,6 +825,18 @@ impl StockCountRepo for PgStockCountRepo {
         if let Some(no) = existing {
             return Ok(CountWrite::LineRejected(CountLineRejection::Duplicate(no)));
         }
+        let package = match &line.package_code {
+            None => None,
+            Some(code) => match free_package(&mut tx, id, code).await? {
+                Ok(p) if p.lot_id != line.lot_id => {
+                    return Ok(CountWrite::ScanRejected(
+                        CountScanRejection::PackageOtherLot,
+                    ));
+                }
+                Ok(p) => Some(p),
+                Err(r) => return Ok(CountWrite::ScanRejected(r)),
+            },
+        };
         let (line_count, open): (i64, i64) = sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE counted_qty_base IS NULL) \
              FROM stock_count_lines WHERE count_id = $1",
@@ -753,7 +845,7 @@ impl StockCountRepo for PgStockCountRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        sqlx::query(
+        let line_id: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_count_lines (count_id, line_no, item_id, lot_id, storage_bin_id, \
              system_qty_base, counted_qty_base, counted_at, counted_by, notes) \
              SELECT $1, COALESCE((SELECT max(line_no) FROM stock_count_lines \
@@ -761,7 +853,7 @@ impl StockCountRepo for PgStockCountRepo {
                     $2, $3, $4, \
                     COALESCE((SELECT qty_base FROM stock_balances \
                               WHERE lot_id = $3 AND storage_bin_id = $4), 0), \
-                    $5, now(), $6, $7",
+                    $5, now(), $6, $7 RETURNING id",
         )
         .bind(id)
         .bind(item_id)
@@ -770,9 +862,12 @@ impl StockCountRepo for PgStockCountRepo {
         .bind(line.counted_qty_base)
         .bind(user_id)
         .bind(line.notes.as_deref())
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        if let Some(package) = &package {
+            record_package(&mut tx, id, line_id, package, user_id).await?;
+        }
         if line_count == 0 && open == 0 {
             notify_counted(&mut tx, id, user_id).await?;
         }
@@ -780,6 +875,69 @@ impl StockCountRepo for PgStockCountRepo {
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(CountWrite::Done(detail))
+    }
+
+    async fn scan_package(
+        &self,
+        id: Uuid,
+        scan: NewCountScan,
+        user_id: Uuid,
+        actor: &str,
+    ) -> Result<CountWrite<StockCountScan>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(w) = lock_in(&mut tx, id, CountStatus::Counting).await? {
+            return Ok(retype(w));
+        }
+        let package = match free_package(&mut tx, id, &scan.package_code).await? {
+            Ok(p) => p,
+            Err(r) => return Ok(CountWrite::ScanRejected(r)),
+        };
+        let lines: Vec<(Uuid, i32, bool)> = sqlx::query_as(
+            "SELECT id, line_no, counted_qty_base IS NOT NULL FROM stock_count_lines \
+             WHERE count_id = $1 AND lot_id = $2 \
+             AND ($3::UUID IS NULL OR storage_bin_id = $3) ORDER BY line_no",
+        )
+        .bind(id)
+        .bind(package.lot_id)
+        .bind(scan.storage_bin_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let (line_id, line_no, was_counted) = match lines[..] {
+            [] => return Ok(CountWrite::ScanRejected(CountScanRejection::LotNotListed)),
+            [line] => line,
+            _ => {
+                return Ok(CountWrite::ScanRejected(CountScanRejection::ManyBins(
+                    lines.len() as u64,
+                )));
+            }
+        };
+        record_package(&mut tx, id, line_id, &package, user_id).await?;
+        let counted_qty_base: Decimal = sqlx::query_scalar(
+            "UPDATE stock_count_lines \
+             SET counted_qty_base = COALESCE(counted_qty_base, 0) + $2, counted_at = now(), \
+                 counted_by = $3 WHERE id = $1 RETURNING counted_qty_base",
+        )
+        .bind(line_id)
+        .bind(package.qty_base)
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        if !was_counted && uncounted(&mut tx, id).await? == 0 {
+            notify_counted(&mut tx, id, user_id).await?;
+        }
+
+        let detail = refetch(&mut tx, id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(CountWrite::Done(StockCountScan {
+            detail,
+            line_id,
+            line_no,
+            package_code: package.code,
+            qty_base: package.qty_base,
+            counted_qty_base,
+        }))
     }
 
     async fn post(

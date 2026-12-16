@@ -97,6 +97,16 @@ pub struct StockCountDetail {
     pub lines: Vec<StockCountLineRecord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockCountScan {
+    pub detail: StockCountDetail,
+    pub line_id: Uuid,
+    pub line_no: i32,
+    pub package_code: String,
+    pub qty_base: Decimal,
+    pub counted_qty_base: Decimal,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

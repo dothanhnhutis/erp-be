@@ -24,7 +24,8 @@ use crate::{
             count::{
                 add_stock_count_line_handler, cancel_stock_count_handler,
                 create_stock_count_handler, delete_stock_count_handler, get_stock_count_handler,
-                list_stock_counts_handler, post_stock_count_handler, start_stock_count_handler,
+                list_stock_counts_handler, post_stock_count_handler,
+                scan_stock_count_package_handler, start_stock_count_handler,
                 update_stock_count_handler, update_stock_count_line_handler,
             },
             issue::{
@@ -336,6 +337,7 @@ where
             "/{id}/lines/{line_id}",
             patch(update_stock_count_line_handler),
         )
+        .route("/{id}/scans", post(scan_stock_count_package_handler))
         .route("/{id}/post", post(post_stock_count_handler))
         .route("/{id}/cancel", post(cancel_stock_count_handler))
 }

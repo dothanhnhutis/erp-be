@@ -218,6 +218,7 @@ pub enum VendorLotWrite<T> {
     ItemNotSupplied,
     InUse,
     NoCoa,
+    QcDone(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

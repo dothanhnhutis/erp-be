@@ -1,8 +1,8 @@
 use application::dto::{
     stock::CancelStockDocRequest,
     stock_count::{
-        AddCountLineRequest, CreateStockCountRequest, StockCountListQuery, UpdateCountLineRequest,
-        UpdateStockCountRequest,
+        AddCountLineRequest, CreateStockCountRequest, ScanCountPackageRequest, StockCountListQuery,
+        UpdateCountLineRequest, UpdateStockCountRequest,
     },
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
@@ -118,6 +118,21 @@ pub async fn update_stock_count_line_handler(
         state
             .stock_count_service
             .update_line(granted, &actor, id, line_id, body)
+            .await?,
+    ))
+}
+
+pub async fn scan_stock_count_package_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<StockCountUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ScanCountPackageRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .stock_count_service
+            .scan_package(granted, &actor, id, body)
             .await?,
     ))
 }

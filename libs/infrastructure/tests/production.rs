@@ -8,7 +8,7 @@ use domain::{
         stock_issue::{IssueType, StockIssueDetail},
     },
     repositories::{
-        bom::{BomContent, BomRepo, BomWrite, NewBom, NewBomLine, NewBomPhase},
+        bom::{BomContent, BomPatch, BomRepo, BomWrite, NewBom, NewBomLine, NewBomPhase},
         notification::NotificationDispatchRepo,
         package::{PackagePlan, PackageRepo, PackageWrite},
         production::{CompletionDefaults, ProductionOrderPatch},
@@ -557,6 +557,84 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
         fx.boms.approve(v1, fx.maker, &maker).await.unwrap(),
         BomWrite::SelfApproval
     );
+    assert_eq!(
+        fx.boms
+            .update(
+                v1,
+                BomPatch {
+                    output_qty: Some(dec("200")),
+                    ..Default::default()
+                },
+                &maker
+            )
+            .await
+            .unwrap(),
+        BomWrite::AlreadySubmitted
+    );
+    assert_eq!(
+        fx.boms
+            .replace_content(
+                v1,
+                BomContent {
+                    phases: vec![],
+                    lines: vec![]
+                },
+                &maker
+            )
+            .await
+            .unwrap(),
+        BomWrite::AlreadySubmitted
+    );
+    assert_eq!(
+        fx.boms.delete(v1, &maker).await.unwrap(),
+        BomWrite::AlreadySubmitted
+    );
+    assert_eq!(
+        fx.boms.submit(v1, fx.maker, &maker).await.unwrap(),
+        BomWrite::AlreadySubmitted
+    );
+    let BomWrite::Done(_) = fx
+        .boms
+        .reject(v1, "gửi lại".into(), &checker)
+        .await
+        .unwrap()
+    else {
+        panic!("trả lại v1");
+    };
+    let BomWrite::Done(edited) = fx
+        .boms
+        .update(
+            v1,
+            BomPatch {
+                notes: Some(Some("đã sửa".into())),
+                ..Default::default()
+            },
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("sửa sau khi được trả lại");
+    };
+    assert_eq!(edited.lines.len(), 4);
+    let BomWrite::Done(_) = fx.boms.submit(v1, fx.checker, &checker).await.unwrap() else {
+        panic!("người khác gửi duyệt");
+    };
+    assert_eq!(
+        fx.boms.approve(v1, fx.checker, &checker).await.unwrap(),
+        BomWrite::SelfApproval
+    );
+    let BomWrite::Done(_) = fx
+        .boms
+        .reject(v1, "người lập tự gửi".into(), &checker)
+        .await
+        .unwrap()
+    else {
+        panic!("trả lại lần hai");
+    };
+    let BomWrite::Done(_) = fx.boms.submit(v1, fx.maker, &maker).await.unwrap() else {
+        panic!("gửi duyệt lại");
+    };
     let BomWrite::Done(d) = fx.boms.approve(v1, fx.checker, &checker).await.unwrap() else {
         panic!("duyệt v1");
     };

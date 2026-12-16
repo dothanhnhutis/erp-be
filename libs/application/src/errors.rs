@@ -83,7 +83,7 @@ pub const BOM_CYCLE: &str =
     "Công thức tạo vòng lặp: một thành phần (ở cấp nào đó) lại dùng chính hàng ra";
 pub const BOM_PERIOD_OVERLAP: &str = "Đã có công thức đang dùng của hàng này chồng khoảng hiệu \
      lực; ngưng công thức đó hoặc đổi ngày hiệu lực";
-pub const BOM_SELF_APPROVAL: &str = "Người duyệt công thức phải khác người lập";
+pub const BOM_SELF_APPROVAL: &str = "Người duyệt công thức phải khác người lập và người gửi duyệt";
 pub const BATCH_NO_TAKEN: &str = "Số lô ra đã được dùng (lô có sẵn hoặc lệnh sản xuất khác)";
 
 pub const NUMERIC_OVERFLOW: &str = "Số lượng hoặc số tiền vượt giới hạn cho phép";

@@ -4,23 +4,26 @@ use domain::{
         StockCountCreate, StockCountDelete, StockCountPost, StockCountUpdate, StockCountView, codes,
     },
     repositories::stock_count::{
-        CountLinePatch, CountLineRejection, CountScope, CountScopeRejection, CountWrite,
-        NewCountLine, NewStockCount, StockCountPatch, StockCountRepo,
+        CountLinePatch, CountLineRejection, CountScanRejection, CountScope, CountScopeRejection,
+        CountWrite, NewCountLine, NewCountScan, NewStockCount, StockCountPatch, StockCountRepo,
     },
 };
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{CANCEL_REASON_REQUIRED, bins_counting_error, listed, shortfall_error};
+use super::{
+    CANCEL_REASON_REQUIRED, bins_counting_error, listed, package::normalize_package_code,
+    shortfall_error,
+};
 use crate::{
     authz::{Actor, Granted},
     dto::{
         pagination::Page,
         stock::CancelStockDocRequest,
         stock_count::{
-            AddCountLineRequest, CreateStockCountRequest, StockCountDetailResponse,
-            StockCountListQuery, StockCountResponse, UpdateCountLineRequest,
-            UpdateStockCountRequest,
+            AddCountLineRequest, CreateStockCountRequest, ScanCountPackageRequest,
+            StockCountDetailResponse, StockCountListQuery, StockCountResponse,
+            StockCountScanResponse, UpdateCountLineRequest, UpdateStockCountRequest,
         },
     },
     errors::AppError,
@@ -45,6 +48,11 @@ pub const INVALID_COUNTED_QTY: &str =
     "Số đếm phải từ 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân";
 pub const LOT_NOT_FOUND: &str = "Không tìm thấy lô";
 pub const BIN_NOT_FOUND: &str = "Vị trí không tồn tại";
+pub const PACKAGE_NOT_FOUND: &str = "Không tìm thấy thùng";
+pub const PACKAGE_VOID: &str = "Thùng đã huỷ, không tính vào số đếm được";
+pub const PACKAGE_OTHER_LOT: &str = "Thùng không thuộc lô đã chọn";
+pub const LOT_NOT_LISTED: &str =
+    "Lô của thùng không có trong danh sách đếm tại vị trí này — hãy thêm lô tìm thấy";
 pub const BIN_OUT_OF_SCOPE: &str = "Vị trí nằm ngoài phạm vi của phiếu kiểm kê";
 
 const COUNTED_LIMIT: DecimalLimit = DecimalLimit {
@@ -91,6 +99,21 @@ fn wrong_status(op: Op, status: CountStatus) -> AppError {
     })
 }
 
+fn scan_error(r: CountScanRejection) -> AppError {
+    match r {
+        CountScanRejection::PackageNotFound => AppError::NotFound(PACKAGE_NOT_FOUND.into()),
+        CountScanRejection::PackageVoid => AppError::Validation(PACKAGE_VOID.into()),
+        CountScanRejection::PackageOtherLot => AppError::Validation(PACKAGE_OTHER_LOT.into()),
+        CountScanRejection::LotNotListed => AppError::Validation(LOT_NOT_LISTED.into()),
+        CountScanRejection::AlreadyScanned { by, line_no } => AppError::Conflict(format!(
+            "Thùng này đã được {by} quét, đã tính vào dòng {line_no} — bỏ qua"
+        )),
+        CountScanRejection::ManyBins(n) => AppError::Validation(format!(
+            "Lô của thùng có ở {n} vị trí trong phiếu — hãy quét nhãn vị trí trước"
+        )),
+    }
+}
+
 fn map_write<T>(written: CountWrite<T>, op: Op) -> Result<T, AppError> {
     match written {
         CountWrite::Done(value) => Ok(value),
@@ -113,6 +136,7 @@ fn map_write<T>(written: CountWrite<T>, op: Op) -> Result<T, AppError> {
                 format!("Lô này tại vị trí này đã có ở dòng {no} — hãy nhập số đếm vào dòng đó")
             }
         })),
+        CountWrite::ScanRejected(r) => Err(scan_error(r)),
         CountWrite::NoBins => Err(AppError::Validation(NO_BINS.into())),
         CountWrite::BinsCounting(bins) => Err(match op {
             Op::Start => AppError::Conflict(format!(
@@ -316,6 +340,7 @@ impl<R: StockCountRepo> StockCountService<R> {
             storage_bin_id: req.storage_bin_id,
             counted_qty_base: counted(req.counted_qty_base)?,
             notes: req.notes.as_deref().and_then(normalize_optional_text),
+            package_code: req.package_code.as_deref().map(normalize_package_code),
         };
         let detail = map_write(
             self.repo
@@ -325,6 +350,31 @@ impl<R: StockCountRepo> StockCountService<R> {
         )?;
         tracing::info!(actor = %actor.audit_id(), count_id = %id, "đã thêm dòng kiểm kê");
         Ok(StockCountDetailResponse::new(detail, shows_book(actor)))
+    }
+
+    pub async fn scan_package(
+        &self,
+        _granted: Granted<StockCountUpdate>,
+        actor: &Actor,
+        id: Uuid,
+        req: ScanCountPackageRequest,
+    ) -> Result<StockCountScanResponse, AppError> {
+        let user = user_id(actor)?;
+        let scan = NewCountScan {
+            package_code: normalize_package_code(&req.package_code),
+            storage_bin_id: req.storage_bin_id,
+        };
+        let scanned = map_write(
+            self.repo
+                .scan_package(id, scan, user, &actor.audit_id())
+                .await?,
+            Op::Count,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), count_id = %id, line_id = %scanned.line_id,
+            package_code = %scanned.package_code, "đã quét thùng vào phiếu kiểm kê"
+        );
+        Ok(StockCountScanResponse::new(scanned, shows_book(actor)))
     }
 
     pub async fn post(
@@ -373,7 +423,9 @@ mod tests {
             item::{ItemRef, ItemType},
             purchase_order::UserRef,
             stock::{LotStatus, LotSummary, StockBinRef},
-            stock_count::{StockCountDetail, StockCountLineRecord, StockCountRecord},
+            stock_count::{
+                StockCountDetail, StockCountLineRecord, StockCountRecord, StockCountScan,
+            },
             warehouse::{BinType, ParentRef},
         },
         pagination::{PageRequest, Paged},
@@ -483,6 +535,7 @@ mod tests {
                 CountWrite::WrongStatus(s) => CountWrite::WrongStatus(s),
                 CountWrite::ScopeRejected(r) => CountWrite::ScopeRejected(r),
                 CountWrite::LineRejected(r) => CountWrite::LineRejected(r),
+                CountWrite::ScanRejected(r) => CountWrite::ScanRejected(r),
                 CountWrite::NoBins => CountWrite::NoBins,
                 CountWrite::BinsCounting(b) => CountWrite::BinsCounting(b),
                 CountWrite::Uncounted(n) => CountWrite::Uncounted(n),
@@ -552,6 +605,27 @@ mod tests {
         ) -> Result<CountWrite<StockCountDetail>, RepoError> {
             Ok(self.answer())
         }
+        async fn scan_package(
+            &self,
+            _: Uuid,
+            s: NewCountScan,
+            _: Uuid,
+            _: &str,
+        ) -> Result<CountWrite<StockCountScan>, RepoError> {
+            let detail = match self.answer() {
+                CountWrite::Done(d) => d,
+                CountWrite::ScanRejected(r) => return Ok(CountWrite::ScanRejected(r)),
+                other => panic!("chưa dùng: {other:?}"),
+            };
+            Ok(CountWrite::Done(StockCountScan {
+                line_id: detail.lines[0].id,
+                line_no: 1,
+                package_code: s.package_code,
+                qty_base: "5.000000".parse().unwrap(),
+                counted_qty_base: "13.000000".parse().unwrap(),
+                detail,
+            }))
+        }
         async fn post(
             &self,
             _: Uuid,
@@ -613,6 +687,62 @@ mod tests {
         let line = serde_json::to_value(&full.lines[0]).unwrap();
         assert_eq!(line["system_qty_base"], json!("10"));
         assert_eq!(line["diff_qty_base"], json!("-2"));
+    }
+
+    #[tokio::test]
+    async fn scans_normalize_the_code_and_explain_rejections() {
+        let counter = Actor::user(Uuid::now_v7(), [codes::STOCK_COUNT_UPDATE.to_owned()]);
+        let id = Uuid::now_v7();
+        let request = || ScanCountPackageRequest {
+            package_code: " l1-p01 ".into(),
+            storage_bin_id: None,
+        };
+        let svc = StockCountService::new(FakeCounts {
+            detail: Some(sample_detail()),
+            ..Default::default()
+        });
+        let scanned = svc
+            .scan_package(grant(), &counter, id, request())
+            .await
+            .unwrap();
+        let body = serde_json::to_value(&scanned).unwrap();
+        assert_eq!(body["package_code"], json!("L1-P01"));
+        assert_eq!(body["qty_base"], json!("5"));
+        assert_eq!(body["counted_qty_base"], json!("13"));
+        assert_eq!(body["count"]["lines"][0]["system_qty_base"], json!(null));
+
+        for (rejection, message) in [
+            (
+                CountScanRejection::AlreadyScanned {
+                    by: "kho".into(),
+                    line_no: 2,
+                },
+                "Thùng này đã được kho quét, đã tính vào dòng 2 — bỏ qua",
+            ),
+            (CountScanRejection::PackageNotFound, PACKAGE_NOT_FOUND),
+            (CountScanRejection::PackageVoid, PACKAGE_VOID),
+            (CountScanRejection::PackageOtherLot, PACKAGE_OTHER_LOT),
+            (CountScanRejection::LotNotListed, LOT_NOT_LISTED),
+            (
+                CountScanRejection::ManyBins(2),
+                "Lô của thùng có ở 2 vị trí trong phiếu — hãy quét nhãn vị trí trước",
+            ),
+        ] {
+            let svc = StockCountService::new(FakeCounts {
+                result: Some(CountWrite::ScanRejected(rejection)),
+                ..Default::default()
+            });
+            let err = svc
+                .scan_package(grant(), &counter, id, request())
+                .await
+                .unwrap_err();
+            match err {
+                AppError::Conflict(m) | AppError::NotFound(m) | AppError::Validation(m) => {
+                    assert_eq!(m, message)
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

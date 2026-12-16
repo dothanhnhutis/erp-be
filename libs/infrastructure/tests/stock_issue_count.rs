@@ -4,7 +4,7 @@ use domain::{
         notification::{NotificationEntity, NotificationType},
         stock::{LotStatus, MovementType, QcAction, StockDocStatus},
         stock_adjustment::{AdjustmentReason, StockAdjustmentDetail},
-        stock_count::{CountStatus, StockCountDetail},
+        stock_count::{CountStatus, StockCountDetail, StockCountScan},
         stock_issue::{IssueType, StockIssueDetail},
         stock_opening::StockOpeningDetail,
     },
@@ -16,8 +16,9 @@ use domain::{
             NewStockAdjustment, StockAdjustmentPatch, StockAdjustmentRepo,
         },
         stock_count::{
-            CountLinePatch, CountLineRejection, CountScope, CountScopeRejection, CountWrite,
-            NewCountLine, NewStockCount, StockCountRepo,
+            CountLinePatch, CountLineRejection, CountScanRejection, CountScope,
+            CountScopeRejection, CountWrite, NewCountLine, NewCountScan, NewStockCount,
+            StockCountRepo,
         },
         stock_issue::{
             IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo,
@@ -393,6 +394,63 @@ impl Fx {
         {
             CountWrite::Done(d) => d,
             other => panic!("nhập số đếm: {other:?}"),
+        }
+    }
+}
+
+impl Fx {
+    async fn package(&self, lot: Uuid, seq: i32, qty: &str) -> String {
+        sqlx::query_scalar(
+            "INSERT INTO packages (package_code, lot_id, item_id, seq_no, qty_base, created_by) \
+             SELECT upper(replace(l.lot_code, ' ', '')) || '-T' || $2, l.id, l.item_id, $2, $3, $4 \
+             FROM lots l WHERE l.id = $1 RETURNING package_code",
+        )
+        .bind(lot)
+        .bind(seq)
+        .bind(dec(qty))
+        .bind(self.user)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn scan(
+        &self,
+        count: Uuid,
+        code: &str,
+        bin: Option<Uuid>,
+        user: Uuid,
+    ) -> CountWrite<StockCountScan> {
+        self.counts
+            .scan_package(
+                count,
+                NewCountScan {
+                    package_code: code.to_owned(),
+                    storage_bin_id: bin,
+                },
+                user,
+                &user.to_string(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn counting(&self, bin: Option<Uuid>) -> StockCountDetail {
+        let draft = self
+            .count_draft(CountScope {
+                location_id: self.k1,
+                zone_id: Some(self.nl),
+                storage_bin_id: bin,
+            })
+            .await;
+        match self
+            .counts
+            .start(draft.count.id, self.user, &self.actor)
+            .await
+            .unwrap()
+        {
+            CountWrite::Done(d) => d,
+            other => panic!("bắt đầu đếm: {other:?}"),
         }
     }
 }
@@ -1073,6 +1131,7 @@ async fn count_locks_bins_snapshots_and_posts_differences(pool: PgPool) {
     );
 
     let add = |lot: Uuid, bin: Uuid| NewCountLine {
+        package_code: None,
         lot_id: lot,
         storage_bin_id: bin,
         counted_qty_base: dec("2"),
@@ -1267,4 +1326,198 @@ async fn count_start_waits_for_posting_documents_and_cancel_unlocks(pool: PgPool
         fx.counts.delete(count.count.id, &fx.actor).await.unwrap(),
         CountWrite::WrongStatus(CountStatus::Cancelled)
     ));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_scans_add_up_and_each_package_counts_once(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let lots = fx
+        .opening(&[Seed {
+            item: fx.gly,
+            bin: fx.a01,
+            qty: "100",
+            status: LotStatus::Released,
+            expiry: None,
+        }])
+        .await;
+    let mut codes = Vec::new();
+    for seq in 1..=4 {
+        codes.push(fx.package(lots[0], seq, "25").await);
+    }
+    let other = scalar(
+        &fx.pool,
+        "INSERT INTO users (email, username, status, password_hash) \
+         VALUES ('dem@test.vn', 'dem', 'ACTIVE', 'x') RETURNING id",
+    )
+    .await;
+    let count = fx.counting(Some(fx.a01)).await.count.id;
+
+    let (a, b, c, d) = tokio::join!(
+        fx.scan(count, &codes[0], None, fx.user),
+        fx.scan(count, &codes[1], None, other),
+        fx.scan(count, &codes[2], None, fx.user),
+        fx.scan(count, &codes[3], None, other),
+    );
+    let mut totals: Vec<Decimal> = [a, b, c, d]
+        .into_iter()
+        .map(|w| match w {
+            CountWrite::Done(s) => s.counted_qty_base,
+            other => panic!("quét thùng: {other:?}"),
+        })
+        .collect();
+    totals.sort();
+    assert_eq!(totals, [dec("25"), dec("50"), dec("75"), dec("100")]);
+
+    assert_eq!(
+        fx.scan(count, &codes[1], None, fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::AlreadyScanned {
+            by: "dem".into(),
+            line_no: 1
+        })
+    );
+    let line = fx.counts.find(count).await.unwrap().unwrap().lines[0].clone();
+    assert_eq!(line.counted_qty_base, Some(dec("100")));
+
+    fx.count_line(count, line.id, "0").await;
+    let (x, y) = tokio::join!(
+        fx.scan(count, &codes[0], None, fx.user),
+        fx.scan(count, &codes[0], None, other),
+    );
+    let done = [&x, &y]
+        .iter()
+        .filter(|w| matches!(w, CountWrite::Done(_)))
+        .count();
+    assert_eq!(done, 1, "{x:?} / {y:?}");
+    let line = fx.counts.find(count).await.unwrap().unwrap().lines[0].clone();
+    assert_eq!(line.counted_qty_base, Some(dec("25")));
+
+    let adjusted = fx.count_line(count, line.id, "24").await;
+    assert_eq!(adjusted.lines[0].counted_qty_base, Some(dec("24")));
+    assert!(matches!(
+        fx.scan(count, &codes[0], None, fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::AlreadyScanned { .. })
+    ));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn scans_pick_the_line_by_bin_and_reject_unusable_packages(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let lots = fx
+        .opening(&[
+            Seed {
+                item: fx.gly,
+                bin: fx.a01,
+                qty: "10",
+                status: LotStatus::Released,
+                expiry: None,
+            },
+            Seed {
+                item: fx.gly,
+                bin: fx.k2a,
+                qty: "7",
+                status: LotStatus::Released,
+                expiry: None,
+            },
+        ])
+        .await;
+    let first = fx.package(lots[0], 1, "4").await;
+    let second = fx.package(lots[0], 2, "6").await;
+    let found = fx.package(lots[1], 1, "7").await;
+    let count = fx.counting(None).await;
+    assert_eq!(count.lines.len(), 1);
+    let id = count.count.id;
+
+    assert_eq!(
+        fx.scan(id, "KHONG-CO", None, fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::PackageNotFound)
+    );
+    assert_eq!(
+        fx.scan(id, &found, None, fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::LotNotListed)
+    );
+    assert_eq!(
+        fx.scan(id, &first, Some(fx.a02), fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::LotNotListed)
+    );
+
+    let add = |lot: Uuid, bin: Uuid, package: &str| {
+        let line = NewCountLine {
+            lot_id: lot,
+            storage_bin_id: bin,
+            counted_qty_base: dec("7"),
+            notes: None,
+            package_code: Some(package.to_owned()),
+        };
+        fx.counts.add_line(id, line, fx.user, &fx.actor)
+    };
+    assert_eq!(
+        add(lots[1], fx.a02, &first).await.unwrap(),
+        CountWrite::ScanRejected(CountScanRejection::PackageOtherLot)
+    );
+    let CountWrite::Done(detail) = add(lots[1], fx.a02, &found).await.unwrap() else {
+        panic!("thêm lô tìm thấy từ nhãn thùng");
+    };
+    assert_eq!(detail.lines.len(), 2);
+    assert_eq!(
+        fx.scan(id, &found, None, fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::AlreadyScanned {
+            by: "kho".into(),
+            line_no: 2
+        })
+    );
+
+    let CountWrite::Done(_) = fx
+        .counts
+        .add_line(
+            id,
+            NewCountLine {
+                lot_id: lots[0],
+                storage_bin_id: fx.a02,
+                counted_qty_base: dec("1"),
+                notes: None,
+                package_code: None,
+            },
+            fx.user,
+            &fx.actor,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("thêm lô ở vị trí thứ hai");
+    };
+    assert_eq!(
+        fx.scan(id, &first, None, fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::ManyBins(2))
+    );
+    let CountWrite::Done(scan) = fx.scan(id, &first, Some(fx.a02), fx.user).await else {
+        panic!("quét theo vị trí");
+    };
+    assert_eq!((scan.line_no, scan.counted_qty_base), (3, dec("5")));
+
+    sqlx::query(
+        "UPDATE packages SET status = 'VOID', voided_at = now(), voided_by = $2, \
+         void_reason = 'hỏng' WHERE package_code = $1",
+    )
+    .bind(&second)
+    .bind(fx.user)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fx.scan(id, &second, Some(fx.a01), fx.user).await,
+        CountWrite::ScanRejected(CountScanRejection::PackageVoid)
+    );
+
+    let CountWrite::Done(_) = fx
+        .counts
+        .cancel(id, fx.user, "đếm lại".into(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("huỷ phiếu");
+    };
+    assert_eq!(
+        fx.scan(id, &first, Some(fx.a01), fx.user).await,
+        CountWrite::WrongStatus(CountStatus::Cancelled)
+    );
 }

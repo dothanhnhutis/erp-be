@@ -3,7 +3,9 @@ use domain::{
     entities::{
         notification::{NotificationEntity, NotificationType},
         scheduled_job::vn_date,
-        stock::{LotDetail, LotStatus, QcAction, ReevaluationMethod, ReevaluationResult},
+        stock::{
+            LotDetail, LotStatus, PartialDate, QcAction, ReevaluationMethod, ReevaluationResult,
+        },
         stock_issue::IssueType,
         stock_opening::StockOpeningDetail,
     },
@@ -12,7 +14,7 @@ use domain::{
         scheduled_job::ScheduledJobRepo,
         stock::{
             LotQcWrite, LotReevaluationRepo, LotRepo, LotWrite, NewCoaFile, NewReevaluation,
-            ReevaluationWrite,
+            ReevaluationWrite, VendorLotPatch, VendorLotRepo, VendorLotWrite,
         },
         stock_issue::{IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo},
         stock_opening::{NewOpeningLine, NewStockOpening, OpeningWrite, StockOpeningRepo},
@@ -22,7 +24,10 @@ use infrastructure::{
     repositories::{
         notification::PgNotificationRepo,
         scheduled_job::PgScheduledJobRepo,
-        stock::{issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo},
+        stock::{
+            issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo,
+            vendor_lot::PgVendorLotRepo,
+        },
     },
     seed::system::sync_system,
 };
@@ -550,4 +555,100 @@ async fn rules_are_checked_before_anything_is_written(pool: PgPool) {
             "{sql}: {err}"
         );
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn approved_lots_lock_the_vendor_lot_expiry_and_coa(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let repo = PgVendorLotRepo::new(fx.pool.clone());
+    let coa = |name: &str| NewCoaFile {
+        file_id: Uuid::now_v7(),
+        destination: format!("vendor-lots/{}/coa", fx.vendor_lot),
+        file_name: format!("{name}.pdf"),
+        original_name: format!("{name}.pdf"),
+        mime_type: "application/pdf",
+        size: 10,
+    };
+    let expiry = |date: &str| VendorLotPatch {
+        expiry: Some(Some(PartialDate::parse(date).unwrap())),
+        ..Default::default()
+    };
+    let lot = fx.released_lots(&[("L-01", true)]).await[0];
+    let blocked = || VendorLotWrite::QcDone(vec!["L-01".to_owned()]);
+
+    let VendorLotWrite::Done(_) = repo
+        .attach_coa(fx.vendor_lot, coa("coa-1"), fx.user)
+        .await
+        .unwrap()
+    else {
+        panic!("lô chưa có COA vẫn gắn được");
+    };
+    assert_eq!(
+        repo.attach_coa(fx.vendor_lot, coa("coa-2"), fx.user)
+            .await
+            .unwrap(),
+        blocked()
+    );
+    assert_eq!(
+        repo.remove_coa(fx.vendor_lot, &fx.actor).await.unwrap(),
+        blocked()
+    );
+    for patch in [
+        expiry("2031-01-01"),
+        expiry("2030-01"),
+        VendorLotPatch {
+            expiry: Some(None),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            repo.update(fx.vendor_lot, patch, &fx.actor).await.unwrap(),
+            blocked()
+        );
+    }
+    let VendorLotWrite::Done(same) = repo
+        .update(
+            fx.vendor_lot,
+            VendorLotPatch {
+                notes: Some(Some("kệ trên".into())),
+                ..expiry("2030-01-01")
+            },
+            &fx.actor,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("gửi lại đúng hạn cũ không bị chặn");
+    };
+    assert_eq!(same.notes.as_deref(), Some("kệ trên"));
+    assert_eq!(same.coa.unwrap().original_name, "coa-1.pdf");
+
+    let held = fx
+        .lots
+        .change_status(
+            lot,
+            QcAction::Hold,
+            fx.qc,
+            Some("nhập sai hạn dùng".into()),
+            None,
+            &fx.actor,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(held, LotQcWrite::Done(d) if d.lot.status == LotStatus::Quarantine));
+    let VendorLotWrite::Done(fixed) = repo
+        .update(fx.vendor_lot, expiry("2031-01-01"), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("sửa được khi QC đã giữ lô");
+    };
+    assert_eq!(fixed.expiry.unwrap().to_string(), "2031-01-01");
+    let VendorLotWrite::Done(_) = repo
+        .attach_coa(fx.vendor_lot, coa("coa-2"), fx.user)
+        .await
+        .unwrap()
+    else {
+        panic!("thay được COA khi QC đã giữ lô");
+    };
 }

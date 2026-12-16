@@ -24,6 +24,8 @@ pub const PACKAGE_PLAN_REQUIRED: &str =
 pub const INVALID_PACKAGE_QTY: &str =
     "Lượng mỗi thùng phải lớn hơn 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân";
 pub const PACKAGES_ALREADY_PRINTED: &str = "Đã in nhãn thùng của lô; không chia lại thùng được nữa";
+pub const PACKAGES_ALREADY_COUNTED: &str =
+    "Có thùng của lô đã được quét trong phiếu kiểm kê, không chia lại được";
 pub const LOT_NOT_RECEIVED: &str = "Lô không còn lượng nhập (phiếu tạo ra lô đã huỷ)";
 pub const SCAN_CODE_INVALID: &str = "Mã quét trống hoặc quá dài";
 const SCAN_CODE_MAX_CHARS: usize = 160;
@@ -143,6 +145,9 @@ impl<R: PackageRepo> PackageService<R> {
             PackageWrite::NotFound => return Err(AppError::NotFound(LOT_NOT_FOUND.into())),
             PackageWrite::AlreadyPrinted => {
                 return Err(AppError::Conflict(PACKAGES_ALREADY_PRINTED.into()));
+            }
+            PackageWrite::AlreadyCounted => {
+                return Err(AppError::Conflict(PACKAGES_ALREADY_COUNTED.into()));
             }
             PackageWrite::NotReceived => return Err(AppError::Conflict(LOT_NOT_RECEIVED.into())),
             PackageWrite::TotalMismatch { expected } => {
@@ -273,6 +278,7 @@ mod tests {
                     PackageWrite::Done(()) => PackageWrite::Done(vec![]),
                     PackageWrite::NotFound => PackageWrite::NotFound,
                     PackageWrite::AlreadyPrinted => PackageWrite::AlreadyPrinted,
+                    PackageWrite::AlreadyCounted => PackageWrite::AlreadyCounted,
                     PackageWrite::NotReceived => PackageWrite::NotReceived,
                     PackageWrite::TotalMismatch { expected } => {
                         PackageWrite::TotalMismatch { expected }

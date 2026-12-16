@@ -1,7 +1,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::stock_count::{
-        CountStatus, StockCountDetail, StockCountLineRecord, StockCountRecord,
+        CountStatus, StockCountDetail, StockCountLineRecord, StockCountRecord, StockCountScan,
     },
     pagination::{PageRequest, SortKey, SortOrder},
     repositories::stock_count::{StockCountFilter, StockCountSort},
@@ -95,6 +95,16 @@ pub struct AddCountLineRequest {
     pub counted_qty_base: Decimal,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
+    #[validate(length(min = 1, max = 60, message = "Mã thùng phải từ 1 đến 60 ký tự"))]
+    pub package_code: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ScanCountPackageRequest {
+    #[validate(length(min = 1, max = 60, message = "Mã thùng phải từ 1 đến 60 ký tự"))]
+    pub package_code: String,
+    pub storage_bin_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -207,6 +217,29 @@ impl StockCountDetailResponse {
                 .into_iter()
                 .map(|l| StockCountLineResponse::new(l, show_book))
                 .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct StockCountScanResponse {
+    pub line_id: Uuid,
+    pub line_no: i32,
+    pub package_code: String,
+    pub qty_base: Decimal,
+    pub counted_qty_base: Decimal,
+    pub count: StockCountDetailResponse,
+}
+
+impl StockCountScanResponse {
+    pub fn new(s: StockCountScan, show_book: bool) -> Self {
+        Self {
+            line_id: s.line_id,
+            line_no: s.line_no,
+            package_code: s.package_code,
+            qty_base: s.qty_base.normalize(),
+            counted_qty_base: s.counted_qty_base.normalize(),
+            count: StockCountDetailResponse::new(s.detail, show_book),
         }
     }
 }

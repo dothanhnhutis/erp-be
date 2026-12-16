@@ -359,6 +359,18 @@ impl PackageRepo for PgPackageRepo {
         if printed {
             return Ok(PackageWrite::AlreadyPrinted);
         }
+        let counted: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM stock_count_packages cp \
+             JOIN packages p ON p.id = cp.package_id \
+             WHERE p.lot_id = $1 AND p.status = 'ACTIVE')",
+        )
+        .bind(lot_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        if counted {
+            return Ok(PackageWrite::AlreadyCounted);
+        }
         let received: Decimal = sqlx::query_scalar(
             "SELECT COALESCE(sum(qty_base), 0) FROM inventory_movements \
              WHERE lot_id = $1 AND movement_type IN ('OPENING', 'RECEIPT', 'PRODUCTION_IN')",

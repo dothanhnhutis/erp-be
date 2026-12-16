@@ -17,6 +17,7 @@ pub enum PackageWrite<T> {
     Done(T),
     NotFound,
     AlreadyPrinted,
+    AlreadyCounted,
     NotReceived,
     TotalMismatch { expected: Decimal },
     CannotSplit,

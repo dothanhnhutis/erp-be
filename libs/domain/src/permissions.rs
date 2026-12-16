@@ -114,7 +114,7 @@ define_permissions! {
     BomCreate  => BOM_CREATE  : "Tạo công thức nháp, tạo version mới từ công thức có sẵn";
     BomUpdate  => BOM_UPDATE  : "Sửa công thức nháp (pha, dòng), gửi duyệt";
     BomDelete  => BOM_DELETE  : "Xoá công thức nháp";
-    BomApprove => BOM_APPROVE : "Duyệt / trả lại / ngưng công thức (người duyệt khác người lập); nhận thông báo công thức chờ duyệt";
+    BomApprove => BOM_APPROVE : "Duyệt / trả lại / ngưng công thức (người duyệt khác người lập và người gửi duyệt); nhận thông báo công thức chờ duyệt";
 
     ProductionOrderView     => PRODUCTION_ORDER_VIEW     : "Xem lệnh sản xuất";
     ProductionOrderCreate   => PRODUCTION_ORDER_CREATE   : "Tạo lệnh sản xuất nháp";

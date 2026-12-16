@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         stock::StockShortfall,
-        stock_count::{CountStatus, StockCountDetail, StockCountRecord},
+        stock_count::{CountStatus, StockCountDetail, StockCountRecord, StockCountScan},
     },
     pagination::{PageRequest, Paged, SortField, SortKey, SortOrder},
     repositories::RepoError,
@@ -77,6 +77,13 @@ pub struct NewCountLine {
     pub storage_bin_id: Uuid,
     pub counted_qty_base: Decimal,
     pub notes: Option<String>,
+    pub package_code: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewCountScan {
+    pub package_code: String,
+    pub storage_bin_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -107,6 +114,16 @@ pub enum CountLineRejection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CountScanRejection {
+    PackageNotFound,
+    PackageVoid,
+    PackageOtherLot,
+    AlreadyScanned { by: String, line_no: i32 },
+    LotNotListed,
+    ManyBins(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CountWrite<T> {
     Done(T),
     NotFound,
@@ -114,6 +131,7 @@ pub enum CountWrite<T> {
     WrongStatus(CountStatus),
     ScopeRejected(CountScopeRejection),
     LineRejected(CountLineRejection),
+    ScanRejected(CountScanRejection),
     NoBins,
     BinsCounting(Vec<String>),
     Uncounted(u64),
@@ -174,6 +192,14 @@ pub trait StockCountRepo: Send + Sync {
         user_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<CountWrite<StockCountDetail>, RepoError>> + Send;
+
+    fn scan_package(
+        &self,
+        id: Uuid,
+        scan: NewCountScan,
+        user_id: Uuid,
+        actor: &str,
+    ) -> impl Future<Output = Result<CountWrite<StockCountScan>, RepoError>> + Send;
 
     fn post(
         &self,

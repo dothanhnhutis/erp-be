@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use domain::{
-    entities::stock::{CoaFile, VendorLotRecord},
+    entities::stock::{CoaFile, PartialDate, VendorLotRecord},
     errors::DomainError,
     pagination::{PageRequest, Paged},
     repositories::{
@@ -239,6 +239,40 @@ async fn lock(
         .map_err(map_sqlx_error)
 }
 
+async fn approved_lots(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    expiry_only: bool,
+) -> Result<Vec<String>, RepoError> {
+    sqlx::query_scalar(
+        "SELECT lot_code FROM lots WHERE vendor_lot_id = $1 \
+         AND status IN ('RELEASED', 'RETEST') AND (NOT $2 OR expiry_date IS NULL) \
+         ORDER BY lot_code",
+    )
+    .bind(id)
+    .bind(expiry_only)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_sqlx_error)
+}
+
+async fn expiry_changes(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    expiry: Option<PartialDate>,
+) -> Result<bool, RepoError> {
+    sqlx::query_scalar(
+        "SELECT (expiry_date, expiry_date_precision) IS DISTINCT FROM ($2::DATE, $3::VARCHAR) \
+         FROM vendor_lots WHERE id = $1",
+    )
+    .bind(id)
+    .bind(expiry.map(|d| d.date()))
+    .bind(expiry.map(|d| d.precision().as_str()))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 async fn refetch(
     mut tx: Transaction<'_, Postgres>,
     id: Uuid,
@@ -368,6 +402,14 @@ impl VendorLotRepo for PgVendorLotRepo {
         if lock(&mut tx, id).await?.is_none() {
             return Ok(VendorLotWrite::NotFound);
         }
+        if let Some(expiry) = patch.expiry
+            && expiry_changes(&mut tx, id, expiry).await?
+        {
+            let lots = approved_lots(&mut tx, id, true).await?;
+            if !lots.is_empty() {
+                return Ok(VendorLotWrite::QcDone(lots));
+            }
+        }
         let (manufacturer_set, manufacturer) = change(patch.manufacturer);
         let (mfg_set, mfg) = change(patch.mfg);
         let (expiry_set, expiry) = change(patch.expiry);
@@ -430,6 +472,12 @@ impl VendorLotRepo for PgVendorLotRepo {
         let Some(old) = lock(&mut tx, id).await? else {
             return Ok(VendorLotWrite::NotFound);
         };
+        if old.is_some() {
+            let lots = approved_lots(&mut tx, id, false).await?;
+            if !lots.is_empty() {
+                return Ok(VendorLotWrite::QcDone(lots));
+            }
+        }
         sqlx::query(INSERT_FILE)
             .bind(coa.file_id)
             .bind(&coa.original_name)
@@ -463,6 +511,10 @@ impl VendorLotRepo for PgVendorLotRepo {
             Some(None) => return Ok(VendorLotWrite::NoCoa),
             Some(Some(old)) => old,
         };
+        let lots = approved_lots(&mut tx, id, false).await?;
+        if !lots.is_empty() {
+            return Ok(VendorLotWrite::QcDone(lots));
+        }
         sqlx::query("UPDATE vendor_lots SET coa_file_id = NULL WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)

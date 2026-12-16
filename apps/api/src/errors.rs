@@ -11,7 +11,7 @@ use axum::{
 use domain::errors::DomainError;
 use serde_json::json;
 use thiserror::Error;
-use validator::ValidationErrors;
+use validator::{ValidationError, ValidationErrors, ValidationErrorsKind};
 
 #[derive(Debug, Error)]
 pub enum ApiError {
@@ -83,23 +83,43 @@ impl IntoResponse for ApiError {
 }
 
 fn fields_to_json(errors: &ValidationErrors) -> serde_json::Value {
-    let map: serde_json::Map<_, _> = errors
-        .field_errors()
-        .iter()
-        .map(|(field, errs)| {
-            let msgs: Vec<String> = errs
-                .iter()
-                .map(|e| {
-                    e.message
-                        .as_ref()
-                        .map(|m| m.to_string())
-                        .unwrap_or_else(|| format!("{field} không hợp lệ"))
-                })
-                .collect();
-            (field.to_string(), json!(msgs))
-        })
-        .collect();
+    let mut map = serde_json::Map::new();
+    collect_fields(errors, "", &mut map);
     json!(map)
+}
+
+fn collect_fields(
+    errors: &ValidationErrors,
+    prefix: &str,
+    out: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    for (field, kind) in errors.errors() {
+        let path = if prefix.is_empty() {
+            field.to_string()
+        } else {
+            format!("{prefix}.{field}")
+        };
+        match kind {
+            ValidationErrorsKind::Field(errs) => {
+                let messages: Vec<String> = errs.iter().map(|e| field_message(field, e)).collect();
+                out.insert(path, json!(messages));
+            }
+            ValidationErrorsKind::Struct(nested) => collect_fields(nested, &path, out),
+            ValidationErrorsKind::List(items) => {
+                for (i, nested) in items {
+                    collect_fields(nested, &format!("{path}[{i}]"), out);
+                }
+            }
+        }
+    }
+}
+
+fn field_message(field: &str, error: &ValidationError) -> String {
+    error
+        .message
+        .as_ref()
+        .map(|m| m.to_string())
+        .unwrap_or_else(|| format!("{field} không hợp lệ"))
 }
 
 fn domain_to_response(err: AppError) -> Response {
@@ -127,4 +147,54 @@ fn domain_to_response(err: AppError) -> Response {
         AppError::Conflict(msg) => (StatusCode::CONFLICT, msg),
     };
     (status, Json(json!({ "error": msg }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use validator::Validate;
+
+    use super::*;
+
+    #[derive(Validate)]
+    struct Line {
+        #[validate(length(max = 3, message = "Ghi chú tối đa 3 ký tự"))]
+        notes: String,
+        #[validate(range(min = 1))]
+        count: i32,
+    }
+
+    #[derive(Validate)]
+    struct Body {
+        #[validate(length(min = 1, message = "Vui lòng nhập tên"))]
+        name: String,
+        #[validate(nested)]
+        header: Line,
+        #[validate(nested)]
+        lines: Vec<Line>,
+    }
+
+    fn line(notes: &str, count: i32) -> Line {
+        Line {
+            notes: notes.into(),
+            count,
+        }
+    }
+
+    #[test]
+    fn nested_errors_keep_their_path() {
+        let body = Body {
+            name: String::new(),
+            header: line("dài quá", 1),
+            lines: vec![line("ok", 1), line("dài quá", 0)],
+        };
+        assert_eq!(
+            fields_to_json(&body.validate().unwrap_err()),
+            json!({
+                "name": ["Vui lòng nhập tên"],
+                "header.notes": ["Ghi chú tối đa 3 ký tự"],
+                "lines[1].notes": ["Ghi chú tối đa 3 ký tự"],
+                "lines[1].count": ["count không hợp lệ"],
+            })
+        );
+    }
 }

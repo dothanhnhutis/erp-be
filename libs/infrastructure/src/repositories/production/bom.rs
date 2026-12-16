@@ -340,7 +340,7 @@ struct LockedBom {
     item_id: Uuid,
     production_type: ProductionType,
     status: BomStatus,
-    submitted: bool,
+    submitted_by: Option<Uuid>,
     created_by: Uuid,
     effective_from: NaiveDate,
     effective_to: Option<NaiveDate>,
@@ -350,7 +350,7 @@ type LockedBomRow = (
     Uuid,
     String,
     String,
-    bool,
+    Option<Uuid>,
     Uuid,
     NaiveDate,
     Option<NaiveDate>,
@@ -358,7 +358,7 @@ type LockedBomRow = (
 
 async fn lock_bom(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedBom>, RepoError> {
     let row: Option<LockedBomRow> = sqlx::query_as(
-        "SELECT item_id, production_type, status, submitted_at IS NOT NULL, created_by, \
+        "SELECT item_id, production_type, status, submitted_by, created_by, \
          effective_from, effective_to FROM boms WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -366,12 +366,12 @@ async fn lock_bom(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedBom>
     .await
     .map_err(map_sqlx_error)?;
     row.map(
-        |(item_id, t, status, submitted, created_by, effective_from, effective_to)| {
+        |(item_id, t, status, submitted_by, created_by, effective_from, effective_to)| {
             Ok(LockedBom {
                 item_id,
                 production_type: ProductionType::from_str(&t)?,
                 status: BomStatus::from_str(&status)?,
-                submitted,
+                submitted_by,
                 created_by,
                 effective_from,
                 effective_to,
@@ -389,6 +389,16 @@ async fn lock_draft(
         None => Err(BomWrite::NotFound),
         Some(b) if b.status != BomStatus::Draft => Err(BomWrite::WrongStatus(b.status)),
         Some(b) => Ok(b),
+    })
+}
+
+async fn lock_editable(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Result<LockedBom, BomWrite<()>>, RepoError> {
+    Ok(match lock_draft(conn, id).await? {
+        Ok(b) if b.submitted_by.is_some() => Err(BomWrite::AlreadySubmitted),
+        other => other,
     })
 }
 
@@ -692,7 +702,7 @@ impl BomRepo for PgBomRepo {
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let locked = match lock_draft(&mut tx, id).await? {
+        let locked = match lock_editable(&mut tx, id).await? {
             Ok(b) => b,
             Err(w) => return Ok(retype(w)),
         };
@@ -742,7 +752,7 @@ impl BomRepo for PgBomRepo {
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let locked = match lock_draft(&mut tx, id).await? {
+        let locked = match lock_editable(&mut tx, id).await? {
             Ok(b) => b,
             Err(w) => return Ok(retype(w)),
         };
@@ -758,7 +768,7 @@ impl BomRepo for PgBomRepo {
 
     async fn delete(&self, id: Uuid, actor: &str) -> Result<BomWrite<()>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        if let Err(w) = lock_draft(&mut tx, id).await? {
+        if let Err(w) = lock_editable(&mut tx, id).await? {
             return Ok(w);
         }
         for sql in [
@@ -783,12 +793,8 @@ impl BomRepo for PgBomRepo {
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let locked = match lock_draft(&mut tx, id).await? {
-            Ok(b) => b,
-            Err(w) => return Ok(retype(w)),
-        };
-        if locked.submitted {
-            return Ok(BomWrite::AlreadySubmitted);
+        if let Err(w) = lock_editable(&mut tx, id).await? {
+            return Ok(retype(w));
         }
         let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM bom_lines WHERE bom_id = $1")
             .bind(id)
@@ -842,10 +848,10 @@ impl BomRepo for PgBomRepo {
             Ok(b) => b,
             Err(w) => return Ok(retype(w)),
         };
-        if !locked.submitted {
+        let Some(submitted_by) = locked.submitted_by else {
             return Ok(BomWrite::NotSubmitted);
-        }
-        if locked.created_by == user_id {
+        };
+        if user_id == locked.created_by || user_id == submitted_by {
             return Ok(BomWrite::SelfApproval);
         }
         let overlapping: Vec<(Uuid, NaiveDate)> = sqlx::query_as(
@@ -906,7 +912,7 @@ impl BomRepo for PgBomRepo {
             Ok(b) => b,
             Err(w) => return Ok(retype(w)),
         };
-        if !locked.submitted {
+        if locked.submitted_by.is_none() {
             return Ok(BomWrite::NotSubmitted);
         }
         sqlx::query(
