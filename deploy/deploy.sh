@@ -123,5 +123,18 @@ done
     exit 1
 }
 
+if [ "$tunnel" = quick ] || [ "$tunnel" = named ]; then
+    echo "Chờ địa chỉ công khai trả lời..."
+    reachable=""
+    for _ in $(seq 24); do
+        if curl -fsS -m 10 -o /dev/null "$(setting PUBLIC_URL)/healthz" 2>/dev/null; then
+            reachable=1
+            break
+        fi
+        sleep 10
+    done
+    [ -n "$reachable" ] || echo "Chưa vào được $(setting PUBLIC_URL); thử lại sau vài phút hoặc xem log của tunnel." >&2
+fi
+
 dc ps --format 'table {{.Service}}\t{{.Status}}'
 echo "Địa chỉ: $(setting PUBLIC_URL)"

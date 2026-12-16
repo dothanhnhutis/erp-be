@@ -30,7 +30,9 @@ docker compose exec -T postgres pg_restore -U erp -d erp --clean --if-exists < b
 
 `TUNNEL=quick` dùng địa chỉ tạm `*.trycloudflare.com`. Địa chỉ đổi mỗi khi container tunnel khởi động lại; chạy `deploy.sh --no-pull` để cập nhật `PUBLIC_URL`.
 
-`TUNNEL=named` dùng tên miền cố định:
+Loại tạm không truyền được luồng thông báo trực tiếp, nên số thông báo chỉ tự cập nhật mỗi phút.
+
+`TUNNEL=named` dùng tên miền cố định và có thông báo trực tiếp:
 
 1. Trong Cloudflare Zero Trust, tạo tunnel, thêm public hostname trỏ tới `http://web:8080`.
 2. Đặt `TUNNEL=named`, `TUNNEL_TOKEN=...`, `PUBLIC_URL=https://ten-mien` trong `deploy/.env`.
