@@ -25,6 +25,7 @@ pub const CHK_LOTS_OWN_DATES: &str = "chk_lots_own_dates";
 pub enum ProductionOrderSort {
     OrderNumber,
     PlannedStart,
+    PlannedEnd,
     Status,
     CreatedAt,
     UpdatedAt,
@@ -36,6 +37,7 @@ impl SortField for ProductionOrderSort {
             ProductionOrderSort::Status => SortOrder::Asc,
             ProductionOrderSort::OrderNumber
             | ProductionOrderSort::PlannedStart
+            | ProductionOrderSort::PlannedEnd
             | ProductionOrderSort::CreatedAt
             | ProductionOrderSort::UpdatedAt => SortOrder::Desc,
         }

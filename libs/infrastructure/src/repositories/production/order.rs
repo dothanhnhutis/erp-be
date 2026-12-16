@@ -610,6 +610,7 @@ fn order_order_by(f: &ProductionOrderFilter) -> String {
         |sort| match sort {
             ProductionOrderSort::OrderNumber => ("o.order_number", ""),
             ProductionOrderSort::PlannedStart => ("o.planned_start", ""),
+            ProductionOrderSort::PlannedEnd => ("o.planned_end", ""),
             ProductionOrderSort::Status => (
                 "CASE o.status WHEN 'DRAFT' THEN 0 WHEN 'RELEASED' THEN 1 \
                  WHEN 'IN_PROGRESS' THEN 2 WHEN 'COMPLETED' THEN 3 ELSE 4 END",
