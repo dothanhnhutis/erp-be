@@ -236,6 +236,13 @@ pub struct CancelPurchaseOrderRequest {
     pub reason: String,
 }
 
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ClosePurchaseOrderRequest {
+    #[validate(length(max = 500, message = "Lý do đóng tối đa 500 ký tự"))]
+    pub reason: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct VendorResponse {
     pub id: Uuid,
@@ -379,6 +386,10 @@ pub struct PurchaseOrderResponse {
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
+    pub closed_by: Option<UserRefResponse>,
+    #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
+    pub closed_at: Option<DateTime<Utc>>,
+    pub close_reason: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -409,6 +420,9 @@ impl From<PurchaseOrderRecord> for PurchaseOrderResponse {
             cancelled_by: r.cancelled_by.map(Into::into),
             cancelled_at: r.cancelled_at,
             cancel_reason: r.cancel_reason,
+            closed_by: r.closed_by.map(Into::into),
+            closed_at: r.closed_at,
+            close_reason: r.close_reason,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }

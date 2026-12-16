@@ -60,19 +60,22 @@ impl PgPurchaseOrderRepo {
 const SELECT_PO: &str = "SELECT p.id, p.po_number, p.status, p.order_date, \
      p.expected_delivery_date, p.currency, p.exchange_rate, p.subtotal, p.shipping_fee, \
      p.tax_amount, p.discount_amount, p.total_amount, p.total_amount_vnd, p.notes, \
-     p.confirmed_at, p.cancelled_at, p.cancel_reason, p.created_at, p.updated_at, \
+     p.confirmed_at, p.cancelled_at, p.cancel_reason, p.closed_at, p.close_reason, \
+     p.created_at, p.updated_at, \
      v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name, \
      v.is_active AS vendor_is_active, \
      cu.id AS created_by_id, cu.username AS created_by_username, cu.email AS created_by_email, \
      fu.id AS confirmed_by_id, fu.username AS confirmed_by_username, \
      fu.email AS confirmed_by_email, \
      xu.id AS cancelled_by_id, xu.username AS cancelled_by_username, \
-     xu.email AS cancelled_by_email \
+     xu.email AS cancelled_by_email, \
+     du.id AS closed_by_id, du.username AS closed_by_username, du.email AS closed_by_email \
      FROM purchase_orders p \
      JOIN vendors v ON v.id = p.vendor_id \
      JOIN users cu ON cu.id = p.created_by \
      LEFT JOIN users fu ON fu.id = p.confirmed_by \
-     LEFT JOIN users xu ON xu.id = p.cancelled_by";
+     LEFT JOIN users xu ON xu.id = p.cancelled_by \
+     LEFT JOIN users du ON du.id = p.closed_by";
 
 const SELECT_LINES: &str = r#"
     SELECT l.id, l.po_id, l.line_no, l.uom_id, l.uom_code, l.uom_name, l.conversion_factor,
@@ -135,6 +138,15 @@ const UPDATE_LINE: &str = r#"
     WHERE id = $2 AND po_id = $1
 "#;
 
+const REOPEN: &str = r#"
+    UPDATE purchase_orders po
+    SET status = CASE WHEN t.received THEN 'PARTIALLY_RECEIVED' ELSE 'CONFIRMED' END,
+        closed_by = NULL, closed_at = NULL, close_reason = NULL
+    FROM (SELECT bool_or(received_qty > 0) AS received
+          FROM purchase_order_lines WHERE po_id = $1) t
+    WHERE po.id = $1
+"#;
+
 #[derive(sqlx::FromRow)]
 struct PoRow {
     id: Uuid,
@@ -154,6 +166,8 @@ struct PoRow {
     confirmed_at: Option<DateTime<Utc>>,
     cancelled_at: Option<DateTime<Utc>>,
     cancel_reason: Option<String>,
+    closed_at: Option<DateTime<Utc>>,
+    close_reason: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     vendor_id: Uuid,
@@ -169,6 +183,9 @@ struct PoRow {
     cancelled_by_id: Option<Uuid>,
     cancelled_by_username: Option<String>,
     cancelled_by_email: Option<String>,
+    closed_by_id: Option<Uuid>,
+    closed_by_username: Option<String>,
+    closed_by_email: Option<String>,
 }
 
 fn user_ref(id: Option<Uuid>, username: Option<String>, email: Option<String>) -> Option<UserRef> {
@@ -221,6 +238,9 @@ impl TryFrom<PoRow> for PurchaseOrderRecord {
             ),
             cancelled_at: r.cancelled_at,
             cancel_reason: r.cancel_reason,
+            closed_by: user_ref(r.closed_by_id, r.closed_by_username, r.closed_by_email),
+            closed_at: r.closed_at,
+            close_reason: r.close_reason,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -325,7 +345,8 @@ fn po_order_by(f: &PurchaseOrderFilter) -> String {
             PurchaseOrderSort::ExpectedDeliveryDate => ("p.expected_delivery_date", " NULLS LAST"),
             PurchaseOrderSort::Status => (
                 "CASE p.status WHEN 'DRAFT' THEN 0 WHEN 'CONFIRMED' THEN 1 \
-                 WHEN 'PARTIALLY_RECEIVED' THEN 2 WHEN 'RECEIVED' THEN 3 ELSE 4 END",
+                 WHEN 'PARTIALLY_RECEIVED' THEN 2 WHEN 'RECEIVED' THEN 3 \
+                 WHEN 'CLOSED' THEN 4 ELSE 5 END",
                 "",
             ),
             PurchaseOrderSort::VendorCode => ("v.code", ""),
@@ -878,6 +899,79 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         .await
         .map_err(map_sqlx_error)?;
         notification::enqueue_recall(&mut tx, NotificationEntity::PurchaseOrder, id).await?;
+
+        let detail = refetch(&mut tx, id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(PoWrite::Done(detail))
+    }
+
+    async fn close(
+        &self,
+        id: Uuid,
+        user_id: Uuid,
+        reason: String,
+        actor: &str,
+    ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let Some((status, _)) = lock_order(&mut tx, id).await? else {
+            return Ok(PoWrite::NotFound);
+        };
+        if status != PoStatus::PartiallyReceived {
+            return Ok(PoWrite::WrongStatus(status));
+        }
+        sqlx::query("SELECT id FROM purchase_order_lines WHERE po_id = $1 ORDER BY id FOR UPDATE")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        let drafts: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT gr.gr_number FROM goods_receipts gr \
+             JOIN goods_receipt_lines grl ON grl.gr_id = gr.id \
+             JOIN purchase_order_lines pol ON pol.id = grl.po_line_id \
+             WHERE pol.po_id = $1 AND gr.status = 'DRAFT' ORDER BY gr.gr_number",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        if !drafts.is_empty() {
+            return Ok(PoWrite::DraftReceipts(drafts));
+        }
+
+        sqlx::query(
+            "UPDATE purchase_orders SET status = 'CLOSED', closed_by = $2, closed_at = now(), \
+             close_reason = $3 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(&reason)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        notification::enqueue_recall(&mut tx, NotificationEntity::PurchaseOrder, id).await?;
+
+        let detail = refetch(&mut tx, id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(PoWrite::Done(detail))
+    }
+
+    async fn reopen(
+        &self,
+        id: Uuid,
+        actor: &str,
+    ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let Some((status, _)) = lock_order(&mut tx, id).await? else {
+            return Ok(PoWrite::NotFound);
+        };
+        if status != PoStatus::Closed {
+            return Ok(PoWrite::WrongStatus(status));
+        }
+        sqlx::query(REOPEN)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;

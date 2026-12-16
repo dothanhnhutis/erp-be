@@ -1333,3 +1333,85 @@ async fn posting_creates_packages_per_line_and_cancel_voids_them(pool: PgPool) {
         "{void:?}"
     );
 }
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn short_delivered_order_can_be_closed_and_reopened(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let orders = PgPurchaseOrderRepo::new(fx.pool.clone());
+    let close = async |po: Uuid| {
+        orders
+            .close(po, fx.user, "NCC hết hàng".into(), &fx.actor)
+            .await
+            .unwrap()
+    };
+    let (po, po_number, lines) = fx
+        .po(
+            fx.v1,
+            "VND",
+            "1",
+            "CONFIRMED",
+            &[(fx.gly, fx.kg, "100", "1")],
+        )
+        .await;
+    assert_eq!(close(po).await, PoWrite::WrongStatus(PoStatus::Confirmed));
+    assert_eq!(close(Uuid::now_v7()).await, PoWrite::NotFound);
+
+    let receipt = fx
+        .draft(fx.po_receipt(fx.v1, vec![fx.po_line(lines[0], "60", fx.tt)]))
+        .await;
+    done(fx.post(receipt.receipt.id).await);
+    let pending = fx
+        .draft(fx.po_receipt(fx.v1, vec![fx.po_line(lines[0], "10", fx.tt)]))
+        .await;
+    assert_eq!(
+        close(po).await,
+        PoWrite::DraftReceipts(vec![pending.receipt.gr_number.clone()])
+    );
+    assert!(matches!(
+        fx.repo.delete(pending.receipt.id, &fx.actor).await.unwrap(),
+        GrWrite::Done(())
+    ));
+
+    let PoWrite::Done(closed) = close(po).await else {
+        panic!("đóng phiếu");
+    };
+    assert_eq!(closed.order.status, PoStatus::Closed);
+    assert_eq!(closed.order.close_reason.as_deref(), Some("NCC hết hàng"));
+    assert_eq!(closed.order.closed_by.as_ref().map(|u| u.id), Some(fx.user));
+    assert_eq!(close(po).await, PoWrite::WrongStatus(PoStatus::Closed));
+    assert_eq!(
+        rejected(
+            fx.create(fx.po_receipt(fx.v1, vec![fx.po_line(lines[0], "10", fx.tt)]))
+                .await
+        ),
+        [(
+            1,
+            GrLineRejection::Po {
+                po_number: po_number.clone(),
+                reason: PoRejection::NotOpen(PoStatus::Closed)
+            }
+        )]
+    );
+    assert_eq!(
+        fx.create(fx.prefill(fx.v1, vec![po], fx.k1)).await,
+        GrWrite::OrdersRejected(vec![(po_number, PoRejection::NotOpen(PoStatus::Closed))])
+    );
+
+    let PoWrite::Done(open) = orders.reopen(po, &fx.actor).await.unwrap() else {
+        panic!("mở lại phiếu");
+    };
+    assert_eq!(open.order.status, PoStatus::PartiallyReceived);
+    assert!(open.order.closed_by.is_none() && open.order.close_reason.is_none());
+    assert_eq!(
+        orders.reopen(po, &fx.actor).await.unwrap(),
+        PoWrite::WrongStatus(PoStatus::PartiallyReceived)
+    );
+
+    assert!(matches!(close(po).await, PoWrite::Done(_)));
+    done(fx.cancel(receipt.receipt.id).await);
+    assert_eq!(fx.po_state(po).await, ("CLOSED".into(), vec![dec("0")]));
+    let PoWrite::Done(open) = orders.reopen(po, &fx.actor).await.unwrap() else {
+        panic!("mở lại phiếu chưa nhận");
+    };
+    assert_eq!(open.order.status, PoStatus::Confirmed);
+}

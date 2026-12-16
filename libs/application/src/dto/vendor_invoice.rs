@@ -422,6 +422,12 @@ pub enum MatchIssueResponse {
         invoice_price: Decimal,
         diff_pct: Option<Decimal>,
     },
+    PoPriceVariance {
+        blocking: bool,
+        po_price: Decimal,
+        invoice_price: Decimal,
+        diff_pct: Option<Decimal>,
+    },
     QtyOverOrdered {
         blocking: bool,
         ordered_qty_base: Decimal,
@@ -454,6 +460,16 @@ impl From<MatchIssue> for MatchIssueResponse {
             } => Self::PriceVariance {
                 blocking,
                 gr_price: gr_price.normalize(),
+                invoice_price: invoice_price.normalize(),
+                diff_pct: diff_pct.map(|d| d.normalize()),
+            },
+            MatchIssue::PoPriceVariance {
+                po_price,
+                invoice_price,
+                diff_pct,
+            } => Self::PoPriceVariance {
+                blocking,
+                po_price: po_price.normalize(),
                 invoice_price: invoice_price.normalize(),
                 diff_pct: diff_pct.map(|d| d.normalize()),
             },
@@ -507,6 +523,7 @@ pub struct MatchLineResponse {
     pub qty: Decimal,
     pub unit_price: Decimal,
     pub price_diff_pct: Option<Decimal>,
+    pub po_price_diff_pct: Option<Decimal>,
     pub blocked: bool,
     pub has_variance: bool,
     pub issues: Vec<MatchIssueResponse>,
@@ -528,6 +545,7 @@ impl From<MatchLine> for MatchLineResponse {
             qty: l.qty.normalize(),
             unit_price: l.unit_price.normalize(),
             price_diff_pct: l.price_diff_pct.map(|d| d.normalize()),
+            po_price_diff_pct: l.po_price_diff_pct.map(|d| d.normalize()),
             blocked,
             has_variance,
             issues: l.issues.into_iter().map(Into::into).collect(),

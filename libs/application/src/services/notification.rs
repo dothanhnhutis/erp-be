@@ -533,6 +533,14 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                     "\n- Dòng {}: {} – {} ({})",
                     l.line_no, l.item_code, l.item_name, l.gr_number
                 );
+                if let Some(po_price) = l.po_price.filter(|p| *p != l.invoice_price) {
+                    line.push_str(&format!(
+                        "; giá đơn mua {} → hoá đơn {} /{}",
+                        po_price.normalize(),
+                        l.invoice_price.normalize(),
+                        l.uom_code
+                    ));
+                }
                 if l.gr_price != l.invoice_price {
                     line.push_str(&format!(
                         "; giá phiếu nhập {} → hoá đơn {} /{}",
@@ -559,7 +567,7 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
             }
             (
                 format!(
-                    "Hoá đơn NCC {} lệch so với phiếu nhập – chờ duyệt",
+                    "Hoá đơn NCC {} lệch so với đơn mua / phiếu nhập – chờ duyệt",
                     f.invoice_number
                 ),
                 body,
@@ -1203,6 +1211,7 @@ mod tests {
             item_name: "Glycerin".into(),
             gr_number: "GR2612-0001".into(),
             uom_code: "kg".into(),
+            po_price: Some(Decimal::from(24_000)).filter(|_| no == 1),
             gr_price: Decimal::from(25_000),
             invoice_price: Decimal::from(invoice_price),
             over_ordered: over.map(|(o, i)| (Decimal::from(o), Decimal::from(i))),
@@ -1223,14 +1232,15 @@ mod tests {
         );
         assert_eq!(
             n.title,
-            "Hoá đơn NCC VI2612-0001 lệch so với phiếu nhập – chờ duyệt"
+            "Hoá đơn NCC VI2612-0001 lệch so với đơn mua / phiếu nhập – chờ duyệt"
         );
         assert_eq!(n.severity, Severity::Warning);
         assert!(n.body.contains("NCC: V1 – Hoá chất A"));
         assert!(n.body.contains("Số hoá đơn: 1C26TAA-0000123"));
         assert!(n.body.contains("Tổng tiền: 28080000 VND"));
         assert!(n.body.contains(
-            "- Dòng 1: GLY – Glycerin (GR2612-0001); giá phiếu nhập 25000 → hoá đơn 26000 /kg"
+            "- Dòng 1: GLY – Glycerin (GR2612-0001); giá đơn mua 24000 → hoá đơn 26000 /kg; \
+             giá phiếu nhập 25000 → hoá đơn 26000 /kg"
         ));
         assert!(n.body.contains(
             "- Dòng 2: GLY – Glycerin (GR2612-0001); đã lập hoá đơn 140 / đặt 100 (đơn vị chính)"

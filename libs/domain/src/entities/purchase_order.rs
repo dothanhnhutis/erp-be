@@ -16,6 +16,7 @@ pub enum PoStatus {
     Confirmed,
     PartiallyReceived,
     Received,
+    Closed,
     Cancelled,
 }
 
@@ -26,6 +27,7 @@ impl PoStatus {
             PoStatus::Confirmed => "CONFIRMED",
             PoStatus::PartiallyReceived => "PARTIALLY_RECEIVED",
             PoStatus::Received => "RECEIVED",
+            PoStatus::Closed => "CLOSED",
             PoStatus::Cancelled => "CANCELLED",
         }
     }
@@ -43,6 +45,7 @@ impl std::str::FromStr for PoStatus {
             "CONFIRMED" => Ok(PoStatus::Confirmed),
             "PARTIALLY_RECEIVED" => Ok(PoStatus::PartiallyReceived),
             "RECEIVED" => Ok(PoStatus::Received),
+            "CLOSED" => Ok(PoStatus::Closed),
             "CANCELLED" => Ok(PoStatus::Cancelled),
             other => Err(DomainError::InvalidPoStatus(other.to_owned())),
         }
@@ -79,6 +82,9 @@ pub struct PurchaseOrderRecord {
     pub cancelled_by: Option<UserRef>,
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
+    pub closed_by: Option<UserRef>,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub close_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -136,6 +142,7 @@ mod tests {
             PoStatus::Confirmed,
             PoStatus::PartiallyReceived,
             PoStatus::Received,
+            PoStatus::Closed,
             PoStatus::Cancelled,
         ] {
             assert_eq!(PoStatus::from_str(s.as_str()).unwrap(), s);
@@ -150,6 +157,7 @@ mod tests {
         assert!(PoStatus::Confirmed.is_open());
         assert!(PoStatus::PartiallyReceived.is_open());
         assert!(!PoStatus::Received.is_open());
+        assert!(!PoStatus::Closed.is_open());
         assert!(!PoStatus::Cancelled.is_open());
     }
 }

@@ -197,7 +197,9 @@ fn blocking_reason(issue: &MatchIssue, gr_number: &str) -> Option<String> {
         MatchIssue::OverInvoiced { remaining } => {
             format!("vượt lượng nhận của {gr_number} (còn lập hoá đơn được {remaining})")
         }
-        MatchIssue::PriceVariance { .. } | MatchIssue::QtyOverOrdered { .. } => return None,
+        MatchIssue::PriceVariance { .. }
+        | MatchIssue::PoPriceVariance { .. }
+        | MatchIssue::QtyOverOrdered { .. } => return None,
     })
 }
 
@@ -1380,6 +1382,7 @@ mod tests {
             qty: Decimal::from(100),
             unit_price: Decimal::from(25_000),
             price_diff_pct: None,
+            po_price_diff_pct: None,
             issues,
         }
     }

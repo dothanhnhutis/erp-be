@@ -129,6 +129,7 @@ pub struct PoLineRef {
     pub ordered_qty: Decimal,
     pub ordered_qty_base: Decimal,
     pub received_qty_base: Decimal,
+    pub unit_price: Decimal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

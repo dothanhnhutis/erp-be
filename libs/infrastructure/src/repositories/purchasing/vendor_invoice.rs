@@ -1170,6 +1170,13 @@ async fn build_match(
                     + r.po_line_id
                         .and_then(|p| po_here.get(&p).copied())
                         .unwrap_or_default();
+                if price_exceeds(unit_price, r.unit_price, price_tol) {
+                    issues.push(MatchIssue::PoPriceVariance {
+                        po_price: unit_price.normalize(),
+                        invoice_price: r.unit_price.normalize(),
+                        diff_pct: price_diff_pct(unit_price, r.unit_price),
+                    });
+                }
                 if qty_exceeds(ordered_qty_base, invoiced, qty_tol) {
                     issues.push(MatchIssue::QtyOverOrdered {
                         ordered_qty_base: ordered_qty_base.normalize(),
@@ -1200,6 +1207,9 @@ async fn build_match(
                 gr_rate: r.gr_exchange_rate,
             },
         });
+        let po_price_diff_pct = po_line
+            .as_ref()
+            .and_then(|p| price_diff_pct(p.unit_price, r.unit_price));
         lines.push(MatchLine {
             line_id: r.id,
             line_no: r.line_no,
@@ -1207,6 +1217,7 @@ async fn build_match(
             uom_code: r.uom_code,
             po_line,
             price_diff_pct: price_diff_pct(gr_line.unit_cost, r.unit_price),
+            po_price_diff_pct,
             gr_line,
             gr_currency,
             invoiced_elsewhere_qty: r.invoiced_elsewhere_qty,

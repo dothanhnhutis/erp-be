@@ -273,7 +273,8 @@ const INVOICE_VARIANCE_FACTS: &str = "\
     WHERE inv.id = $1 AND inv.status = 'PENDING_APPROVAL'";
 
 const INVOICE_VARIANCE_LINES: &str = "\
-    SELECT il.line_no, i.code, i.name, g.gr_number, il.uom_code, gl.unit_cost, il.unit_price, \
+    SELECT il.line_no, i.code, i.name, g.gr_number, il.uom_code, pol.unit_price, gl.unit_cost, \
+           il.unit_price, \
            CASE WHEN p.qty_base > pol.ordered_qty_base THEN pol.ordered_qty_base END, \
            CASE WHEN p.qty_base > pol.ordered_qty_base THEN p.qty_base END \
     FROM vendor_invoice_lines il \
@@ -287,7 +288,8 @@ const INVOICE_VARIANCE_LINES: &str = "\
         WHERE xg.po_line_id = gl.po_line_id \
           AND xi.status IN ('PENDING_APPROVAL', 'POSTED')) p ON TRUE \
     WHERE il.invoice_id = $1 AND il.line_type = 'GOODS' \
-      AND (il.unit_price <> gl.unit_cost OR p.qty_base > pol.ordered_qty_base) \
+      AND (il.unit_price <> gl.unit_cost OR il.unit_price <> pol.unit_price \
+           OR p.qty_base > pol.ordered_qty_base) \
     ORDER BY il.line_no";
 
 const ORDER_SUMMARY_FACTS: &str = "\
@@ -454,6 +456,7 @@ async fn invoice_variance(pool: &PgPool, id: Uuid) -> Result<Option<Notification
         String,
         String,
         String,
+        Option<Decimal>,
         Decimal,
         Decimal,
         Option<Decimal>,
@@ -484,6 +487,7 @@ async fn invoice_variance(pool: &PgPool, id: Uuid) -> Result<Option<Notification
                         item_name,
                         gr_number,
                         uom_code,
+                        po_price,
                         gr_price,
                         price,
                         o,
@@ -495,6 +499,7 @@ async fn invoice_variance(pool: &PgPool, id: Uuid) -> Result<Option<Notification
                             item_name,
                             gr_number,
                             uom_code,
+                            po_price,
                             gr_price,
                             invoice_price: price,
                             over_ordered: o.zip(i),

@@ -17,9 +17,10 @@ use crate::{
     dto::{
         pagination::Page,
         purchasing::{
-            CancelPurchaseOrderRequest, CreatePurchaseOrderRequest, MAX_LINES_PER_REQUEST,
-            PoLineRequest, PurchaseOrderDetailResponse, PurchaseOrderListQuery,
-            PurchaseOrderResponse, UpdatePoLineRequest, UpdatePurchaseOrderRequest,
+            CancelPurchaseOrderRequest, ClosePurchaseOrderRequest, CreatePurchaseOrderRequest,
+            MAX_LINES_PER_REQUEST, PoLineRequest, PurchaseOrderDetailResponse,
+            PurchaseOrderListQuery, PurchaseOrderResponse, UpdatePoLineRequest,
+            UpdatePurchaseOrderRequest,
         },
     },
     errors::{AppError, EXPECTED_DATE_BEFORE_ORDER, VND_RATE_MUST_BE_ONE},
@@ -54,6 +55,7 @@ pub const NEGATIVE_TOTAL: &str =
     "Tổng tiền phiếu không được âm (chiết khấu lớn hơn tổng tiền hàng, thuế và phí)";
 pub const HAS_RECEIPTS: &str = "Phiếu đã nhận hàng, không huỷ được";
 pub const CANCEL_REASON_REQUIRED: &str = "Vui lòng nhập lý do huỷ (tối đa 500 ký tự)";
+pub const CLOSE_REASON_REQUIRED: &str = "Vui lòng nhập lý do đóng (tối đa 500 ký tự)";
 pub const OPEN_ORDER_EDITABLE_FIELDS: &str =
     "Phiếu đã xác nhận chỉ sửa được ngày giao dự kiến và ghi chú";
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã xác nhận hãy huỷ";
@@ -93,6 +95,8 @@ enum Op {
     EditLines,
     Confirm,
     Cancel,
+    Close,
+    Reopen,
 }
 
 pub(crate) fn status_label(status: PoStatus) -> &'static str {
@@ -101,6 +105,7 @@ pub(crate) fn status_label(status: PoStatus) -> &'static str {
         PoStatus::Confirmed => "đã xác nhận",
         PoStatus::PartiallyReceived => "đã nhận một phần",
         PoStatus::Received => "đã nhận đủ",
+        PoStatus::Closed => "đã đóng",
         PoStatus::Cancelled => "đã huỷ",
     }
 }
@@ -116,6 +121,10 @@ fn wrong_status(op: Op, status: PoStatus) -> AppError {
         Op::Cancel => format!(
             "Chỉ huỷ được phiếu nháp hoặc đã xác nhận mà chưa nhận hàng (phiếu đang ở trạng thái {label})"
         ),
+        Op::Close => {
+            format!("Chỉ đóng được phiếu đã nhận một phần (phiếu đang ở trạng thái {label})")
+        }
+        Op::Reopen => format!("Chỉ mở lại được phiếu đã đóng (phiếu đang ở trạng thái {label})"),
     })
 }
 
@@ -154,6 +163,10 @@ fn map_write<T>(written: PoWrite<T>, op: Op) -> Result<T, AppError> {
         PoWrite::NoLines => Err(AppError::Validation(NO_LINES.into())),
         PoWrite::NegativeTotal => Err(AppError::Validation(NEGATIVE_TOTAL.into())),
         PoWrite::HasReceipts => Err(AppError::Conflict(HAS_RECEIPTS.into())),
+        PoWrite::DraftReceipts(numbers) => Err(AppError::Conflict(format!(
+            "Còn phiếu nhập nháp của đơn này: {}. Ghi sổ hoặc xoá các phiếu đó trước khi đóng",
+            numbers.join(", ")
+        ))),
     }
 }
 
@@ -453,6 +466,36 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         tracing::info!(actor = %actor.audit_id(), po_id = %id, "đã huỷ phiếu mua hàng");
         Ok(detail.into())
     }
+
+    pub async fn close(
+        &self,
+        _granted: Granted<PurchaseOrderConfirm>,
+        actor: &Actor,
+        id: Uuid,
+        req: ClosePurchaseOrderRequest,
+    ) -> Result<PurchaseOrderDetailResponse, AppError> {
+        let user = user_id(actor)?;
+        let reason = normalize_optional_text(&req.reason)
+            .ok_or_else(|| AppError::Validation(CLOSE_REASON_REQUIRED.into()))?;
+        let detail = map_write(
+            self.repo.close(id, user, reason, &actor.audit_id()).await?,
+            Op::Close,
+        )?;
+        tracing::info!(actor = %actor.audit_id(), po_id = %id, "đã đóng phiếu mua hàng giao thiếu");
+        Ok(detail.into())
+    }
+
+    pub async fn reopen(
+        &self,
+        _granted: Granted<PurchaseOrderConfirm>,
+        actor: &Actor,
+        id: Uuid,
+    ) -> Result<PurchaseOrderDetailResponse, AppError> {
+        user_id(actor)?;
+        let detail = map_write(self.repo.reopen(id, &actor.audit_id()).await?, Op::Reopen)?;
+        tracing::info!(actor = %actor.audit_id(), po_id = %id, "đã mở lại phiếu mua hàng");
+        Ok(detail.into())
+    }
 }
 
 #[cfg(test)]
@@ -490,6 +533,7 @@ mod tests {
                 PoWrite::NoLines => PoWrite::NoLines,
                 PoWrite::NegativeTotal => PoWrite::NegativeTotal,
                 PoWrite::HasReceipts => PoWrite::HasReceipts,
+                PoWrite::DraftReceipts(n) => PoWrite::DraftReceipts(n),
             }
         }
     }
@@ -565,6 +609,23 @@ mod tests {
             _: &str,
         ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
             self.reasons.lock().unwrap().push(reason);
+            Ok(self.answer())
+        }
+        async fn close(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            reason: String,
+            _: &str,
+        ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
+            self.reasons.lock().unwrap().push(reason);
+            Ok(self.answer())
+        }
+        async fn reopen(
+            &self,
+            _: Uuid,
+            _: &str,
+        ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
             Ok(self.answer())
         }
     }
@@ -743,6 +804,40 @@ mod tests {
         assert_eq!(
             patches[1].exchange_rate,
             Some(Decimal::from_str("25400").unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn close_needs_a_reason_and_names_draft_receipts() {
+        let close = async |result, reason: &str| {
+            let svc = PurchaseOrderService::new(FakeOrders {
+                result: Some(result),
+                ..Default::default()
+            });
+            let req = ClosePurchaseOrderRequest {
+                reason: reason.into(),
+            };
+            svc.close(grant(), &user(), Uuid::now_v7(), req)
+                .await
+                .unwrap_err()
+        };
+        assert_eq!(
+            validation(close(PoWrite::NotFound, "  ").await),
+            CLOSE_REASON_REQUIRED
+        );
+        let err = close(
+            PoWrite::DraftReceipts(vec!["GR2612-0001".into(), "GR2612-0002".into()]),
+            "NCC hết hàng",
+        )
+        .await;
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m.contains("GR2612-0001, GR2612-0002")),
+            "{err:?}"
+        );
+        let err = close(PoWrite::WrongStatus(PoStatus::Confirmed), "x").await;
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m.contains("đã xác nhận")),
+            "{err:?}"
         );
     }
 

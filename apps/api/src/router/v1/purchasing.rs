@@ -10,9 +10,10 @@ use crate::{
     handler::purchasing::{
         purchase_order::{
             add_purchase_order_line_handler, cancel_purchase_order_handler,
-            confirm_purchase_order_handler, create_purchase_order_handler,
-            delete_purchase_order_handler, delete_purchase_order_line_handler,
-            get_purchase_order_handler, list_purchase_orders_handler,
+            close_purchase_order_handler, confirm_purchase_order_handler,
+            create_purchase_order_handler, delete_purchase_order_handler,
+            delete_purchase_order_line_handler, get_purchase_order_handler,
+            list_purchase_orders_handler, reopen_purchase_order_handler,
             update_purchase_order_handler, update_purchase_order_line_handler,
         },
         vendor::{
@@ -81,6 +82,8 @@ where
         )
         .route("/{id}/confirm", post(confirm_purchase_order_handler))
         .route("/{id}/cancel", post(cancel_purchase_order_handler))
+        .route("/{id}/close", post(close_purchase_order_handler))
+        .route("/{id}/reopen", post(reopen_purchase_order_handler))
 }
 
 pub fn create_vendor_invoice_routes<S>(state: AppState) -> Router<S>

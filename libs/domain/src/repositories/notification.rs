@@ -106,6 +106,7 @@ pub struct InvoiceVarianceLine {
     pub item_name: String,
     pub gr_number: String,
     pub uom_code: String,
+    pub po_price: Option<Decimal>,
     pub gr_price: Decimal,
     pub invoice_price: Decimal,
     pub over_ordered: Option<(Decimal, Decimal)>,

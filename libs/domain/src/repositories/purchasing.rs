@@ -253,6 +253,7 @@ pub enum PoWrite<T> {
     NoLines,
     NegativeTotal,
     HasReceipts,
+    DraftReceipts(Vec<String>),
 }
 
 pub trait VendorRepo: Send + Sync {
@@ -374,6 +375,20 @@ pub trait PurchaseOrderRepo: Send + Sync {
         id: Uuid,
         user_id: Uuid,
         reason: String,
+        actor: &str,
+    ) -> impl Future<Output = Result<PoWrite<PurchaseOrderDetail>, RepoError>> + Send;
+
+    fn close(
+        &self,
+        id: Uuid,
+        user_id: Uuid,
+        reason: String,
+        actor: &str,
+    ) -> impl Future<Output = Result<PoWrite<PurchaseOrderDetail>, RepoError>> + Send;
+
+    fn reopen(
+        &self,
+        id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<PoWrite<PurchaseOrderDetail>, RepoError>> + Send;
 }

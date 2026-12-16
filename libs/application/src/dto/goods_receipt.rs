@@ -250,6 +250,7 @@ pub struct PoLineRefResponse {
     pub ordered_qty: Decimal,
     pub ordered_qty_base: Decimal,
     pub received_qty_base: Decimal,
+    pub unit_price: Decimal,
 }
 
 impl From<PoLineRef> for PoLineRefResponse {
@@ -262,6 +263,7 @@ impl From<PoLineRef> for PoLineRefResponse {
             ordered_qty: p.ordered_qty.normalize(),
             ordered_qty_base: p.ordered_qty_base.normalize(),
             received_qty_base: p.received_qty_base.normalize(),
+            unit_price: p.unit_price.normalize(),
         }
     }
 }

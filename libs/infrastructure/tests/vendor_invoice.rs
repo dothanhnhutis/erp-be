@@ -12,7 +12,8 @@ use domain::{
     repositories::{
         RepoError,
         goods_receipt::{
-            GoodsReceiptRepo, GrLineTarget, GrWrite, NewGoodsReceipt, NewGrLine, PoPrefill,
+            GoodsReceiptRepo, GrLinePatch, GrLineTarget, GrWrite, NewGoodsReceipt, NewGrLine,
+            PoPrefill,
         },
         lot_cost::{LotCostFilter, LotCostRepo},
         notification::{NotificationDispatchRepo, NotificationFacts},
@@ -1435,4 +1436,85 @@ async fn cancelling_documents_after_cost_change_keeps_value_at_lot_cost(pool: Pg
             ("ISSUE", dec("40")),
         ]
     );
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn receipt_price_edited_away_from_the_order_still_needs_approval(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let po = fx
+        .po(fx.v1, "VND", "1", &[(fx.gly, fx.kg, "100", "10000", "0")])
+        .await;
+    let draft = fx
+        .gr_draft(NewGoodsReceipt {
+            prefill: Some(PoPrefill {
+                po_ids: vec![po],
+                location_id: fx.k1,
+                receiving_bin_ids: Vec::new(),
+            }),
+            ..fx.gr_header(fx.v1)
+        })
+        .await;
+    let edited = fx
+        .receipts
+        .update_line(
+            draft.receipt.id,
+            draft.lines[0].id,
+            GrLinePatch {
+                unit_cost: Some(dec("10500")),
+                ..Default::default()
+            },
+            &fx.actor(),
+        )
+        .await
+        .unwrap();
+    let GrWrite::Done(edited) = edited else {
+        panic!("{edited:?}");
+    };
+    let po_line = edited.lines[0].po_line.as_ref().unwrap();
+    assert_eq!(po_line.unit_price.normalize(), dec("10000"));
+    let gr = fx.gr_post(draft.receipt.id).await;
+
+    let inv = done(
+        fx.create(NewVendorInvoice {
+            prefill_gr_ids: vec![gr.receipt.id],
+            ..fx.invoice(fx.v1, "0000789")
+        })
+        .await,
+    )
+    .invoice
+    .id;
+    let m = fx.repo.match_lines(inv).await.unwrap().unwrap();
+    assert_eq!(
+        m.lines[0].issues,
+        [MatchIssue::PoPriceVariance {
+            po_price: dec("10000"),
+            invoice_price: dec("10500"),
+            diff_pct: Some(dec("5")),
+        }]
+    );
+    assert_eq!(m.lines[0].price_diff_pct, Some(Decimal::ZERO));
+    assert_eq!(m.lines[0].po_price_diff_pct, Some(dec("5")));
+
+    let pending = done(fx.submit(inv, fx.creator, true).await);
+    assert_eq!(pending.invoice.status, InvoiceStatus::PendingApproval);
+    let facts = PgNotificationRepo::new(fx.pool.clone())
+        .facts(
+            NotificationType::VendorInvoiceVariance,
+            NotificationEntity::VendorInvoice,
+            inv,
+        )
+        .await
+        .unwrap();
+    let Some(NotificationFacts::VendorInvoiceVariance(f)) = facts else {
+        panic!("{facts:?}");
+    };
+    assert_eq!(f.lines.len(), 1);
+    assert_eq!(
+        f.lines[0].po_price.map(|p| p.normalize()),
+        Some(dec("10000"))
+    );
+
+    let tolerant = PgVendorInvoiceRepo::new(fx.pool.clone(), 5, 0);
+    let m = tolerant.match_lines(inv).await.unwrap().unwrap();
+    assert_eq!(m.status(), MatchStatus::Matched);
 }

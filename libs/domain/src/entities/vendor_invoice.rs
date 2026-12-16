@@ -117,16 +117,16 @@ impl std::str::FromStr for InvoiceLineType {
     }
 }
 
-pub fn price_exceeds(gr_price: Decimal, invoice_price: Decimal, tolerance_pct: Decimal) -> bool {
-    if gr_price.is_zero() {
+pub fn price_exceeds(agreed: Decimal, invoice_price: Decimal, tolerance_pct: Decimal) -> bool {
+    if agreed.is_zero() {
         return invoice_price > Decimal::ZERO;
     }
-    (invoice_price - gr_price).abs() * Decimal::ONE_HUNDRED > tolerance_pct * gr_price
+    (invoice_price - agreed).abs() * Decimal::ONE_HUNDRED > tolerance_pct * agreed
 }
 
-pub fn price_diff_pct(gr_price: Decimal, invoice_price: Decimal) -> Option<Decimal> {
-    (!gr_price.is_zero())
-        .then(|| ((invoice_price - gr_price) * Decimal::ONE_HUNDRED / gr_price).round_dp(2))
+pub fn price_diff_pct(agreed: Decimal, invoice_price: Decimal) -> Option<Decimal> {
+    (!agreed.is_zero())
+        .then(|| ((invoice_price - agreed) * Decimal::ONE_HUNDRED / agreed).round_dp(2))
 }
 
 pub fn qty_exceeds(ordered_base: Decimal, invoiced_base: Decimal, tolerance_pct: Decimal) -> bool {
@@ -266,6 +266,11 @@ pub enum MatchIssue {
         invoice_price: Decimal,
         diff_pct: Option<Decimal>,
     },
+    PoPriceVariance {
+        po_price: Decimal,
+        invoice_price: Decimal,
+        diff_pct: Option<Decimal>,
+    },
     QtyOverOrdered {
         ordered_qty_base: Decimal,
         invoiced_qty_base: Decimal,
@@ -276,7 +281,9 @@ impl MatchIssue {
     pub fn is_blocking(&self) -> bool {
         !matches!(
             self,
-            MatchIssue::PriceVariance { .. } | MatchIssue::QtyOverOrdered { .. }
+            MatchIssue::PriceVariance { .. }
+                | MatchIssue::PoPriceVariance { .. }
+                | MatchIssue::QtyOverOrdered { .. }
         )
     }
 }
@@ -305,6 +312,7 @@ pub struct MatchLine {
     pub qty: Decimal,
     pub unit_price: Decimal,
     pub price_diff_pct: Option<Decimal>,
+    pub po_price_diff_pct: Option<Decimal>,
     pub issues: Vec<MatchIssue>,
 }
 

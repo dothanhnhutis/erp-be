@@ -1,6 +1,6 @@
 use application::dto::purchasing::{
-    CancelPurchaseOrderRequest, CreatePurchaseOrderRequest, PoLineRequest, PurchaseOrderListQuery,
-    UpdatePoLineRequest, UpdatePurchaseOrderRequest,
+    CancelPurchaseOrderRequest, ClosePurchaseOrderRequest, CreatePurchaseOrderRequest,
+    PoLineRequest, PurchaseOrderListQuery, UpdatePoLineRequest, UpdatePurchaseOrderRequest,
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{
@@ -146,6 +146,35 @@ pub async fn cancel_purchase_order_handler(
         state
             .purchase_order_service
             .cancel(granted, &actor, id, body)
+            .await?,
+    ))
+}
+
+pub async fn close_purchase_order_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<PurchaseOrderConfirm>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ClosePurchaseOrderRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .purchase_order_service
+            .close(granted, &actor, id, body)
+            .await?,
+    ))
+}
+
+pub async fn reopen_purchase_order_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<PurchaseOrderConfirm>,
+    ValidPath(id): ValidPath<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .purchase_order_service
+            .reopen(granted, &actor, id)
             .await?,
     ))
 }

@@ -122,7 +122,7 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
          gl.updated_at, i.requires_qc, \
          pol.id AS po_line_id, pol.po_id, po.po_number, pol.line_no AS po_line_no, \
          pol.ordered_qty AS po_ordered_qty, pol.ordered_qty_base AS po_ordered_qty_base, \
-         pol.received_qty AS po_received_qty, \
+         pol.received_qty AS po_received_qty, pol.unit_price AS po_unit_price, \
          pl.id AS lot_id, pl.lot_code, pl.status AS lot_status, \
          pl.unit_cost_vnd AS lot_unit_cost_vnd, \
          vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.mfg_date, \
@@ -368,6 +368,7 @@ struct LineRow {
     po_ordered_qty: Option<Decimal>,
     po_ordered_qty_base: Option<Decimal>,
     po_received_qty: Option<Decimal>,
+    po_unit_price: Option<Decimal>,
     lot_id: Option<Uuid>,
     lot_code: Option<String>,
     lot_status: Option<String>,
@@ -418,6 +419,7 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
             r.po_ordered_qty,
             r.po_ordered_qty_base,
             r.po_received_qty,
+            r.po_unit_price,
         ) {
             (
                 Some(id),
@@ -427,6 +429,7 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
                 Some(ordered_qty),
                 Some(ordered_qty_base),
                 Some(received_qty_base),
+                Some(unit_price),
             ) => Some(PoLineRef {
                 id,
                 po_id,
@@ -435,6 +438,7 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
                 ordered_qty,
                 ordered_qty_base,
                 received_qty_base,
+                unit_price,
             }),
             _ => None,
         };
