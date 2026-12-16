@@ -205,6 +205,28 @@ pub async fn get_market_lot_handler(
     ))
 }
 
+pub async fn recall_lot_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidPath(id): ValidPath<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(state.lot_service.recall(granted, id).await?))
+}
+
+pub async fn recall_market_lot_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidPath(code): ValidPath<String>,
+    ValidQuery(query): ValidQuery<MarketLotQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .lot_service
+            .market_lot_recall(granted, &code, query)
+            .await?,
+    ))
+}
+
 const REEVALUATION_TEXT_BYTES: usize = 4 * 1024;
 
 pub async fn reevaluate_lot_handler(

@@ -47,7 +47,7 @@ impl PgStockQueryRepo {
 
 const IS_IN: &str = "CASE \
      WHEN m.movement_type IN ('OPENING', 'RECEIPT', 'TRANSFER_IN', 'PRODUCTION_IN', \
-                              'PRODUCTION_RETURN') THEN TRUE \
+                              'PRODUCTION_RETURN', 'CUSTOMER_RETURN') THEN TRUE \
      WHEN m.movement_type = 'ADJUSTMENT' THEN \
          (CASE WHEN m.reverses_movement_id IS NULL THEN m.qty_base ELSE -m.qty_base END) > 0 \
      ELSE FALSE END";
@@ -69,12 +69,13 @@ pub(crate) const DOC_COLUMNS: &str = "CASE WHEN m.opening_line_id IS NOT NULL TH
      WHEN m.count_line_id IS NOT NULL THEN 'COUNT' \
      WHEN m.production_receipt_id IS NOT NULL THEN 'PRODUCTION_RECEIPT' \
      WHEN m.production_return_line_id IS NOT NULL THEN 'PRODUCTION_RETURN' \
+     WHEN m.customer_return_line_id IS NOT NULL THEN 'CUSTOMER_RETURN' \
      WHEN m.cost_adjustment_id IS NOT NULL THEN 'VENDOR_INVOICE' \
      ELSE 'ADJUSTMENT' END AS doc_kind, \
-     COALESCE(so.id, gr.id, st.id, si.id, sc.id, sa.id, prc.id, prt.id, vi.id) AS doc_id, \
+     COALESCE(so.id, gr.id, st.id, si.id, sc.id, sa.id, prc.id, prt.id, crt.id, vi.id) AS doc_id, \
      COALESCE(so.opening_number, gr.gr_number, st.transfer_number, si.issue_number, \
               sc.count_number, sa.adjustment_number, prc.receipt_number, \
-              prt.return_number, vi.invoice_number) AS doc_number, \
+              prt.return_number, crt.return_number, vi.invoice_number) AS doc_number, \
      COALESCE(prc.production_order_id, prt.production_order_id) AS doc_order_id";
 
 static MOVEMENT_COLUMNS: LazyLock<String> = LazyLock::new(|| {
@@ -103,6 +104,8 @@ pub(crate) const DOC_JOINS: &str = "LEFT JOIN stock_opening_lines sol ON sol.id 
      LEFT JOIN production_receipts prc ON prc.id = m.production_receipt_id \
      LEFT JOIN production_return_lines prl ON prl.id = m.production_return_line_id \
      LEFT JOIN production_returns prt ON prt.id = prl.return_id \
+     LEFT JOIN customer_return_lines crl ON crl.id = m.customer_return_line_id \
+     LEFT JOIN customer_returns crt ON crt.id = crl.return_id \
      LEFT JOIN lot_cost_adjustments lca ON lca.id = m.cost_adjustment_id \
      LEFT JOIN vendor_invoices vi ON vi.id = lca.invoice_id";
 

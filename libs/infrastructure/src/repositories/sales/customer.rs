@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use domain::{
     entities::customer::{CustomerAddressRecord, CustomerRecord},
     pagination::{PageRequest, Paged},
@@ -119,6 +121,22 @@ impl From<AddressRow> for CustomerAddressRecord {
             is_default: r.is_default,
         }
     }
+}
+
+pub(crate) async fn fetch_customers(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, CustomerRecord>, RepoError> {
+    let mut qb = QueryBuilder::<Postgres>::new(SELECT_CUSTOMER);
+    qb.push(" WHERE c.id = ANY(")
+        .push_bind(ids.to_vec())
+        .push(")");
+    let rows: Vec<CustomerRow> = qb
+        .build_query_as()
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(rows.into_iter().map(|r| (r.id, r.into())).collect())
 }
 
 fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &CustomerFilter) {

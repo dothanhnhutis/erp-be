@@ -30,6 +30,7 @@ const SAMPLE_GRANTS: &[(&str, &[&str])] = &[(
         "QC",
         "Sản xuất",
         "Kế toán trưởng",
+        "Kinh doanh",
     ],
 )];
 
@@ -71,6 +72,9 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::VENDOR_INVOICE_POST,
             codes::BOM_VIEW,
             codes::PRODUCTION_ORDER_VIEW,
+            codes::CUSTOMER_VIEW,
+            codes::SALES_ORDER_VIEW,
+            codes::CUSTOMER_RETURN_VIEW,
         ],
     },
     SampleRole {
@@ -116,6 +120,13 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::STOCK_ALERT_RECEIVE,
             codes::BOM_VIEW,
             codes::PRODUCTION_ORDER_VIEW,
+            codes::CUSTOMER_VIEW,
+            codes::SALES_ORDER_VIEW,
+            codes::CUSTOMER_RETURN_VIEW,
+            codes::CUSTOMER_RETURN_CREATE,
+            codes::CUSTOMER_RETURN_UPDATE,
+            codes::CUSTOMER_RETURN_DELETE,
+            codes::CUSTOMER_RETURN_POST,
         ],
     },
     SampleRole {
@@ -153,6 +164,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::PRODUCTION_ORDER_VIEW,
             codes::STOCK_ISSUE_VIEW,
             codes::STOCK_ISSUE_WEIGH,
+            codes::CUSTOMER_RETURN_VIEW,
         ],
     },
     SampleRole {
@@ -187,6 +199,30 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::VENDOR_INVOICE_VIEW,
             codes::VENDOR_INVOICE_POST,
             codes::VENDOR_INVOICE_APPROVE,
+            codes::CUSTOMER_VIEW,
+            codes::SALES_ORDER_VIEW,
+            codes::CUSTOMER_RETURN_VIEW,
+        ],
+    },
+    SampleRole {
+        name: "Kinh doanh",
+        description: "Phòng kinh doanh: khách hàng, đơn bán, theo dõi giao hàng",
+        permissions: &[
+            codes::ITEM_VIEW,
+            codes::STOCK_VIEW,
+            codes::STOCK_ISSUE_VIEW,
+            codes::CUSTOMER_VIEW,
+            codes::CUSTOMER_CREATE,
+            codes::CUSTOMER_UPDATE,
+            codes::CUSTOMER_DELETE,
+            codes::SALES_ORDER_VIEW,
+            codes::SALES_ORDER_CREATE,
+            codes::SALES_ORDER_UPDATE,
+            codes::SALES_ORDER_DELETE,
+            codes::SALES_ORDER_CONFIRM,
+            codes::CUSTOMER_RETURN_VIEW,
+            codes::CUSTOMER_RETURN_CREATE,
+            codes::CUSTOMER_RETURN_UPDATE,
         ],
     },
 ];
@@ -426,6 +462,57 @@ const SAMPLE_VENDORS: &[SampleVendor] = &[
     },
 ];
 
+struct SampleCustomer {
+    code: &'static str,
+    name: &'static str,
+    alias: Option<&'static str>,
+    tax_code: Option<&'static str>,
+    address: Option<&'static str>,
+    phone: Option<&'static str>,
+    contact_name: Option<&'static str>,
+    payment_term_days: Option<i32>,
+    addresses: &'static [(&'static str, &'static str)],
+}
+
+const SAMPLE_CUSTOMERS: &[SampleCustomer] = &[
+    SampleCustomer {
+        code: "KH-DAILY01",
+        name: "Công ty TNHH Mỹ phẩm Hoa Sen",
+        alias: Some("Đại lý Hoa Sen"),
+        tax_code: Some("0312345678"),
+        address: Some("45 Nguyễn Trãi, Quận 5, TP.HCM"),
+        phone: Some("028 3923 4567"),
+        contact_name: Some("Phòng mua hàng"),
+        payment_term_days: Some(30),
+        addresses: &[
+            ("Kho chính", "Lô C5, KCN Vĩnh Lộc, TP.HCM"),
+            ("Cửa hàng Quận 5", "45 Nguyễn Trãi, Quận 5, TP.HCM"),
+        ],
+    },
+    SampleCustomer {
+        code: "KH-SPA02",
+        name: "Hệ thống spa Mộc Nhiên",
+        alias: None,
+        tax_code: None,
+        address: Some("18 Trần Phú, Đà Nẵng"),
+        phone: Some("0236 3812 345"),
+        contact_name: None,
+        payment_term_days: Some(15),
+        addresses: &[("Chi nhánh Đà Nẵng", "18 Trần Phú, Đà Nẵng")],
+    },
+    SampleCustomer {
+        code: "KH-LE",
+        name: "Khách lẻ",
+        alias: None,
+        tax_code: None,
+        address: None,
+        phone: None,
+        contact_name: None,
+        payment_term_days: None,
+        addresses: &[],
+    },
+];
+
 struct SamplePoLine {
     item: &'static str,
     uom: &'static str,
@@ -506,7 +593,9 @@ pub async fn reset(pool: &PgPool) -> Result<()> {
         r#"
         TRUNCATE notification_recipients, notifications, notification_preferences,
                  inventory_period_balances, inventory_period_events, inventory_periods,
-                 stock_balances, inventory_movements,
+                 stock_balances, inventory_movements, stock_reservations,
+                 customer_return_lines, customer_returns,
+                 sales_order_lines, sales_orders, customer_addresses, customers,
                  stock_adjustment_lines, stock_adjustments, stock_count_packages,
                  stock_count_lines, stock_counts,
                  stock_issue_lines, stock_issues, stock_transfer_lines, stock_transfers,
@@ -633,6 +722,7 @@ pub async fn seed_fixtures(pool: &PgPool) -> Result<()> {
     let bins = seed_warehouses(&mut tx).await?;
     seed_items(&mut tx).await?;
     seed_vendors(&mut tx).await?;
+    seed_customers(&mut tx).await?;
 
     tx.commit().await?;
     let purchase_orders = seed_purchase_orders(pool).await?;
@@ -642,6 +732,7 @@ pub async fn seed_fixtures(pool: &PgPool) -> Result<()> {
         bins,
         items = SAMPLE_ITEMS.len(),
         vendors = SAMPLE_VENDORS.len(),
+        customers = SAMPLE_CUSTOMERS.len(),
         purchase_orders,
         users_created = created,
         users_total = USER_COUNT,
@@ -837,6 +928,46 @@ async fn seed_vendors(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<
         .bind(&items)
         .execute(&mut **tx)
         .await?;
+    }
+    Ok(())
+}
+
+async fn seed_customers(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
+    for customer in SAMPLE_CUSTOMERS {
+        let created: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            INSERT INTO customers
+                (code, name, alias, tax_code, address, phone, contact_name, payment_term_days)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT ON CONSTRAINT uq_customers_code DO NOTHING
+            RETURNING id
+            "#,
+        )
+        .bind(customer.code)
+        .bind(customer.name)
+        .bind(customer.alias)
+        .bind(customer.tax_code)
+        .bind(customer.address)
+        .bind(customer.phone)
+        .bind(customer.contact_name)
+        .bind(customer.payment_term_days)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(customer_id) = created else {
+            continue;
+        };
+        for (i, (label, address)) in customer.addresses.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO customer_addresses (customer_id, label, address, is_default) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(customer_id)
+            .bind(label)
+            .bind(address)
+            .bind(i == 0)
+            .execute(&mut **tx)
+            .await?;
+        }
     }
     Ok(())
 }

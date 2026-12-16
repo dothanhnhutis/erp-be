@@ -1,4 +1,5 @@
 pub mod bom;
+pub mod customer_return;
 pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;

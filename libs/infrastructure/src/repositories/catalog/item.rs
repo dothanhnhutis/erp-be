@@ -106,6 +106,7 @@ static SELECT_UNIT_FOR_UOM: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+#[derive(Debug, Clone)]
 pub(crate) struct ResolvedUnit {
     pub uom_code: String,
     pub uom_name: String,

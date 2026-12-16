@@ -1,6 +1,7 @@
 pub mod cached_session;
 pub mod currency;
 pub mod customer;
+pub mod customer_return;
 pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;
@@ -12,6 +13,7 @@ pub mod package;
 pub mod password_token;
 pub mod production;
 pub mod purchase_order;
+pub mod recall;
 pub mod role;
 pub mod sales_order;
 pub mod scheduled_job;

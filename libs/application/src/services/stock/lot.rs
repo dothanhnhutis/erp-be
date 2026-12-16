@@ -15,6 +15,7 @@ use crate::{
             MarketLotQuery, MarketLotSummaryResponse,
         },
         pagination::Page,
+        recall::LotRecallResponse,
         stock::{
             LotDatesRequest, LotDetailResponse, LotListQuery, LotQcRequest, LotResponse,
             MarketLotCodeRequest, RetestDateRequest, UpdateLotRequest,
@@ -204,6 +205,35 @@ impl<R: LotRepo> LotService<R> {
             .ok_or_else(|| AppError::NotFound(MARKET_LOT_NOT_FOUND.into()))
     }
 
+    pub async fn recall(
+        &self,
+        _granted: Granted<StockView>,
+        id: Uuid,
+    ) -> Result<LotRecallResponse, AppError> {
+        self.repo
+            .recall(id)
+            .await?
+            .map(Into::into)
+            .ok_or_else(|| AppError::NotFound(LOT_NOT_FOUND.into()))
+    }
+
+    pub async fn market_lot_recall(
+        &self,
+        _granted: Granted<StockView>,
+        code: &str,
+        query: MarketLotQuery,
+    ) -> Result<LotRecallResponse, AppError> {
+        let code = normalize_market_lot_code(code)
+            .ok()
+            .flatten()
+            .ok_or_else(|| AppError::NotFound(MARKET_LOT_NOT_FOUND.into()))?;
+        self.repo
+            .market_lot_recall(&code, query.item_id)
+            .await?
+            .map(Into::into)
+            .ok_or_else(|| AppError::NotFound(MARKET_LOT_NOT_FOUND.into()))
+    }
+
     pub async fn update(
         &self,
         _granted: Granted<LotUpdate>,
@@ -365,6 +395,7 @@ mod tests {
     use domain::{
         entities::{
             lot_trace::{LotTrace, TraceDirection},
+            recall::LotRecall,
             stock::{LotDetail, LotRecord},
         },
         pagination::{PageRequest, Paged},
@@ -481,6 +512,18 @@ mod tests {
             _: &str,
             _: Option<Uuid>,
         ) -> Result<Option<domain::entities::lot_trace::MarketLotDetail>, RepoError> {
+            Ok(None)
+        }
+
+        async fn recall(&self, _: Uuid) -> Result<Option<LotRecall>, RepoError> {
+            Ok(None)
+        }
+
+        async fn market_lot_recall(
+            &self,
+            _: &str,
+            _: Option<Uuid>,
+        ) -> Result<Option<LotRecall>, RepoError> {
             Ok(None)
         }
     }

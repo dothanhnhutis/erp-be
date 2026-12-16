@@ -1,6 +1,7 @@
 pub mod account;
 pub mod auth;
 pub mod avatar;
+pub mod customer_return;
 pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;
@@ -12,6 +13,7 @@ pub mod pagination;
 pub mod password_reset;
 pub mod production;
 pub mod purchasing;
+pub mod recall;
 pub mod role;
 pub mod sales;
 pub mod session;

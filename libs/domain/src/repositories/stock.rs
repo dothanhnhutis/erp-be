@@ -5,6 +5,7 @@ use crate::{
     entities::{
         item::ItemType,
         lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection},
+        recall::LotRecall,
         stock::{
             BalanceRecord, LotDetail, LotRecord, LotReevaluation, LotStatus, MovementRecord,
             MovementType, PartialDate, QcAction, ReevaluationMethod, ReevaluationResult, StockCard,
@@ -398,6 +399,17 @@ pub trait LotRepo: Send + Sync {
         code: &str,
         item_id: Option<Uuid>,
     ) -> impl Future<Output = Result<Option<MarketLotDetail>, RepoError>> + Send;
+
+    fn recall(
+        &self,
+        lot_id: Uuid,
+    ) -> impl Future<Output = Result<Option<LotRecall>, RepoError>> + Send;
+
+    fn market_lot_recall(
+        &self,
+        code: &str,
+        item_id: Option<Uuid>,
+    ) -> impl Future<Output = Result<Option<LotRecall>, RepoError>> + Send;
 }
 
 pub trait VendorLotRepo: Send + Sync {

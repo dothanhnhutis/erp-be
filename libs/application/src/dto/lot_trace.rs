@@ -18,6 +18,7 @@ use crate::dto::{
     pagination::{normalize_search, page_request},
     production::ProductionOrderResponse,
     purchasing::{ItemRefResponse, VendorRefResponse},
+    sales::CustomerRefResponse,
     stock::{StockBinResponse, StockDocResponse, VendorLotRefResponse},
 };
 
@@ -79,6 +80,7 @@ pub struct TraceDistributionResponse {
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub issued_at: DateTime<Utc>,
     pub vendor: Option<VendorRefResponse>,
+    pub customer: Option<CustomerRefResponse>,
     pub counterparty: Option<String>,
     pub qty_base: Decimal,
 }
@@ -90,6 +92,7 @@ impl From<TraceDistribution> for TraceDistributionResponse {
             issue_type: d.issue_type,
             issued_at: d.issued_at,
             vendor: d.vendor.map(Into::into),
+            customer: d.customer.map(Into::into),
             counterparty: d.counterparty,
             qty_base: d.qty_base.normalize(),
         }
@@ -384,6 +387,7 @@ mod tests {
                     issue_type: IssueType::Sale,
                     issued_at: Utc.with_ymd_and_hms(2026, 12, 3, 2, 0, 0).unwrap(),
                     vendor: None,
+                    customer: None,
                     counterparty: Some("Đại lý A".into()),
                     qty_base: Decimal::new(3000, 2),
                 }],

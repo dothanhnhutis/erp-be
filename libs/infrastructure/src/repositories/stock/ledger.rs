@@ -32,6 +32,7 @@ pub(crate) enum Source {
     CountLine,
     ProductionReceipt,
     ProductionReturnLine,
+    CustomerReturnLine,
 }
 
 impl Source {
@@ -45,6 +46,7 @@ impl Source {
             Source::CountLine => "count_line_id",
             Source::ProductionReceipt => "production_receipt_id",
             Source::ProductionReturnLine => "production_return_line_id",
+            Source::CustomerReturnLine => "customer_return_line_id",
         }
     }
 
@@ -58,6 +60,7 @@ impl Source {
             Source::CountLine => ("stock_count_lines", "count_id"),
             Source::ProductionReceipt => ("production_receipts", "id"),
             Source::ProductionReturnLine => ("production_return_lines", "return_id"),
+            Source::CustomerReturnLine => ("customer_return_lines", "return_id"),
         }
     }
 }
@@ -391,12 +394,13 @@ const CORRECT_REVERSED_COST: &str = r#"
     INSERT INTO inventory_movements (movement_type, movement_at, item_id, lot_id,
         storage_bin_id, qty_base, unit_cost_vnd, value_vnd, opening_line_id, gr_line_id,
         transfer_line_id, issue_line_id, count_line_id, adjustment_line_id,
-        production_receipt_id, production_return_line_id, corrects_movement_id, created_by, notes)
+        production_receipt_id, production_return_line_id, customer_return_line_id,
+        corrects_movement_id, created_by, notes)
     SELECT 'COST_ADJUSTMENT', m.movement_at, m.item_id, m.lot_id, m.storage_bin_id, 0,
         l.unit_cost_vnd, round(m.qty_base * (l.unit_cost_vnd - m.unit_cost_vnd), 2),
         m.opening_line_id, m.gr_line_id, m.transfer_line_id, m.issue_line_id, m.count_line_id,
-        m.adjustment_line_id, m.production_receipt_id, m.production_return_line_id, m.id,
-        m.created_by, m.notes
+        m.adjustment_line_id, m.production_receipt_id, m.production_return_line_id,
+        m.customer_return_line_id, m.id, m.created_by, m.notes
     FROM inventory_movements m JOIN lots l ON l.id = m.lot_id
     WHERE m.id = ANY($1)
       AND round(m.qty_base * (l.unit_cost_vnd - m.unit_cost_vnd), 2) <> 0
@@ -459,11 +463,12 @@ pub(crate) async fn reverse_source(
         "INSERT INTO inventory_movements (movement_type, movement_at, item_id, lot_id, \
          storage_bin_id, qty_base, unit_cost_vnd, opening_line_id, gr_line_id, transfer_line_id, \
          issue_line_id, count_line_id, adjustment_line_id, production_receipt_id, \
-         production_return_line_id, reverses_movement_id, created_by, notes) \
+         production_return_line_id, customer_return_line_id, reverses_movement_id, created_by, \
+         notes) \
          SELECT m.movement_type, now(), m.item_id, m.lot_id, m.storage_bin_id, -m.qty_base, \
          m.unit_cost_vnd, m.opening_line_id, m.gr_line_id, m.transfer_line_id, m.issue_line_id, \
          m.count_line_id, m.adjustment_line_id, m.production_receipt_id, \
-         m.production_return_line_id, m.id, ",
+         m.production_return_line_id, m.customer_return_line_id, m.id, ",
     );
     qb.push_bind(user_id).push(", ").push_bind(notes);
     open_movements(&mut qb, source, doc_id);
