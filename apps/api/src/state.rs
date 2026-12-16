@@ -69,7 +69,9 @@ use infrastructure::{
     },
     storage::s3::S3Storage,
 };
+use redis::aio::ConnectionManager;
 use shared::config::{AppConfig, SessionConfig, TokenConfig};
+use sqlx::PgPool;
 
 use crate::notifications::hub::NotificationHub;
 
@@ -123,6 +125,8 @@ pub struct AppState {
     pub notification_service: Arc<NotificationSvc>,
     pub notification_hub: NotificationHub,
     pub shutdown: watch::Receiver<bool>,
+    pub pg_pool: PgPool,
+    pub redis: ConnectionManager,
     pub rate_limiter: RedisRateLimiter,
 }
 
@@ -131,7 +135,14 @@ impl AppState {
         let pg_pool = create_db_pool(&config.db_url)
             .await
             .expect("không kết nối được database");
+        Self::with_pool(config, pg_pool, shutdown).await
+    }
 
+    pub async fn with_pool(
+        config: &AppConfig,
+        pg_pool: PgPool,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
         let redis_conn = init_redis(&config.redis_url)
             .await
             .expect("Failed to connect to Redis");
@@ -305,6 +316,8 @@ impl AppState {
             notification_service,
             notification_hub,
             shutdown,
+            pg_pool,
+            redis: redis_conn,
             rate_limiter,
         }
     }

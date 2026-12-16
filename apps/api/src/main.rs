@@ -1,18 +1,9 @@
-mod errors;
-mod extractors;
-mod handler;
-mod helpers;
-mod middlewares;
-mod notifications;
-mod router;
-mod state;
-
 use shared::config::AppConfig;
 use std::{error::Error, net::SocketAddr};
 use tokio::{net::TcpListener, sync::watch};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::{router::create_routes, state::AppState};
+use erp_api::{router::create_routes, state::AppState};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://admin:secret@localhost:5433/erp-db
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Định dạng
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Postgres kèm pg_partman
+        run: |
+          docker build -t erp-postgres .
+          docker run -d --name erp-pg -p 5433:5432 \
+            -e POSTGRES_USER=admin -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=erp-db \
+            erp-postgres -c max_connections=300 -c fsync=off
+          for _ in $(seq 60); do
+            docker exec erp-pg pg_isready -h 127.0.0.1 -U admin -d erp-db && exit 0
+            sleep 1
+          done
+          docker logs erp-pg
+          exit 1
+      - name: Test
+        run: cargo test --workspace --locked

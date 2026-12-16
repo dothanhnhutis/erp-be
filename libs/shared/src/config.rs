@@ -1,7 +1,7 @@
 use chrono::{Duration, NaiveTime};
 use ipnet::IpNet;
 use jsonwebtoken::{DecodingKey, EncodingKey};
-use std::{env, fmt, net::IpAddr, num::ParseIntError, str::FromStr};
+use std::{env, fmt, net::IpAddr, str::FromStr};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +13,11 @@ pub enum AppEnv {
 
 impl AppEnv {
     pub fn from_env() -> Result<Self, ConfigError> {
-        let raw = optional("APP_ENV", "dev")?;
+        Self::from_lookup(&env_lookup)
+    }
+
+    fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let raw = Lookup(get).opt("APP_ENV").unwrap_or_else(|| "dev".into());
         raw.parse().map_err(|_| ConfigError::InvalidValue {
             key: "APP_ENV",
             value: raw,
@@ -92,12 +96,10 @@ pub enum ConfigError {
     #[error("`{key}={value}` chưa được hỗ trợ")]
     Unsupported { key: &'static str, value: String },
 
-    #[error("invalid value for `{key}`: {value:?}")]
-    InvalidNumber {
+    #[error("cấu hình không an toàn: `{key}` {reason}")]
+    Insecure {
         key: &'static str,
-        value: String,
-        #[source]
-        source: ParseIntError,
+        reason: &'static str,
     },
 }
 
@@ -110,30 +112,14 @@ pub fn required(key: &'static str) -> Result<String, ConfigError> {
 
 pub const DATABASE_URL: &str = "DATABASE_URL";
 
+const MIN_JWT_SECRET_BYTES: usize = 32;
+
 pub fn database_url() -> Result<String, ConfigError> {
     required(DATABASE_URL)
 }
 
-pub fn optional(key: &'static str, default: &str) -> Result<String, ConfigError> {
-    match env::var(key) {
-        Ok(v) => Ok(v),
-        Err(env::VarError::NotPresent) => Ok(default.to_owned()),
-        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::NotUnicode(key)),
-    }
-}
-
-fn optional_u32(key: &'static str, default: u32) -> Result<u32, ConfigError> {
-    let raw = optional(key, &default.to_string())?;
-    raw.trim()
-        .parse::<u32>()
-        .map_err(|source| ConfigError::InvalidNumber {
-            key,
-            value: raw.clone(),
-            source,
-        })
-}
-
-fn percent(value: u32, key: &'static str) -> Result<u32, ConfigError> {
+fn percent(env: &Lookup<'_>, key: &'static str) -> Result<u32, ConfigError> {
+    let value: u32 = env.parse_or(key, 0)?;
     if value > 100 {
         return Err(ConfigError::InvalidValue {
             key,
@@ -191,107 +177,67 @@ pub fn parse_trusted_proxies(raw: &str) -> Result<Vec<IpNet>, ConfigError> {
 
 impl AppConfig {
     pub fn from_env() -> Result<Self, ConfigError> {
-        let port_raw = optional("SERVER_PORT", "4000")?;
-        let port = port_raw
-            .parse::<u16>()
-            .map_err(|source| ConfigError::InvalidNumber {
-                key: "SERVER_PORT",
-                value: port_raw.clone(),
-                source,
-            })?;
+        Self::from_lookup(&env_lookup)
+    }
 
-        let cookie_secure_raw = optional("COOKIE_SECURE", "0")?;
-        let cookie_secure = cookie_secure_raw == "1" || cookie_secure_raw == "true";
-
-        let access_token_ttl_secs_raw = optional("ACCESS_TOKEN_TTL_SECS", "900")?;
-        let access_token_ttl_secs = access_token_ttl_secs_raw.parse::<i64>().map_err(|source| {
-            ConfigError::InvalidNumber {
-                key: "ACCESS_TOKEN_TTL_SECS",
-                value: access_token_ttl_secs_raw.clone(),
-                source,
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let env = Lookup(get);
+        let app_env = AppEnv::from_lookup(get)?;
+        let cookie_secure = matches!(env.opt("COOKIE_SECURE").as_deref(), Some("1" | "true"));
+        let jwt_secret = env.req("JWT_SECRET")?;
+        if app_env.is_production() {
+            if !cookie_secure {
+                return Err(ConfigError::Insecure {
+                    key: "COOKIE_SECURE",
+                    reason: "phải là 1 khi APP_ENV=production",
+                });
             }
-        })?;
-
-        let refresh_token_ttl_secs_raw = optional("REFRESH_TOKEN_TTL_SECS", "900")?;
-        let refresh_token_ttl_secs =
-            refresh_token_ttl_secs_raw
-                .parse::<i64>()
-                .map_err(|source| ConfigError::InvalidNumber {
-                    key: "REFRESH_TOKEN_TTL_SECS",
-                    value: refresh_token_ttl_secs_raw.clone(),
-                    source,
-                })?;
-
-        let max_refresh_token_ttl_secs_raw = optional("MAX_REFRESH_TOKEN_TTL_SECS", "900")?;
-        let max_refresh_token_ttl_secs =
-            max_refresh_token_ttl_secs_raw
-                .parse::<i64>()
-                .map_err(|source| ConfigError::InvalidNumber {
-                    key: "MAX_REFRESH_TOKEN_TTL_SECS",
-                    value: max_refresh_token_ttl_secs_raw.clone(),
-                    source,
-                })?;
-
-        let session_cache_ttl_secs_raw = required("SESSION_CACHE_TTL_SECS")?;
-        let session_cache_ttl_secs =
-            session_cache_ttl_secs_raw
-                .parse::<i64>()
-                .map_err(|source| ConfigError::InvalidNumber {
-                    key: "SESSION_CACHE_TTL_SECS",
-                    value: session_cache_ttl_secs_raw.clone(),
-                    source,
-                })?;
-        let session_db_sync_secs_raw = required("SESSION_DB_SYNC_SECS")?;
-        let session_db_sync_secs = session_db_sync_secs_raw.parse::<i64>().map_err(|source| {
-            ConfigError::InvalidNumber {
-                key: "SESSION_DB_SYNC_SECS",
-                value: session_db_sync_secs_raw.clone(),
-                source,
+            if jwt_secret.len() < MIN_JWT_SECRET_BYTES {
+                return Err(ConfigError::Insecure {
+                    key: "JWT_SECRET",
+                    reason: "phải dài ít nhất 32 byte khi APP_ENV=production",
+                });
             }
-        })?;
-
-        let jwt_secret: String = required("JWT_SECRET")?;
-
+        }
         Ok(Self {
-            app_env: AppEnv::from_env()?,
-            host: optional("SERVER_HOST", "0.0.0.0")?,
-            port,
-            log_filter: optional(
-                "LOG_FILTER",
-                "info,erp_api=debug,tower_http=debug,sqlx=warn",
-            )?,
-            access_token_name: required("ACCESS_TOKEN_NAME")?,
-            access_token_ttl_secs,
-            refresh_token_name: required("REFRESH_TOKEN_NAME")?,
-            refresh_token_ttl_secs,
-            max_refresh_token_ttl_secs,
+            app_env,
+            host: env
+                .opt("SERVER_HOST")
+                .unwrap_or_else(|| "0.0.0.0".to_owned()),
+            port: env.parse_or("SERVER_PORT", 4000)?,
+            log_filter: env
+                .opt("LOG_FILTER")
+                .unwrap_or_else(|| "info,erp_api=debug,tower_http=debug,sqlx=warn".to_owned()),
+            access_token_name: env.req("ACCESS_TOKEN_NAME")?,
+            access_token_ttl_secs: env.parse_or("ACCESS_TOKEN_TTL_SECS", 900)?,
+            refresh_token_name: env.req("REFRESH_TOKEN_NAME")?,
+            refresh_token_ttl_secs: env.parse_or("REFRESH_TOKEN_TTL_SECS", 900)?,
+            max_refresh_token_ttl_secs: env.parse_or("MAX_REFRESH_TOKEN_TTL_SECS", 900)?,
             jwt_enc: EncodingKey::from_secret(jwt_secret.as_bytes()),
             jwt_dec: DecodingKey::from_secret(jwt_secret.as_bytes()),
-            session_cache_ttl_secs,
-            session_db_sync_secs,
-            cookie_domain: optional("COOKIE_DOMAIN", "").ok(),
+            session_cache_ttl_secs: env.parse_req("SESSION_CACHE_TTL_SECS")?,
+            session_db_sync_secs: env.parse_req("SESSION_DB_SYNC_SECS")?,
+            cookie_domain: env.opt("COOKIE_DOMAIN"),
             cookie_secure,
-            rate_limit_user_per_min: optional_u32("RATE_LIMIT_USER_PER_MIN", 600)?,
-            rate_limit_anon_per_min: optional_u32("RATE_LIMIT_ANON_PER_MIN", 120)?,
-            trusted_proxies: parse_trusted_proxies(&optional("TRUSTED_PROXIES", "")?)?,
-            cors_allowed_origins: parse_cors_origins(&optional("CORS_ALLOWED_ORIGINS", "")?)?,
-            storage: StorageConfig::from_env()?,
-            avatar_delete_delay_secs: optional_u32("AVATAR_DELETE_DELAY_SECS", 3600)?,
-            gr_over_receipt_pct: percent(
-                optional_u32("GR_OVER_RECEIPT_PCT", 0)?,
-                "GR_OVER_RECEIPT_PCT",
+            rate_limit_user_per_min: env.parse_or("RATE_LIMIT_USER_PER_MIN", 600)?,
+            rate_limit_anon_per_min: env.parse_or("RATE_LIMIT_ANON_PER_MIN", 120)?,
+            trusted_proxies: parse_trusted_proxies(
+                &env.opt("TRUSTED_PROXIES").unwrap_or_default(),
             )?,
+            cors_allowed_origins: parse_cors_origins(
+                &env.opt("CORS_ALLOWED_ORIGINS").unwrap_or_default(),
+            )?,
+            storage: StorageConfig::from_lookup(get)?,
+            avatar_delete_delay_secs: env.parse_or("AVATAR_DELETE_DELAY_SECS", 3600)?,
+            gr_over_receipt_pct: percent(&env, "GR_OVER_RECEIPT_PCT")?,
             vendor_invoice_price_tolerance_pct: percent(
-                optional_u32("VENDOR_INVOICE_PRICE_TOLERANCE_PCT", 0)?,
+                &env,
                 "VENDOR_INVOICE_PRICE_TOLERANCE_PCT",
             )?,
-            vendor_invoice_qty_tolerance_pct: percent(
-                optional_u32("VENDOR_INVOICE_QTY_TOLERANCE_PCT", 0)?,
-                "VENDOR_INVOICE_QTY_TOLERANCE_PCT",
-            )?,
-            stock_alerts: StockAlertConfig::from_lookup(&env_lookup)?,
-            db_url: database_url()?,
-            redis_url: required("REDIS_URL")?,
+            vendor_invoice_qty_tolerance_pct: percent(&env, "VENDOR_INVOICE_QTY_TOLERANCE_PCT")?,
+            stock_alerts: StockAlertConfig::from_lookup(get)?,
+            db_url: env.req(DATABASE_URL)?,
+            redis_url: env.req("REDIS_URL")?,
         })
     }
 }
@@ -341,6 +287,13 @@ impl Lookup<'_> {
 
     fn req(&self, key: &'static str) -> Result<String, ConfigError> {
         self.opt(key).ok_or(ConfigError::Missing(key))
+    }
+
+    fn parse_req<T: FromStr>(&self, key: &'static str) -> Result<T, ConfigError> {
+        let value = self.req(key)?;
+        value
+            .parse()
+            .map_err(|_| ConfigError::InvalidValue { key, value })
     }
 
     fn parse_or<T: FromStr>(&self, key: &'static str, default: T) -> Result<T, ConfigError> {
@@ -952,5 +905,54 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    const APP_OK: [(&str, &str); 14] = [
+        ("APP_ENV", "production"),
+        ("COOKIE_SECURE", "1"),
+        ("JWT_SECRET", "0123456789abcdef0123456789abcdef"),
+        ("ACCESS_TOKEN_NAME", "access_token"),
+        ("REFRESH_TOKEN_NAME", "refresh_token"),
+        ("SESSION_CACHE_TTL_SECS", "60"),
+        ("SESSION_DB_SYNC_SECS", "60"),
+        ("DATABASE_URL", "postgres://localhost/erp"),
+        ("REDIS_URL", "redis://localhost"),
+        STORAGE_OK[0],
+        STORAGE_OK[1],
+        STORAGE_OK[2],
+        STORAGE_OK[3],
+        STORAGE_OK[4],
+    ];
+
+    fn app(changes: &[(&str, &str)]) -> Result<AppConfig, ConfigError> {
+        let mut pairs = APP_OK.to_vec();
+        pairs.extend(changes);
+        AppConfig::from_lookup(&lookup(&pairs))
+    }
+
+    #[test]
+    fn production_rejects_insecure_cookie_and_short_jwt_secret() {
+        assert!(app(&[]).unwrap().cookie_secure);
+        for (key, value) in [
+            ("COOKIE_SECURE", "0"),
+            ("COOKIE_SECURE", ""),
+            ("JWT_SECRET", "0123456789abcdef0123456789abcde"),
+        ] {
+            assert!(
+                matches!(app(&[(key, value)]), Err(ConfigError::Insecure { key: k, .. }) if k == key),
+                "{key}={value}"
+            );
+            assert!(app(&[("APP_ENV", "dev"), (key, value)]).is_ok());
+        }
+    }
+
+    #[test]
+    fn percent_settings_stop_at_one_hundred() {
+        let pct = |v: &str| {
+            app(&[("VENDOR_INVOICE_PRICE_TOLERANCE_PCT", v)])
+                .map(|c| c.vendor_invoice_price_tolerance_pct)
+        };
+        assert_eq!(pct("100").unwrap(), 100);
+        assert!(pct("101").is_err() && pct("-1").is_err());
     }
 }

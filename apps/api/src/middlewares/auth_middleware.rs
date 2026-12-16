@@ -3,11 +3,11 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 
-use crate::AppState;
 use crate::errors::ApiError;
 use crate::extractors::jwt::Authentication;
 use crate::extractors::session::UserSession;
 use crate::extractors::user::Me;
+use crate::state::AppState;
 
 pub async fn require_auth(
     State(state): State<AppState>,

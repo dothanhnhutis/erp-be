@@ -1768,6 +1768,7 @@ dependencies = [
  "futures-lite",
  "infrastructure",
  "ipnet",
+ "redis",
  "serde",
  "serde_json",
  "shared",
