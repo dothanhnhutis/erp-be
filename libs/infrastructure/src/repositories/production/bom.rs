@@ -855,6 +855,7 @@ impl BomRepo for PgBomRepo {
     async fn approve(
         &self,
         id: Uuid,
+        revision: i32,
         user_id: Uuid,
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
@@ -872,6 +873,9 @@ impl BomRepo for PgBomRepo {
             Ok(b) => b,
             Err(w) => return Ok(retype(w)),
         };
+        if locked.revision != revision {
+            return Ok(BomWrite::Stale);
+        }
         let Some(submitted_by) = locked.submitted_by else {
             return Ok(BomWrite::NotSubmitted);
         };

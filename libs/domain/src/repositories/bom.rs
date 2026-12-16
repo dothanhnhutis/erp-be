@@ -167,6 +167,7 @@ pub trait BomRepo: Send + Sync {
     fn approve(
         &self,
         id: Uuid,
+        revision: i32,
         user_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<BomWrite<BomDetail>, RepoError>> + Send;

@@ -12,8 +12,9 @@ use crate::{
     dto::{
         pagination::Page,
         production::{
-            BomContentRequest, BomDetailResponse, BomLineRequest, BomListQuery, BomPhaseRequest,
-            BomResponse, CopyBomRequest, CreateBomRequest, ReasonRequest, UpdateBomRequest,
+            ApproveBomRequest, BomContentRequest, BomDetailResponse, BomLineRequest, BomListQuery,
+            BomPhaseRequest, BomResponse, CopyBomRequest, CreateBomRequest, ReasonRequest,
+            UpdateBomRequest,
         },
         purchasing::MAX_LINES_PER_REQUEST,
     },
@@ -385,10 +386,13 @@ impl<R: BomRepo> BomService<R> {
         _granted: Granted<BomApprove>,
         actor: &Actor,
         id: Uuid,
+        req: ApproveBomRequest,
     ) -> Result<BomDetailResponse, AppError> {
         let user = user_id(actor)?;
         let detail = map_write(
-            self.repo.approve(id, user, &actor.audit_id()).await?,
+            self.repo
+                .approve(id, req.revision, user, &actor.audit_id())
+                .await?,
             Op::Approve,
         )?;
         tracing::info!(actor = %actor.audit_id(), bom_id = %id, "đã duyệt công thức");
@@ -533,6 +537,7 @@ mod tests {
         async fn approve(
             &self,
             _: Uuid,
+            _: i32,
             _: Uuid,
             _: &str,
         ) -> Result<BomWrite<BomDetail>, RepoError> {
@@ -672,8 +677,12 @@ mod tests {
              bán thành phẩm"
         );
         assert!(matches!(
-            with(BomWrite::SelfApproval).approve(grant(), &actor, id).await,
+            with(BomWrite::SelfApproval).approve(grant(), &actor, id, ApproveBomRequest { revision: 1 }).await,
             Err(AppError::Conflict(m)) if m == BOM_SELF_APPROVAL
+        ));
+        assert!(matches!(
+            with(BomWrite::Stale).approve(grant(), &actor, id, ApproveBomRequest { revision: 1 }).await,
+            Err(AppError::Stale(m)) if m == BOM_STALE
         ));
         let content = serde_json::from_value(json!({
             "revision": 3,

@@ -180,6 +180,10 @@ impl Fx {
         }
     }
 
+    async fn revision(&self, bom: Uuid) -> i32 {
+        self.boms.find(bom).await.unwrap().unwrap().bom.revision
+    }
+
     fn actor(user: Uuid) -> String {
         user.to_string()
     }
@@ -314,7 +318,12 @@ impl Fx {
         };
         let BomWrite::Done(d) = self
             .boms
-            .approve(id, self.checker, &Self::actor(self.checker))
+            .approve(
+                id,
+                self.revision(id).await,
+                self.checker,
+                &Self::actor(self.checker),
+            )
             .await
             .unwrap()
         else {
@@ -534,7 +543,10 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     assert!(!v1.lines[0].is_stock_tracked);
     let v1 = v1.bom.id;
     assert_eq!(
-        fx.boms.approve(v1, fx.checker, &checker).await.unwrap(),
+        fx.boms
+            .approve(v1, fx.revision(v1).await, fx.checker, &checker)
+            .await
+            .unwrap(),
         BomWrite::NotSubmitted
     );
     let BomWrite::Done(_) = fx.boms.submit(v1, fx.maker, &maker).await.unwrap() else {
@@ -554,7 +566,10 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
             .is_some()
     );
     assert_eq!(
-        fx.boms.approve(v1, fx.maker, &maker).await.unwrap(),
+        fx.boms
+            .approve(v1, fx.revision(v1).await, fx.maker, &maker)
+            .await
+            .unwrap(),
         BomWrite::SelfApproval
     );
     assert_eq!(
@@ -624,7 +639,10 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
         panic!("người khác gửi duyệt");
     };
     assert_eq!(
-        fx.boms.approve(v1, fx.checker, &checker).await.unwrap(),
+        fx.boms
+            .approve(v1, fx.revision(v1).await, fx.checker, &checker)
+            .await
+            .unwrap(),
         BomWrite::SelfApproval
     );
     let BomWrite::Done(_) = fx
@@ -638,7 +656,20 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     let BomWrite::Done(_) = fx.boms.submit(v1, fx.maker, &maker).await.unwrap() else {
         panic!("gửi duyệt lại");
     };
-    let BomWrite::Done(d) = fx.boms.approve(v1, fx.checker, &checker).await.unwrap() else {
+    let seen = fx.revision(v1).await;
+    assert_eq!(
+        fx.boms
+            .approve(v1, seen - 1, fx.checker, &checker)
+            .await
+            .unwrap(),
+        BomWrite::Stale
+    );
+    let BomWrite::Done(d) = fx
+        .boms
+        .approve(v1, fx.revision(v1).await, fx.checker, &checker)
+        .await
+        .unwrap()
+    else {
         panic!("duyệt v1");
     };
     assert_eq!(d.bom.status, BomStatus::Active);
@@ -693,7 +724,12 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     };
     let BomWrite::Overlap(blocking) = fx
         .boms
-        .approve(v3.bom.id, fx.checker, &checker)
+        .approve(
+            v3.bom.id,
+            fx.revision(v3.bom.id).await,
+            fx.checker,
+            &checker,
+        )
         .await
         .unwrap()
     else {

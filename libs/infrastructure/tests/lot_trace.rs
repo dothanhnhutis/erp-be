@@ -159,6 +159,10 @@ impl Fx {
         }
     }
 
+    async fn revision(&self, bom: Uuid) -> i32 {
+        self.boms.find(bom).await.unwrap().unwrap().bom.revision
+    }
+
     fn actor(user: Uuid) -> String {
         user.to_string()
     }
@@ -303,7 +307,12 @@ impl Fx {
         };
         let BomWrite::Done(_) = self
             .boms
-            .approve(id, self.checker, &Self::actor(self.checker))
+            .approve(
+                id,
+                self.revision(id).await,
+                self.checker,
+                &Self::actor(self.checker),
+            )
             .await
             .unwrap()
         else {

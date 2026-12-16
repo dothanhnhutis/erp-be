@@ -162,6 +162,12 @@ pub struct UpdateBomRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+pub struct ApproveBomRequest {
+    pub revision: i32,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CopyBomRequest {
     pub effective_from: NaiveDate,
 }

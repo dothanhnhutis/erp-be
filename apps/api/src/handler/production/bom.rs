@@ -1,6 +1,6 @@
 use application::dto::production::{
-    BomContentRequest, BomListQuery, CopyBomRequest, CreateBomRequest, ReasonRequest,
-    UpdateBomRequest,
+    ApproveBomRequest, BomContentRequest, BomListQuery, CopyBomRequest, CreateBomRequest,
+    ReasonRequest, UpdateBomRequest,
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{BomApprove, BomCreate, BomDelete, BomUpdate, BomView};
@@ -94,8 +94,11 @@ pub async fn approve_bom_handler(
     CurrentActor(actor): CurrentActor,
     Require(granted): Require<BomApprove>,
     ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ApproveBomRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(state.bom_service.approve(granted, &actor, id).await?))
+    Ok(Json(
+        state.bom_service.approve(granted, &actor, id, body).await?,
+    ))
 }
 
 pub async fn reject_bom_handler(
