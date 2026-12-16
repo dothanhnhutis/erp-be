@@ -43,6 +43,8 @@ pub const TOO_MANY_PHASES: &str = "Công thức tối đa 50 pha";
 pub const TOO_MANY_LINES: &str = "Công thức tối đa 500 dòng";
 pub const REASON_REQUIRED: &str = "Vui lòng nhập lý do trả lại (tối đa 1000 ký tự)";
 pub const NOT_SUBMITTED: &str = "Công thức chưa được gửi duyệt";
+pub const BOM_STALE: &str =
+    "Công thức vừa được người khác sửa; tải bản mới rồi sửa lại để không ghi đè";
 pub const ALREADY_SUBMITTED: &str = "Công thức đã gửi duyệt, đang chờ duyệt";
 
 const MAX_PHASES: usize = 50;
@@ -141,6 +143,7 @@ fn map_write<T>(written: BomWrite<T>, op: Op) -> Result<T, AppError> {
         BomWrite::Done(v) => Ok(v),
         BomWrite::NotFound => Err(AppError::NotFound(BOM_NOT_FOUND.into())),
         BomWrite::WrongStatus(s) => Err(wrong_status(op, s)),
+        BomWrite::Stale => Err(AppError::Stale(BOM_STALE.into())),
         BomWrite::Rejected(problems) => Err(AppError::Validation(
             problems
                 .iter()
@@ -321,7 +324,9 @@ impl<R: BomRepo> BomService<R> {
             return Err(AppError::Validation(NOTHING_TO_UPDATE.into()));
         }
         let detail = map_write(
-            self.repo.update(id, patch, &actor.audit_id()).await?,
+            self.repo
+                .update(id, req.revision, patch, &actor.audit_id())
+                .await?,
             Op::Edit,
         )?;
         tracing::info!(actor = %actor.audit_id(), bom_id = %id, "đã sửa công thức");
@@ -338,7 +343,7 @@ impl<R: BomRepo> BomService<R> {
         let content = content(req.phases, req.lines)?;
         let detail = map_write(
             self.repo
-                .replace_content(id, content, &actor.audit_id())
+                .replace_content(id, req.revision, content, &actor.audit_id())
                 .await?,
             Op::Edit,
         )?;
@@ -470,6 +475,7 @@ mod tests {
                 BomWrite::Done(()) => panic!("fake không dựng chi tiết công thức"),
                 BomWrite::NotFound => BomWrite::NotFound,
                 BomWrite::WrongStatus(s) => BomWrite::WrongStatus(s),
+                BomWrite::Stale => BomWrite::Stale,
                 BomWrite::Rejected(p) => BomWrite::Rejected(p),
                 BomWrite::NotSubmitted => BomWrite::NotSubmitted,
                 BomWrite::AlreadySubmitted => BomWrite::AlreadySubmitted,
@@ -498,6 +504,7 @@ mod tests {
         async fn update(
             &self,
             _: Uuid,
+            _: i32,
             _: BomPatch,
             _: &str,
         ) -> Result<BomWrite<BomDetail>, RepoError> {
@@ -506,6 +513,7 @@ mod tests {
         async fn replace_content(
             &self,
             _: Uuid,
+            _: i32,
             _: BomContent,
             _: &str,
         ) -> Result<BomWrite<BomDetail>, RepoError> {
@@ -667,6 +675,19 @@ mod tests {
             with(BomWrite::SelfApproval).approve(grant(), &actor, id).await,
             Err(AppError::Conflict(m)) if m == BOM_SELF_APPROVAL
         ));
+        let content = serde_json::from_value(json!({
+            "revision": 3,
+            "lines": [{"component_item_id": Uuid::now_v7(), "qty": "1"}],
+        }))
+        .unwrap();
+        assert!(matches!(
+            with(BomWrite::Stale).replace_content(grant(), &actor, id, content).await,
+            Err(AppError::Stale(m)) if m == BOM_STALE
+        ));
+        assert!(
+            serde_json::from_value::<UpdateBomRequest>(json!({"output_qty": "1"})).is_err(),
+            "sửa công thức phải gửi kèm số phiên bản"
+        );
         assert!(matches!(
             with(BomWrite::Cycle).submit(grant(), &actor, id).await,
             Err(AppError::Validation(m)) if m == BOM_CYCLE

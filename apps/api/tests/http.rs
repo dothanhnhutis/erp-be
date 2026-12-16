@@ -343,3 +343,60 @@ async fn conflict_is_409_and_bad_fields_are_422(pool: PgPool) {
     assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(unknown.body["error"].is_string());
 }
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn saving_over_a_newer_formula_is_409_stale(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let cookie = http
+        .signed_in(&[codes::BOM_VIEW, codes::BOM_CREATE, codes::BOM_UPDATE])
+        .await;
+    let mut items = Vec::new();
+    for (code, item_type) in [("BTP", "SEMI_FINISHED"), ("NL", "RAW_MATERIAL")] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO items (code, name, item_type, base_uom_id, is_lot_managed, \
+             requires_qc, is_stock_tracked) \
+             SELECT $1, $1, $2, id, TRUE, FALSE, TRUE FROM uoms WHERE lower(code) = 'kg' \
+             RETURNING id",
+        )
+        .bind(code)
+        .bind(item_type)
+        .fetch_one(&http.pool)
+        .await
+        .unwrap();
+        items.push(id);
+    }
+    let created = http
+        .post(
+            "/api/v1/boms",
+            &cookie,
+            json!({
+                "item_id": items[0],
+                "production_type": "COMPOUNDING",
+                "output_qty": "100",
+                "effective_from": "2026-12-01",
+                "phases": [{ "code": "A", "name": "Pha A" }],
+                "lines": [{ "phase_code": "A", "component_item_id": items[1], "qty": "30" }],
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let path = format!("/api/v1/boms/{}", created.body["id"].as_str().unwrap());
+    let revision = &created.body["revision"];
+
+    let edit = json!({ "revision": revision, "notes": "người thứ nhất" });
+    let saved = http
+        .send(Method::PATCH, &path, &cookie, Some(edit.clone()))
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert!(saved.body["revision"].as_i64() > revision.as_i64());
+
+    let stale = http.send(Method::PATCH, &path, &cookie, Some(edit)).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(stale.body["code"], "STALE");
+    assert!(stale.body["error"].is_string());
+
+    let missing = http
+        .send(Method::PATCH, &path, &cookie, Some(json!({ "notes": "x" })))
+        .await;
+    assert_eq!(missing.status, StatusCode::UNPROCESSABLE_ENTITY);
+}

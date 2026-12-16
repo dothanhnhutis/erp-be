@@ -78,6 +78,7 @@ pub struct StockCountLineRecord {
     pub id: Uuid,
     pub count_id: Uuid,
     pub line_no: i32,
+    pub revision: i32,
     pub item: ItemRef,
     pub lot: LotSummary,
     pub bin: StockBinRef,

@@ -561,6 +561,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
         fx.boms
             .update(
                 v1,
+                1,
                 BomPatch {
                     output_qty: Some(dec("200")),
                     ..Default::default()
@@ -575,6 +576,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
         fx.boms
             .replace_content(
                 v1,
+                1,
                 BomContent {
                     phases: vec![],
                     lines: vec![]
@@ -605,6 +607,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
         .boms
         .update(
             v1,
+            fx.boms.find(v1).await.unwrap().unwrap().bom.revision,
             BomPatch {
                 notes: Some(Some("đã sửa".into())),
                 ..Default::default()
@@ -655,6 +658,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
         fx.boms
             .replace_content(
                 v1,
+                1,
                 BomContent {
                     phases: vec![],
                     lines: vec![]
@@ -1685,4 +1689,90 @@ async fn packaging_order_shortage_reconciliation_expiry_and_cancel(pool: PgPool)
     assert!(d.reservations.is_empty());
     assert_eq!(fx.reserved(fx.carton).await, Decimal::ZERO);
     assert_eq!(fx.reserved(fx.bottle).await, Decimal::ZERO);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn editing_a_formula_from_an_old_copy_is_refused(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let actor = fx.maker.to_string();
+    let BomWrite::Done(opened) = fx
+        .bom(
+            fx.semi,
+            ProductionType::Compounding,
+            "100",
+            "0.95",
+            fx.today,
+            vec![Fx::phase("A")],
+            vec![Fx::line(Some("A"), fx.gly, "30", "0")],
+        )
+        .await
+    else {
+        panic!("tạo công thức");
+    };
+    let id = opened.bom.id;
+    let seen = opened.bom.revision;
+    let notes = |text: &str| BomPatch {
+        notes: Some(Some(text.into())),
+        ..Default::default()
+    };
+    let lines = |qty: &str| BomContent {
+        phases: vec![Fx::phase("A")],
+        lines: vec![Fx::line(Some("A"), fx.gly, qty, "0")],
+    };
+
+    let BomWrite::Done(patched) = fx
+        .boms
+        .update(id, seen, notes("người thứ nhất"), &actor)
+        .await
+        .unwrap()
+    else {
+        panic!("sửa lần đầu");
+    };
+    assert!(patched.bom.revision > seen);
+
+    assert_eq!(
+        fx.boms
+            .update(id, seen, notes("người thứ hai"), &actor)
+            .await
+            .unwrap(),
+        BomWrite::Stale
+    );
+    assert_eq!(
+        fx.boms
+            .replace_content(id, seen, lines("99"), &actor)
+            .await
+            .unwrap(),
+        BomWrite::Stale
+    );
+
+    let BomWrite::Done(replaced) = fx
+        .boms
+        .replace_content(id, patched.bom.revision, lines("31"), &actor)
+        .await
+        .unwrap()
+    else {
+        panic!("lưu nội dung nối tiếp phần đầu");
+    };
+    assert!(replaced.bom.revision > patched.bom.revision);
+    assert_eq!(
+        fx.boms
+            .replace_content(id, patched.bom.revision, lines("99"), &actor)
+            .await
+            .unwrap(),
+        BomWrite::Stale
+    );
+
+    let (a, b) = tokio::join!(
+        fx.boms
+            .update(id, replaced.bom.revision, notes("a"), &actor),
+        fx.boms
+            .update(id, replaced.bom.revision, notes("b"), &actor),
+    );
+    let stale = [a.unwrap(), b.unwrap()]
+        .iter()
+        .filter(|w| **w == BomWrite::Stale)
+        .count();
+    assert_eq!(stale, 1);
+    let saved = fx.boms.find(id).await.unwrap().unwrap();
+    assert_eq!(saved.lines[0].qty, dec("31"));
 }

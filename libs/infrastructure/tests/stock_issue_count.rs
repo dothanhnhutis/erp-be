@@ -376,12 +376,23 @@ impl Fx {
         }
     }
 
-    async fn count_line(&self, count: Uuid, line: Uuid, qty: &str) -> StockCountDetail {
-        match self
-            .counts
+    async fn line_revision(&self, count: Uuid, line: Uuid) -> i32 {
+        let detail = self.counts.find(count).await.unwrap().unwrap();
+        detail.lines.iter().find(|l| l.id == line).unwrap().revision
+    }
+
+    async fn count_line_at(
+        &self,
+        count: Uuid,
+        line: Uuid,
+        revision: i32,
+        qty: &str,
+    ) -> CountWrite<StockCountDetail> {
+        self.counts
             .update_line(
                 count,
                 line,
+                revision,
                 CountLinePatch {
                     counted_qty_base: Some(dec(qty)),
                     notes: None,
@@ -391,7 +402,11 @@ impl Fx {
             )
             .await
             .unwrap()
-        {
+    }
+
+    async fn count_line(&self, count: Uuid, line: Uuid, qty: &str) -> StockCountDetail {
+        let revision = self.line_revision(count, line).await;
+        match self.count_line_at(count, line, revision, qty).await {
             CountWrite::Done(d) => d,
             other => panic!("nhập số đếm: {other:?}"),
         }
@@ -1519,5 +1534,44 @@ async fn scans_pick_the_line_by_bin_and_reject_unusable_packages(pool: PgPool) {
     assert_eq!(
         fx.scan(id, &first, Some(fx.a01), fx.user).await,
         CountWrite::WrongStatus(CountStatus::Cancelled)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn counting_a_line_from_an_old_copy_is_refused(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let lots = fx
+        .opening(&[Seed {
+            item: fx.gly,
+            bin: fx.a01,
+            qty: "100",
+            status: LotStatus::Released,
+            expiry: None,
+        }])
+        .await;
+    let code = fx.package(lots[0], 1, "25").await;
+    let opened = fx.counting(Some(fx.a01)).await;
+    let count = opened.count.id;
+    let line = opened.lines[0].id;
+    let seen = opened.lines[0].revision;
+
+    let CountWrite::Done(_) = fx.scan(count, &code, None, fx.user).await else {
+        panic!("quét thùng");
+    };
+    assert_eq!(
+        fx.count_line_at(count, line, seen, "90").await,
+        CountWrite::Stale
+    );
+    let after_scan = fx.counts.find(count).await.unwrap().unwrap();
+    assert_eq!(after_scan.lines[0].counted_qty_base, Some(dec("25")));
+
+    let current = after_scan.lines[0].revision;
+    let CountWrite::Done(saved) = fx.count_line_at(count, line, current, "90").await else {
+        panic!("nhập số trên bản mới");
+    };
+    assert_eq!(saved.lines[0].counted_qty_base, Some(dec("90")));
+    assert_eq!(
+        fx.count_line_at(count, line, current, "80").await,
+        CountWrite::Stale
     );
 }

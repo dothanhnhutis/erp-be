@@ -57,7 +57,7 @@ impl PgBomRepo {
     }
 }
 
-const SELECT_BOM: &str = "SELECT b.id, b.production_type, b.version, b.output_qty, b.uom_id, \
+const SELECT_BOM: &str = "SELECT b.id, b.production_type, b.version, b.revision, b.output_qty, b.uom_id, \
      b.uom_code, b.uom_name, b.conversion_factor, b.output_qty_base, b.yield_rate, b.status, \
      b.effective_from, b.effective_to, b.notes, b.review_notes, b.submitted_at, b.approved_at, \
      b.obsoleted_at, b.created_at, b.updated_at, \
@@ -98,6 +98,7 @@ struct BomRow {
     id: Uuid,
     production_type: String,
     version: i32,
+    revision: i32,
     output_qty: Decimal,
     uom_id: Uuid,
     uom_code: String,
@@ -140,6 +141,7 @@ impl TryFrom<BomRow> for BomRecord {
             item: r.item.try_into()?,
             production_type: ProductionType::from_str(&r.production_type)?,
             version: r.version,
+            revision: r.revision,
             output_qty: r.output_qty,
             uom_id: r.uom_id,
             uom_code: r.uom_code,
@@ -344,6 +346,7 @@ struct LockedBom {
     created_by: Uuid,
     effective_from: NaiveDate,
     effective_to: Option<NaiveDate>,
+    revision: i32,
 }
 
 type LockedBomRow = (
@@ -354,19 +357,20 @@ type LockedBomRow = (
     Uuid,
     NaiveDate,
     Option<NaiveDate>,
+    i32,
 );
 
 async fn lock_bom(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedBom>, RepoError> {
     let row: Option<LockedBomRow> = sqlx::query_as(
         "SELECT item_id, production_type, status, submitted_by, created_by, \
-         effective_from, effective_to FROM boms WHERE id = $1 FOR UPDATE",
+         effective_from, effective_to, revision FROM boms WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
     row.map(
-        |(item_id, t, status, submitted_by, created_by, effective_from, effective_to)| {
+        |(item_id, t, status, submitted_by, created_by, effective_from, effective_to, revision)| {
             Ok(LockedBom {
                 item_id,
                 production_type: ProductionType::from_str(&t)?,
@@ -375,6 +379,7 @@ async fn lock_bom(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedBom>
                 created_by,
                 effective_from,
                 effective_to,
+                revision,
             })
         },
     )
@@ -402,11 +407,23 @@ async fn lock_editable(
     })
 }
 
+async fn lock_revision(
+    conn: &mut PgConnection,
+    id: Uuid,
+    revision: i32,
+) -> Result<Result<LockedBom, BomWrite<()>>, RepoError> {
+    Ok(match lock_editable(conn, id).await? {
+        Ok(b) if b.revision != revision => Err(BomWrite::Stale),
+        other => other,
+    })
+}
+
 fn retype<T>(w: BomWrite<()>) -> BomWrite<T> {
     match w {
         BomWrite::Done(()) => unreachable!("chỉ đổi kiểu cho kết quả lỗi"),
         BomWrite::NotFound => BomWrite::NotFound,
         BomWrite::WrongStatus(s) => BomWrite::WrongStatus(s),
+        BomWrite::Stale => BomWrite::Stale,
         BomWrite::Rejected(p) => BomWrite::Rejected(p),
         BomWrite::NotSubmitted => BomWrite::NotSubmitted,
         BomWrite::AlreadySubmitted => BomWrite::AlreadySubmitted,
@@ -698,11 +715,12 @@ impl BomRepo for PgBomRepo {
     async fn update(
         &self,
         id: Uuid,
+        revision: i32,
         patch: BomPatch,
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let locked = match lock_editable(&mut tx, id).await? {
+        let locked = match lock_revision(&mut tx, id, revision).await? {
             Ok(b) => b,
             Err(w) => return Ok(retype(w)),
         };
@@ -748,11 +766,12 @@ impl BomRepo for PgBomRepo {
     async fn replace_content(
         &self,
         id: Uuid,
+        revision: i32,
         content: BomContent,
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let locked = match lock_editable(&mut tx, id).await? {
+        let locked = match lock_revision(&mut tx, id, revision).await? {
             Ok(b) => b,
             Err(w) => return Ok(retype(w)),
         };
@@ -761,6 +780,11 @@ impl BomRepo for PgBomRepo {
             Ok(Err(problems)) => return Ok(BomWrite::Rejected(problems)),
             Err(e) => return cycle_or(e),
         }
+        sqlx::query("UPDATE boms SET updated_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(BomWrite::Done(detail))

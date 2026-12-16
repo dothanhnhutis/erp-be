@@ -82,6 +82,7 @@ pub struct UpdateStockCountRequest {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCountLineRequest {
+    pub revision: i32,
     pub counted_qty_base: Option<Decimal>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
@@ -165,6 +166,7 @@ impl From<StockCountRecord> for StockCountResponse {
 pub struct StockCountLineResponse {
     pub id: Uuid,
     pub line_no: i32,
+    pub revision: i32,
     pub item: ItemRefResponse,
     pub lot: LotSummaryResponse,
     pub bin: StockBinResponse,
@@ -186,6 +188,7 @@ impl StockCountLineResponse {
         Self {
             id: r.id,
             line_no: r.line_no,
+            revision: r.revision,
             item: r.item.into(),
             lot: r.lot.into(),
             bin: r.bin.into(),
@@ -257,6 +260,10 @@ mod tests {
         assert_eq!(req.zone_id, None);
         assert!(
             serde_json::from_value::<UpdateCountLineRequest>(json!({"system_qty_base": "1"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<UpdateCountLineRequest>(json!({"counted_qty_base": "1"}))
                 .is_err()
         );
         let q: StockCountListQuery = serde_json::from_value(json!({"status": "COUNTING"})).unwrap();

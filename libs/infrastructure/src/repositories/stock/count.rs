@@ -85,7 +85,7 @@ const SELECT_COUNT: &str = "SELECT sc.id, sc.count_number, sc.status, sc.started
 
 static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT scl.id, scl.count_id, scl.line_no, scl.system_qty_base, scl.counted_qty_base, \
+        "SELECT scl.id, scl.count_id, scl.line_no, scl.revision, scl.system_qty_base, scl.counted_qty_base, \
          scl.diff_qty_base, scl.counted_at, scl.notes, scl.created_at, scl.updated_at, \
          ku.id AS counted_by_id, ku.username AS counted_by_username, \
          ku.email AS counted_by_email, \
@@ -246,6 +246,7 @@ struct LineRow {
     id: Uuid,
     count_id: Uuid,
     line_no: i32,
+    revision: i32,
     system_qty_base: Decimal,
     counted_qty_base: Option<Decimal>,
     diff_qty_base: Option<Decimal>,
@@ -271,6 +272,7 @@ impl TryFrom<LineRow> for StockCountLineRecord {
             id: r.id,
             count_id: r.count_id,
             line_no: r.line_no,
+            revision: r.revision,
             item: r.item.try_into()?,
             lot: r.lot.try_into()?,
             bin: r.bin.try_into()?,
@@ -413,6 +415,7 @@ fn retype<T>(w: CountWrite<()>) -> CountWrite<T> {
         CountWrite::NotFound => CountWrite::NotFound,
         CountWrite::LineNotFound => CountWrite::LineNotFound,
         CountWrite::WrongStatus(s) => CountWrite::WrongStatus(s),
+        CountWrite::Stale => CountWrite::Stale,
         CountWrite::ScopeRejected(r) => CountWrite::ScopeRejected(r),
         CountWrite::LineRejected(r) => CountWrite::LineRejected(r),
         CountWrite::ScanRejected(r) => CountWrite::ScanRejected(r),
@@ -721,6 +724,7 @@ impl StockCountRepo for PgStockCountRepo {
         &self,
         id: Uuid,
         line_id: Uuid,
+        revision: i32,
         patch: CountLinePatch,
         user_id: Uuid,
         actor: &str,
@@ -729,8 +733,8 @@ impl StockCountRepo for PgStockCountRepo {
         if let Err(w) = lock_in(&mut tx, id, CountStatus::Counting).await? {
             return Ok(retype(w));
         }
-        let was_counted: Option<bool> = sqlx::query_scalar(
-            "SELECT counted_qty_base IS NOT NULL FROM stock_count_lines \
+        let current: Option<(bool, i32)> = sqlx::query_as(
+            "SELECT counted_qty_base IS NOT NULL, revision FROM stock_count_lines \
              WHERE id = $2 AND count_id = $1",
         )
         .bind(id)
@@ -738,9 +742,12 @@ impl StockCountRepo for PgStockCountRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let Some(was_counted) = was_counted else {
+        let Some((was_counted, current_revision)) = current else {
             return Ok(CountWrite::LineNotFound);
         };
+        if current_revision != revision {
+            return Ok(CountWrite::Stale);
+        }
         sqlx::query(
             "UPDATE stock_count_lines \
              SET counted_qty_base = COALESCE($3, counted_qty_base), \

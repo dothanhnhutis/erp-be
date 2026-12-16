@@ -110,6 +110,7 @@ pub enum BomWrite<T> {
     Done(T),
     NotFound,
     WrongStatus(BomStatus),
+    Stale,
     Rejected(Vec<BomProblem>),
     NotSubmitted,
     AlreadySubmitted,
@@ -137,6 +138,7 @@ pub trait BomRepo: Send + Sync {
     fn update(
         &self,
         id: Uuid,
+        revision: i32,
         patch: BomPatch,
         actor: &str,
     ) -> impl Future<Output = Result<BomWrite<BomDetail>, RepoError>> + Send;
@@ -144,6 +146,7 @@ pub trait BomRepo: Send + Sync {
     fn replace_content(
         &self,
         id: Uuid,
+        revision: i32,
         content: BomContent,
         actor: &str,
     ) -> impl Future<Output = Result<BomWrite<BomDetail>, RepoError>> + Send;

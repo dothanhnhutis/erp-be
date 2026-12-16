@@ -135,6 +135,13 @@ fn domain_to_response(err: AppError) -> Response {
             )
                 .into_response();
         }
+        AppError::Stale(msg) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": msg, "code": "STALE" })),
+            )
+                .into_response();
+        }
         AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
         AppError::Validation(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg),
         AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),

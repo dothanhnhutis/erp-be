@@ -119,6 +119,7 @@ pub struct BomLineRequest {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct BomContentRequest {
+    pub revision: i32,
     #[serde(default)]
     #[validate(nested)]
     pub phases: Vec<BomPhaseRequest>,
@@ -148,6 +149,7 @@ pub struct CreateBomRequest {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateBomRequest {
+    pub revision: i32,
     pub output_qty: Option<Decimal>,
     pub uom_id: Option<Uuid>,
     pub yield_rate: Option<Decimal>,
@@ -170,6 +172,7 @@ pub struct BomResponse {
     pub item: ItemRefResponse,
     pub production_type: ProductionType,
     pub version: i32,
+    pub revision: i32,
     pub output_qty: Decimal,
     pub uom_id: Uuid,
     pub uom_code: String,
@@ -207,6 +210,7 @@ impl From<BomRecord> for BomResponse {
             item: r.item.into(),
             production_type: r.production_type,
             version: r.version,
+            revision: r.revision,
             output_qty: r.output_qty.normalize(),
             uom_id: r.uom_id,
             uom_code: r.uom_code,

@@ -191,6 +191,7 @@ pub struct BomRecord {
     pub item: ItemRef,
     pub production_type: ProductionType,
     pub version: i32,
+    pub revision: i32,
     pub output_qty: Decimal,
     pub uom_id: Uuid,
     pub uom_code: String,

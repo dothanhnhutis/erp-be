@@ -114,12 +114,16 @@ fn scan_error(r: CountScanRejection) -> AppError {
     }
 }
 
+pub const COUNT_LINE_STALE: &str =
+    "Dòng này vừa được người khác cập nhật; xem số mới rồi nhập lại để không ghi đè";
+
 fn map_write<T>(written: CountWrite<T>, op: Op) -> Result<T, AppError> {
     match written {
         CountWrite::Done(value) => Ok(value),
         CountWrite::NotFound => Err(AppError::NotFound(COUNT_NOT_FOUND.into())),
         CountWrite::LineNotFound => Err(AppError::NotFound(COUNT_LINE_NOT_FOUND.into())),
         CountWrite::WrongStatus(status) => Err(wrong_status(op, status)),
+        CountWrite::Stale => Err(AppError::Stale(COUNT_LINE_STALE.into())),
         CountWrite::ScopeRejected(r) => Err(AppError::Validation(
             match r {
                 CountScopeRejection::LocationNotFound => LOCATION_NOT_FOUND,
@@ -317,7 +321,7 @@ impl<R: StockCountRepo> StockCountService<R> {
         }
         let detail = map_write(
             self.repo
-                .update_line(id, line_id, patch, user, &actor.audit_id())
+                .update_line(id, line_id, req.revision, patch, user, &actor.audit_id())
                 .await?,
             Op::Count,
         )?;
@@ -477,6 +481,7 @@ mod tests {
                 id: Uuid::now_v7(),
                 count_id: Uuid::now_v7(),
                 line_no: 1,
+                revision: 1,
                 item: ItemRef {
                     id: Uuid::now_v7(),
                     code: "GLY".into(),
@@ -533,6 +538,7 @@ mod tests {
                 CountWrite::NotFound => CountWrite::NotFound,
                 CountWrite::LineNotFound => CountWrite::LineNotFound,
                 CountWrite::WrongStatus(s) => CountWrite::WrongStatus(s),
+                CountWrite::Stale => CountWrite::Stale,
                 CountWrite::ScopeRejected(r) => CountWrite::ScopeRejected(r),
                 CountWrite::LineRejected(r) => CountWrite::LineRejected(r),
                 CountWrite::ScanRejected(r) => CountWrite::ScanRejected(r),
@@ -590,6 +596,7 @@ mod tests {
             &self,
             _: Uuid,
             _: Uuid,
+            _: i32,
             _: CountLinePatch,
             _: Uuid,
             _: &str,
@@ -677,7 +684,7 @@ mod tests {
                 &counter,
                 id,
                 id,
-                serde_json::from_value(json!({"counted_qty_base": "8"})).unwrap(),
+                serde_json::from_value(json!({"revision": 1, "counted_qty_base": "8"})).unwrap(),
             )
             .await
             .unwrap();
@@ -779,7 +786,8 @@ mod tests {
                     &actor,
                     id,
                     id,
-                    serde_json::from_value(json!({"counted_qty_base": bad})).unwrap(),
+                    serde_json::from_value(json!({"revision": 1, "counted_qty_base": bad}))
+                        .unwrap(),
                 )
                 .await
                 .unwrap_err();
@@ -791,7 +799,7 @@ mod tests {
                 &actor,
                 id,
                 id,
-                serde_json::from_value(json!({"counted_qty_base": "0"})).unwrap(),
+                serde_json::from_value(json!({"revision": 1, "counted_qty_base": "0"})).unwrap(),
             )
             .await
             .unwrap_err();

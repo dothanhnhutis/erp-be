@@ -115,6 +115,9 @@ pub enum AppError {
     #[error("Conflict error: {0}")]
     Conflict(String),
 
+    #[error("Stale data: {0}")]
+    Stale(String),
+
     #[error("Too many requests: {message}")]
     TooManyRequests {
         message: String,
