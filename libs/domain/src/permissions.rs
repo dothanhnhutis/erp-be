@@ -130,6 +130,31 @@ define_permissions! {
     VendorInvoicePost    => VENDOR_INVOICE_POST    : "Gửi ghi sổ hoá đơn NCC (điều chỉnh giá vốn lô) và huỷ hoá đơn đã ghi sổ";
     VendorInvoiceApprove => VENDOR_INVOICE_APPROVE : "Duyệt / trả lại hoá đơn NCC lệch giá / lượng (người duyệt khác người lập); nhận thông báo hoá đơn chờ duyệt";
 
+    VendorPaymentView    => VENDOR_PAYMENT_VIEW    : "Xem phiếu chi trả nhà cung cấp, công nợ phải trả và tuổi nợ";
+    VendorPaymentCreate  => VENDOR_PAYMENT_CREATE  : "Lập phiếu chi trả nhà cung cấp nháp";
+    VendorPaymentUpdate  => VENDOR_PAYMENT_UPDATE  : "Sửa phiếu chi nháp, gửi duyệt; phân bổ khoản trả trước vào hoá đơn";
+    VendorPaymentDelete  => VENDOR_PAYMENT_DELETE  : "Xoá phiếu chi nháp";
+    VendorPaymentApprove => VENDOR_PAYMENT_APPROVE : "Duyệt / trả lại / huỷ phiếu chi (người duyệt khác người lập và người gửi duyệt); nhận thông báo phiếu chi chờ duyệt";
+
+    CustomerView      => CUSTOMER_VIEW       : "Xem khách hàng và địa chỉ giao hàng";
+    CustomerCreate    => CUSTOMER_CREATE     : "Tạo khách hàng";
+    CustomerUpdate    => CUSTOMER_UPDATE     : "Cập nhật, bật/tắt khách hàng; sửa địa chỉ giao hàng";
+    CustomerDelete    => CUSTOMER_DELETE     : "Xoá khách hàng chưa có chứng từ";
+
+    SalesOrderView    => SALES_ORDER_VIEW    : "Xem đơn bán hàng";
+    SalesOrderCreate  => SALES_ORDER_CREATE  : "Tạo đơn bán hàng nháp";
+    SalesOrderUpdate  => SALES_ORDER_UPDATE  : "Sửa đơn bán nháp và các dòng; sửa ngày giao, ghi chú đơn đã xác nhận";
+    SalesOrderDelete  => SALES_ORDER_DELETE  : "Xoá đơn bán nháp";
+    SalesOrderConfirm => SALES_ORDER_CONFIRM : "Xác nhận, huỷ, đóng, mở lại đơn bán";
+
+    CustomerReturnView   => CUSTOMER_RETURN_VIEW   : "Xem phiếu khách trả hàng";
+    CustomerReturnCreate => CUSTOMER_RETURN_CREATE : "Tạo phiếu khách trả hàng";
+    CustomerReturnUpdate => CUSTOMER_RETURN_UPDATE : "Sửa phiếu khách trả hàng nháp và các dòng";
+    CustomerReturnDelete => CUSTOMER_RETURN_DELETE : "Xoá phiếu khách trả hàng nháp";
+    CustomerReturnPost   => CUSTOMER_RETURN_POST   : "Ghi sổ và huỷ phiếu khách trả hàng (hàng vào vị trí hàng trả, chờ QC)";
+
+    AuditLogView      => AUDIT_LOG_VIEW      : "Xem nhật ký thay đổi dữ liệu của toàn hệ thống";
+
     LabelPrint        => LABEL_PRINT         : "In nhãn thùng, nhãn trạng thái QC của lô, nhãn vị trí (in lại phải ghi lý do)";
 }
 
