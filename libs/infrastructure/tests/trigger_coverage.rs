@@ -12,10 +12,12 @@ async fn every_table_has_required_triggers(pool: PgPool) {
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn new_table_is_detected_then_fixed_by_sync(pool: PgPool) {
-    sqlx::query("CREATE TABLE demo_cov (id uuid PRIMARY KEY DEFAULT uuidv7(), updated_at timestamptz)")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "CREATE TABLE demo_cov (id uuid PRIMARY KEY DEFAULT uuidv7(), updated_at timestamptz)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let kinds: Vec<String> = missing_triggers(&pool)
         .await
@@ -46,10 +48,12 @@ async fn table_without_primary_key_must_be_excluded(pool: PgPool) {
         .expect_err("bảng không có khoá chính phải bị từ chối");
     assert!(err.to_string().contains("demo_nopk"), "{err}");
 
-    sqlx::query("INSERT INTO audit_excluded_tables (table_name, reason) VALUES ('demo_nopk', 'test')")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO audit_excluded_tables (table_name, reason) VALUES ('demo_nopk', 'test')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("SELECT sync_audit_triggers()")
         .execute(&pool)
         .await
@@ -64,7 +68,10 @@ async fn audit_masks_secrets_and_skips_noop_updates(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE users SET status = status").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE users SET status = status")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE users SET username = 'a', password_hash = 'phc-new'")
         .execute(&pool)
         .await
@@ -83,5 +90,8 @@ async fn audit_masks_secrets_and_skips_noop_updates(pool: PgPool) {
     let upd = rows[1].1.as_ref().unwrap();
     assert_eq!(upd["password_hash"], "***REDACTED***");
     assert_eq!(upd["username"], "a");
-    assert!(upd.get("email").is_none(), "UPDATE chỉ ghi cột thay đổi: {upd}");
+    assert!(
+        upd.get("email").is_none(),
+        "UPDATE chỉ ghi cột thay đổi: {upd}"
+    );
 }

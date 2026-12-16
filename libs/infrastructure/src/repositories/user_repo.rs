@@ -211,9 +211,11 @@ fn push_user_filters(qb: &mut QueryBuilder<Postgres>, f: &UserFilter) {
             .push(" ESCAPE '\\')");
     }
     if let Some(role_id) = f.role_id {
-        qb.push(" AND EXISTS (SELECT 1 FROM user_roles fr WHERE fr.user_id = u.id AND fr.role_id = ")
-            .push_bind(role_id)
-            .push(")");
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM user_roles fr WHERE fr.user_id = u.id AND fr.role_id = ",
+        )
+        .push_bind(role_id)
+        .push(")");
     }
 }
 
@@ -234,7 +236,10 @@ fn user_order_by(f: &UserFilter) -> String {
     )
 }
 
-async fn fetch_with_roles<'e, E>(executor: E, id: uuid::Uuid) -> Result<Option<UserWithRoles>, RepoError>
+async fn fetch_with_roles<'e, E>(
+    executor: E,
+    id: uuid::Uuid,
+) -> Result<Option<UserWithRoles>, RepoError>
 where
     E: Executor<'e, Database = Postgres>,
 {

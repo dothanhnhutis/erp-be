@@ -72,12 +72,13 @@ async fn change_password_keeps_current_session_only(pool: PgPool) {
     expected.sort();
     assert_eq!(revoked, expected);
 
-    let (hash, changed): (String, bool) =
-        sqlx::query_as("SELECT password_hash, password_changed_at IS NOT NULL FROM users WHERE id = $1")
-            .bind(user)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let (hash, changed): (String, bool) = sqlx::query_as(
+        "SELECT password_hash, password_changed_at IS NOT NULL FROM users WHERE id = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!((hash.as_str(), changed), (NEW_HASH, true));
 
     let states: Vec<(Uuid, Option<String>)> =
@@ -86,7 +87,11 @@ async fn change_password_keeps_current_session_only(pool: PgPool) {
             .await
             .unwrap();
     for (id, reason) in states {
-        let want = if id == current || id == foreign { None } else { Some("FORCED") };
+        let want = if id == current || id == foreign {
+            None
+        } else {
+            Some("FORCED")
+        };
         assert_eq!(reason.as_deref(), want, "phiên {id}");
     }
     let token_used: bool =
@@ -98,11 +103,12 @@ async fn change_password_keeps_current_session_only(pool: PgPool) {
     assert!(token_used, "link đặt lại mật khẩu còn hạn phải bị huỷ");
     assert_eq!(outbox_count(&pool).await, 1);
 
-    assert!(repo
-        .change_password(user, OLD_HASH, "khac", current, outbox())
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        repo.change_password(user, OLD_HASH, "khac", current, outbox())
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(outbox_count(&pool).await, 1);
     let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
         .bind(user)
@@ -118,16 +124,26 @@ async fn inactive_user_cannot_change_password_or_name(pool: PgPool) {
     let deactivated = insert_user(&pool, "khoa@erp.vn", "DEACTIVATED").await;
     let session = add_session(&pool, deactivated).await;
 
-    assert!(repo
-        .change_password(deactivated, OLD_HASH, NEW_HASH, session, outbox())
-        .await
-        .unwrap()
-        .is_none());
-    assert!(repo.update_username(deactivated, "Mới").await.unwrap().is_none());
+    assert!(
+        repo.change_password(deactivated, OLD_HASH, NEW_HASH, session, outbox())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.update_username(deactivated, "Mới")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(outbox_count(&pool).await, 0);
 
     let active = insert_user(&pool, "an@erp.vn", "ACTIVE").await;
-    let user = repo.update_username(active, "Tên Mới").await.unwrap().unwrap();
+    let user = repo
+        .update_username(active, "Tên Mới")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(user.username.as_deref(), Some("Tên Mới"));
     let actor: String = sqlx::query_scalar(
         "SELECT changed_by FROM audit_logs WHERE table_name = 'users' AND record_id = $1::text AND action = 'UPDATE' ORDER BY id DESC LIMIT 1",

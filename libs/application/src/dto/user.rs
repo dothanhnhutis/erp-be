@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::media::PublicUrls;
 use crate::dto::{
     auth::serialize_dt_to_3millis,
     avatar::AvatarResponse,
@@ -17,6 +16,7 @@ use crate::dto::{
     },
     purchasing::UserRefResponse,
 };
+use crate::media::PublicUrls;
 
 pub const DISPLAY_NAME_MAX_CHARS: usize = 100;
 
@@ -82,7 +82,10 @@ impl UserListQuery {
                 q: normalize_search(self.q),
                 status: self.status,
                 role_id: self.role_id,
-                sort: sort_keys(self.sort, SortKey::new(UserSort::CreatedAt, SortOrder::Desc)),
+                sort: sort_keys(
+                    self.sort,
+                    SortKey::new(UserSort::CreatedAt, SortOrder::Desc),
+                ),
             },
             page_request(self.page, self.page_size),
         )
@@ -268,7 +271,10 @@ mod tests {
     fn list_query_sort_defaults() {
         let q: UserListQuery = serde_json::from_value(serde_json::json!({})).unwrap();
         let (filter, _) = q.into_filter();
-        assert_eq!(filter.sort, [SortKey::new(UserSort::CreatedAt, SortOrder::Desc)]);
+        assert_eq!(
+            filter.sort,
+            [SortKey::new(UserSort::CreatedAt, SortOrder::Desc)]
+        );
 
         let q: UserListQuery =
             serde_json::from_value(serde_json::json!({ "sort": "status,updated_at" })).unwrap();
@@ -280,7 +286,10 @@ mod tests {
                 SortKey::new(UserSort::UpdatedAt, SortOrder::Desc),
             ]
         );
-        assert!(serde_json::from_value::<UserListQuery>(serde_json::json!({ "sort": "password_hash" })).is_err());
+        assert!(
+            serde_json::from_value::<UserListQuery>(serde_json::json!({ "sort": "password_hash" }))
+                .is_err()
+        );
     }
 
     #[test]

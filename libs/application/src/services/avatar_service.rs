@@ -106,7 +106,11 @@ where
             size,
             side: processed.main_side as i32,
         };
-        match self.repo.replace(user_id, new, self.cleanup_delay_secs).await {
+        match self
+            .repo
+            .replace(user_id, new, self.cleanup_delay_secs)
+            .await
+        {
             Ok(true) => {
                 tracing::info!(%user_id, %file_id, size, "đã đổi ảnh đại diện");
                 Ok(AvatarResponse::new(&avatar, &self.urls))
@@ -227,7 +231,10 @@ mod tests {
         }
     }
 
-    fn service(outcome: Result<bool, ()>, storage: FakeStorage) -> AvatarService<FakeRepo, FakeStorage> {
+    fn service(
+        outcome: Result<bool, ()>,
+        storage: FakeStorage,
+    ) -> AvatarService<FakeRepo, FakeStorage> {
         AvatarService::new(
             FakeRepo {
                 outcome,
@@ -253,17 +260,33 @@ mod tests {
     async fn upload_puts_two_immutable_jpegs_then_records_file() {
         let svc = service(Ok(true), FakeStorage::default());
         let user = Uuid::now_v7();
-        let res = svc.upload(user, Some("C:\\Ảnh\\chân dung.png".into()), png(600)).await.unwrap();
+        let res = svc
+            .upload(user, Some("C:\\Ảnh\\chân dung.png".into()), png(600))
+            .await
+            .unwrap();
 
         let objects = svc.storage.objects.lock().unwrap().clone();
         assert_eq!(objects.len(), 2);
-        assert!(objects.iter().all(|(_, ct, cc)| *ct == "image/jpeg" && *cc == CACHE_CONTROL));
+        assert!(
+            objects
+                .iter()
+                .all(|(_, ct, cc)| *ct == "image/jpeg" && *cc == CACHE_CONTROL)
+        );
         let replaced = svc.repo.replaced.lock().unwrap();
         let new = &replaced[0];
         assert_eq!(new.destination, format!("avatars/{user}/{}", new.file_id));
-        assert_eq!((new.side, new.original_name.as_str()), (512, "chân dung.png"));
-        assert_eq!(res.url, format!("https://cdn.test/{}/512.jpg", new.destination));
-        assert_eq!(res.thumbnail_url, format!("https://cdn.test/{}/128.jpg", new.destination));
+        assert_eq!(
+            (new.side, new.original_name.as_str()),
+            (512, "chân dung.png")
+        );
+        assert_eq!(
+            res.url,
+            format!("https://cdn.test/{}/512.jpg", new.destination)
+        );
+        assert_eq!(
+            res.thumbnail_url,
+            format!("https://cdn.test/{}/128.jpg", new.destination)
+        );
         assert!(svc.storage.deleted.lock().unwrap().is_empty());
     }
 
@@ -271,10 +294,23 @@ mod tests {
     async fn failed_db_write_or_inactive_user_removes_uploaded_objects() {
         for (outcome, unauthorized) in [(Err(()), false), (Ok(false), true)] {
             let svc = service(outcome, FakeStorage::default());
-            let err = svc.upload(Uuid::now_v7(), None, png(300)).await.unwrap_err();
-            assert_eq!(matches!(err, AppError::Unauthorized(_)), unauthorized, "{err:?}");
-            let uploaded: Vec<String> =
-                svc.storage.objects.lock().unwrap().iter().map(|o| o.0.clone()).collect();
+            let err = svc
+                .upload(Uuid::now_v7(), None, png(300))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(err, AppError::Unauthorized(_)),
+                unauthorized,
+                "{err:?}"
+            );
+            let uploaded: Vec<String> = svc
+                .storage
+                .objects
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|o| o.0.clone())
+                .collect();
             let mut deleted = svc.storage.deleted.lock().unwrap().clone();
             deleted.sort();
             let mut uploaded_sorted = uploaded.clone();
@@ -292,8 +328,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        let err = svc.upload(Uuid::now_v7(), None, png(300)).await.unwrap_err();
-        assert!(matches!(&err, AppError::Internal(m) if m == STORAGE_FAILED), "{err:?}");
+        let err = svc
+            .upload(Uuid::now_v7(), None, png(300))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Internal(m) if m == STORAGE_FAILED),
+            "{err:?}"
+        );
         assert!(svc.repo.replaced.lock().unwrap().is_empty());
         assert_eq!(svc.storage.deleted.lock().unwrap().len(), 2);
     }
@@ -301,13 +343,22 @@ mod tests {
     #[tokio::test]
     async fn rejects_bad_images_and_oversized_files_before_storage() {
         let svc = service(Ok(true), FakeStorage::default());
-        let err = svc.upload(Uuid::now_v7(), None, b"not an image".to_vec()).await.unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m.contains("JPG, PNG")), "{err:?}");
+        let err = svc
+            .upload(Uuid::now_v7(), None, b"not an image".to_vec())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Validation(m) if m.contains("JPG, PNG")),
+            "{err:?}"
+        );
         let err = svc
             .upload(Uuid::now_v7(), None, vec![0; MAX_UPLOAD_BYTES + 1])
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == FILE_TOO_LARGE), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == FILE_TOO_LARGE),
+            "{err:?}"
+        );
         assert!(svc.storage.objects.lock().unwrap().is_empty());
     }
 
@@ -315,7 +366,10 @@ mod tests {
     async fn remove_without_avatar_is_not_found() {
         let svc = service(Ok(true), FakeStorage::default());
         let err = svc.remove(Uuid::now_v7()).await.unwrap_err();
-        assert!(matches!(&err, AppError::NotFound(m) if m == AVATAR_NOT_FOUND), "{err:?}");
+        assert!(
+            matches!(&err, AppError::NotFound(m) if m == AVATAR_NOT_FOUND),
+            "{err:?}"
+        );
         assert!(svc.current(Uuid::now_v7()).await.unwrap().is_none());
     }
 }

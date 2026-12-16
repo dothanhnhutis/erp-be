@@ -15,7 +15,10 @@ use crate::{
     outbox,
     persistence::error::map_sqlx_error,
     postgres::tx::set_actor,
-    repositories::{session_repo::{REASON_FORCED, revoke_all_for_user}, user_repo::UserRow},
+    repositories::{
+        session_repo::{REASON_FORCED, revoke_all_for_user},
+        user_repo::UserRow,
+    },
 };
 
 #[derive(Clone)]

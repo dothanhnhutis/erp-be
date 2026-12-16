@@ -6,8 +6,7 @@ use domain::{
     },
     outbox::OutboxMessage,
     repositories::{
-        EmailThrottle, FK_USER_ROLES_ROLE, PasswordTokenRepo, RepoError, UserEmailEnqueue,
-        UserRepo,
+        EmailThrottle, FK_USER_ROLES_ROLE, PasswordTokenRepo, RepoError, UserEmailEnqueue, UserRepo,
     },
 };
 use infrastructure::repositories::{
@@ -249,7 +248,10 @@ async fn resend_rejects_activated_and_unknown_users(pool: PgPool) {
     );
 
     assert_eq!(resend(&pool, id, 0).await, UserEmailEnqueue::WrongStatus);
-    assert_eq!(resend(&pool, Uuid::now_v7(), 0).await, UserEmailEnqueue::NotFound);
+    assert_eq!(
+        resend(&pool, Uuid::now_v7(), 0).await,
+        UserEmailEnqueue::NotFound
+    );
     assert_eq!(count(&pool, "outbox_events").await, 1);
 }
 
@@ -276,14 +278,19 @@ async fn resend_waits_for_user_row_lock_then_sees_committed_job(pool: PgPool) {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!pending.is_finished(), "gửi lại phải chờ khoá dòng user");
 
-    sqlx::query("INSERT INTO outbox_events (topic, payload) VALUES ('email.activation', $1::jsonb)")
-        .bind(format!(r#"{{"user_id":"{id}"}}"#))
-        .execute(&mut *other)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO outbox_events (topic, payload) VALUES ('email.activation', $1::jsonb)",
+    )
+    .bind(format!(r#"{{"user_id":"{id}"}}"#))
+    .execute(&mut *other)
+    .await
+    .unwrap();
     other.commit().await.unwrap();
 
     let outcome = pending.await.unwrap();
-    assert!(matches!(outcome, UserEmailEnqueue::TooSoon { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, UserEmailEnqueue::TooSoon { .. }),
+        "{outcome:?}"
+    );
     assert_eq!(count(&pool, "outbox_events").await, 1);
 }

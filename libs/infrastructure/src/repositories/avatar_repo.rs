@@ -1,6 +1,8 @@
 use domain::{
     outbox::{DeletePublicObjectsJob, OutboxMessage, STORAGE_DELETE_PUBLIC},
-    repositories::{AVATAR_MAIN_FILE, AVATAR_THUMB_FILE, AvatarRef, AvatarRepo, NewAvatar, RepoError},
+    repositories::{
+        AVATAR_MAIN_FILE, AVATAR_THUMB_FILE, AvatarRef, AvatarRepo, NewAvatar, RepoError,
+    },
 };
 use sqlx::{PgPool, Postgres, Transaction, types::uuid::Uuid};
 
@@ -65,7 +67,12 @@ pub(crate) async fn retire_current(
     let job = DeletePublicObjectsJob {
         keys: destinations
             .iter()
-            .flat_map(|d| [format!("{d}/{AVATAR_MAIN_FILE}"), format!("{d}/{AVATAR_THUMB_FILE}")])
+            .flat_map(|d| {
+                [
+                    format!("{d}/{AVATAR_MAIN_FILE}"),
+                    format!("{d}/{AVATAR_THUMB_FILE}"),
+                ]
+            })
             .collect(),
     };
     let message = OutboxMessage {

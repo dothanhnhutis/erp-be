@@ -269,8 +269,10 @@ pub struct NewAvatar {
 }
 
 pub trait AvatarRepo: Send + Sync {
-    fn current(&self, user_id: Uuid)
-    -> impl Future<Output = Result<Option<AvatarRef>, RepoError>> + Send;
+    fn current(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<Option<AvatarRef>, RepoError>> + Send;
 
     fn replace(
         &self,
@@ -376,7 +378,9 @@ pub trait RoleAdminRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<RoleDeletion, RepoError>> + Send;
 
-    fn list_permissions(&self) -> impl Future<Output = Result<Vec<PermissionInfo>, RepoError>> + Send;
+    fn list_permissions(
+        &self,
+    ) -> impl Future<Output = Result<Vec<PermissionInfo>, RepoError>> + Send;
 }
 
 pub trait SessionRepo {

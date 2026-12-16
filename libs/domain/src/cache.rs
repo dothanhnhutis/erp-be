@@ -89,11 +89,15 @@ pub struct RateCount {
 }
 
 pub trait RateLimiter: Send + Sync {
-    fn hit(&self, keys: &[RateKey])
-    -> impl Future<Output = Result<Vec<RateCount>, CacheError>> + Send;
+    fn hit(
+        &self,
+        keys: &[RateKey],
+    ) -> impl Future<Output = Result<Vec<RateCount>, CacheError>> + Send;
 
-    fn peek(&self, keys: &[String])
-    -> impl Future<Output = Result<Vec<RateCount>, CacheError>> + Send;
+    fn peek(
+        &self,
+        keys: &[String],
+    ) -> impl Future<Output = Result<Vec<RateCount>, CacheError>> + Send;
 
     fn reset(&self, key: &str) -> impl Future<Output = Result<(), CacheError>> + Send;
 }

@@ -123,9 +123,16 @@ mod tests {
         let res = send(preflight(WEB)).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(header(&res, "access-control-allow-origin"), Some(WEB));
-        assert_eq!(header(&res, "access-control-allow-credentials"), Some("true"));
+        assert_eq!(
+            header(&res, "access-control-allow-credentials"),
+            Some("true")
+        );
         assert_eq!(header(&res, "access-control-max-age"), Some("3600"));
-        assert!(header(&res, "access-control-allow-methods").unwrap().contains("POST"));
+        assert!(
+            header(&res, "access-control-allow-methods")
+                .unwrap()
+                .contains("POST")
+        );
         assert!(
             header(&res, "access-control-allow-headers")
                 .unwrap()
@@ -138,7 +145,11 @@ mod tests {
         let res = send(preflight("http://evil.example")).await;
         assert_eq!(header(&res, "access-control-allow-origin"), None);
 
-        let res = send(get_with("/small", &[(header::ORIGIN, "http://evil.example")])).await;
+        let res = send(get_with(
+            "/small",
+            &[(header::ORIGIN, "http://evil.example")],
+        ))
+        .await;
         assert_eq!(header(&res, "access-control-allow-origin"), None);
     }
 

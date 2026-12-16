@@ -32,6 +32,9 @@ mod tests {
         };
         let res = AvatarResponse::new(&avatar, &PublicUrls::new("https://cdn.example.com/"));
         assert_eq!(res.url, "https://cdn.example.com/avatars/u/f/512.jpg");
-        assert_eq!(res.thumbnail_url, "https://cdn.example.com/avatars/u/f/128.jpg");
+        assert_eq!(
+            res.thumbnail_url,
+            "https://cdn.example.com/avatars/u/f/128.jpg"
+        );
     }
 }

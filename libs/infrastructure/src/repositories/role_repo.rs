@@ -318,13 +318,14 @@ impl RoleAdminRepo for PgRoleRepo {
 
     async fn create(&self, role: NewRole, actor: &str) -> Result<RoleRecord, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        let id: uuid::Uuid =
-            sqlx::query_scalar("INSERT INTO roles (name, description) VALUES ($1, $2) RETURNING id")
-                .bind(&role.name)
-                .bind(&role.description)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(map_sqlx_error)?;
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO roles (name, description) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(&role.name)
+        .bind(&role.description)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
         grant_permissions(&mut tx, id, &role.permission_codes).await?;
         replace_grantables(&mut tx, id, &role.grantable_role_ids).await?;
 
@@ -411,7 +412,12 @@ impl RoleAdminRepo for PgRoleRepo {
             "DELETE FROM role_permissions WHERE role_id = $1",
             "DELETE FROM roles WHERE id = $1",
         ] {
-            match sqlx::query(sql).bind(id).execute(&mut *tx).await.map_err(map_sqlx_error) {
+            match sqlx::query(sql)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)
+            {
                 Ok(_) => {}
                 Err(RepoError::ForeignKeyViolation(_)) => return Ok(RoleDeletion::Referenced),
                 Err(e) => return Err(e),

@@ -22,7 +22,10 @@ pub struct Where {
 }
 
 impl Where {
-    pub fn next<'q>(&mut self, qb: &'q mut QueryBuilder<Postgres>) -> &'q mut QueryBuilder<Postgres> {
+    pub fn next<'q>(
+        &mut self,
+        qb: &'q mut QueryBuilder<Postgres>,
+    ) -> &'q mut QueryBuilder<Postgres> {
         let sep = if self.started { " AND " } else { " WHERE " };
         self.started = true;
         qb.push(sep)
@@ -81,7 +84,10 @@ mod tests {
             'a' => ("lower(t.a)", " NULLS LAST"),
             _ => ("t.b", ""),
         };
-        let keys = [SortKey::new('b', SortOrder::Desc), SortKey::new('a', SortOrder::Asc)];
+        let keys = [
+            SortKey::new('b', SortOrder::Desc),
+            SortKey::new('a', SortOrder::Asc),
+        ];
         assert_eq!(
             order_by(&keys, col, "t.id"),
             " ORDER BY t.b DESC, lower(t.a) ASC NULLS LAST, t.id DESC"

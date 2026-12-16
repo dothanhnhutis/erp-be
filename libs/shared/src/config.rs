@@ -162,9 +162,9 @@ pub fn parse_cors_origins(raw: &str) -> Result<Vec<String>, ConfigError> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
             let host_ok = !host.is_empty()
-                && host.chars().all(|c| {
-                    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')
-                });
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
             if scheme_ok && host_ok {
                 Ok(origin.to_ascii_lowercase())
             } else {
@@ -493,7 +493,9 @@ impl StorageConfig {
         };
         Ok(Self {
             endpoint: http_url("STORAGE_ENDPOINT")?,
-            region: env.opt("STORAGE_REGION").unwrap_or_else(|| "auto".to_owned()),
+            region: env
+                .opt("STORAGE_REGION")
+                .unwrap_or_else(|| "auto".to_owned()),
             access_key_id: env.req("STORAGE_ACCESS_KEY_ID")?,
             secret_access_key: env.req("STORAGE_SECRET_ACCESS_KEY")?,
             public_bucket: env.req("STORAGE_PUBLIC_BUCKET")?,
@@ -534,10 +536,7 @@ pub enum SmtpTls {
 #[derive(Clone, PartialEq, Eq)]
 pub enum SmtpAuth {
     None,
-    Password {
-        username: String,
-        password: String,
-    },
+    Password { username: String, password: String },
     XOAuth2(OAuth2Config),
 }
 
@@ -710,13 +709,19 @@ mod tests {
     fn storage_rejects_missing_or_non_http_values() {
         let mut pairs = STORAGE_OK.to_vec();
         pairs.retain(|(k, _)| *k != "STORAGE_PUBLIC_BUCKET");
-        assert!(matches!(storage(&pairs), Err(ConfigError::Missing("STORAGE_PUBLIC_BUCKET"))));
+        assert!(matches!(
+            storage(&pairs),
+            Err(ConfigError::Missing("STORAGE_PUBLIC_BUCKET"))
+        ));
 
         let mut pairs = STORAGE_OK.to_vec();
         pairs[4] = ("STORAGE_PUBLIC_BASE_URL", "cdn.example.com");
         assert!(matches!(
             storage(&pairs),
-            Err(ConfigError::InvalidValue { key: "STORAGE_PUBLIC_BASE_URL", .. })
+            Err(ConfigError::InvalidValue {
+                key: "STORAGE_PUBLIC_BASE_URL",
+                ..
+            })
         ));
     }
 
@@ -782,9 +787,10 @@ mod tests {
 
     #[test]
     fn cors_origins_are_normalized() {
-        let origins =
-            parse_cors_origins(" http://localhost:3000/, https://ERP.example.com ,tauri://localhost,")
-                .unwrap();
+        let origins = parse_cors_origins(
+            " http://localhost:3000/, https://ERP.example.com ,tauri://localhost,",
+        )
+        .unwrap();
         assert_eq!(
             origins,
             [
@@ -814,7 +820,10 @@ mod tests {
             assert!(
                 matches!(
                     parse_cors_origins(bad),
-                    Err(ConfigError::InvalidValue { key: "CORS_ALLOWED_ORIGINS", .. })
+                    Err(ConfigError::InvalidValue {
+                        key: "CORS_ALLOWED_ORIGINS",
+                        ..
+                    })
                 ),
                 "{bad}"
             );

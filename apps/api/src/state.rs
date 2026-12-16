@@ -3,9 +3,9 @@ use std::sync::Arc;
 use application::media::PublicUrls;
 use application::services::{
     account_service::AccountService,
-    avatar_service::AvatarService,
     activation_service::ActivationService,
     auth_service::{AuthService, AuthServiceInit},
+    avatar_service::AvatarService,
     catalog::{item::ItemService, item_file::ItemFileService, uom::UomService},
     notification::NotificationService,
     password_reset_service::PasswordResetService,

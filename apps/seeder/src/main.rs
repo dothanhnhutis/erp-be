@@ -44,10 +44,7 @@ enum Command {
     Dev {
         #[arg(long, help = "Xoá sạch dữ liệu (TRUNCATE) rồi seed lại từ đầu")]
         reset: bool,
-        #[arg(
-            long,
-            help = "Cho phép chạy khi DATABASE_URL không trỏ tới localhost"
-        )]
+        #[arg(long, help = "Cho phép chạy khi DATABASE_URL không trỏ tới localhost")]
         force: bool,
     },
     #[command(
@@ -132,7 +129,10 @@ async fn storage() -> Result<()> {
 }
 
 async fn migrate(pool: &PgPool) -> Result<()> {
-    MIGRATOR.run(pool).await.context("chạy migration thất bại")?;
+    MIGRATOR
+        .run(pool)
+        .await
+        .context("chạy migration thất bại")?;
     tracing::info!("migration: đã cập nhật tới bản mới nhất");
     warn_missing_triggers(pool).await
 }

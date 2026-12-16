@@ -9,8 +9,8 @@ pub mod topics {
     pub const EMAIL_ACTIVATION: &str = "email.activation";
     pub const EMAIL_PASSWORD_RESET: &str = "email.password_reset";
     pub const EMAIL_PASSWORD_CHANGED: &str = "email.password_changed";
-    pub use domain::outbox::STORAGE_DELETE_PUBLIC;
     pub use domain::outbox::STORAGE_DELETE_PRIVATE;
+    pub use domain::outbox::STORAGE_DELETE_PUBLIC;
 
     pub use domain::outbox::EMAIL_NOTIFICATION;
     pub use domain::outbox::NOTIFICATION_CREATE;

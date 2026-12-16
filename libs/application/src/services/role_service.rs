@@ -88,7 +88,10 @@ where
             .create(
                 NewRole {
                     name,
-                    description: req.description.map(|d| d.trim().to_owned()).unwrap_or_default(),
+                    description: req
+                        .description
+                        .map(|d| d.trim().to_owned())
+                        .unwrap_or_default(),
                     permission_codes,
                     grantable_role_ids,
                 },
@@ -251,7 +254,9 @@ fn normalize_codes(codes: Vec<String>) -> Result<Vec<String>, AppError> {
         .iter()
         .find(|c| !permissions::ALL.iter().any(|p| p.code == c.as_str()))
     {
-        return Err(AppError::Validation(format!("{PERMISSION_NOT_FOUND}: {unknown}")));
+        return Err(AppError::Validation(format!(
+            "{PERMISSION_NOT_FOUND}: {unknown}"
+        )));
     }
     Ok(codes)
 }
@@ -352,7 +357,11 @@ mod tests {
     }
 
     impl RoleAdminRepo for FakeRoles {
-        async fn list(&self, _: &RoleFilter, _: PageRequest) -> Result<Paged<RoleRecord>, RepoError> {
+        async fn list(
+            &self,
+            _: &RoleFilter,
+            _: PageRequest,
+        ) -> Result<Paged<RoleRecord>, RepoError> {
             Ok(Paged {
                 items: self.role.clone().into_iter().collect(),
                 total: 1,
@@ -545,7 +554,10 @@ mod tests {
         svc.create(
             grant(&actor),
             &actor,
-            create_req("  Nhân sự  ", &[codes::USER_VIEW, " USER_UPDATE ", codes::USER_VIEW]),
+            create_req(
+                "  Nhân sự  ",
+                &[codes::USER_VIEW, " USER_UPDATE ", codes::USER_VIEW],
+            ),
         )
         .await
         .unwrap();
@@ -553,20 +565,29 @@ mod tests {
             let created = svc.repo.created.lock().unwrap();
             assert_eq!(created[0].name, "Nhân sự");
             assert_eq!(created[0].description, "Mô tả");
-            assert_eq!(created[0].permission_codes, [codes::USER_UPDATE, codes::USER_VIEW]);
+            assert_eq!(
+                created[0].permission_codes,
+                [codes::USER_UPDATE, codes::USER_VIEW]
+            );
         }
 
         let err = svc
             .create(grant(&actor), &actor, create_req("X", &["KHONG_CO"]))
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m.contains("KHONG_CO")), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m.contains("KHONG_CO")),
+            "{err:?}"
+        );
 
         let err = svc
             .create(grant(&actor), &actor, create_req("   ", &[]))
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == ROLE_NAME_REQUIRED), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == ROLE_NAME_REQUIRED),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -574,10 +595,17 @@ mod tests {
         let svc = service(FakeRoles::default());
         let actor = actor(&[codes::ROLE_CREATE]);
         let err = svc
-            .create(grant(&actor), &actor, create_req("X", &[codes::USER_DELETE]))
+            .create(
+                grant(&actor),
+                &actor,
+                create_req("X", &[codes::USER_DELETE]),
+            )
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Forbidden(m) if m == PERMISSION_ESCALATION), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Forbidden(m) if m == PERMISSION_ESCALATION),
+            "{err:?}"
+        );
         assert!(svc.repo.created.lock().unwrap().is_empty());
     }
 
@@ -590,7 +618,10 @@ mod tests {
             .update(grant(&actor), &actor, Uuid::now_v7(), update_req(Some(&[])))
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Conflict(m) if m == SYSTEM_ROLE_PROTECTED), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m == SYSTEM_ROLE_PROTECTED),
+            "{err:?}"
+        );
 
         let mut status = update_req(None);
         status.status = Some(RoleStatus::Deactivated);
@@ -625,12 +656,18 @@ mod tests {
             .update(grant(&actor), &actor, Uuid::now_v7(), rename)
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Forbidden(m) if m == ROLE_TOO_POWERFUL), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Forbidden(m) if m == ROLE_TOO_POWERFUL),
+            "{err:?}"
+        );
         let err = svc
             .delete(grant(&actor), &actor, Uuid::now_v7())
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Forbidden(m) if m == ROLE_TOO_POWERFUL), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Forbidden(m) if m == ROLE_TOO_POWERFUL),
+            "{err:?}"
+        );
         assert!(svc.repo.patches.lock().unwrap().is_empty());
     }
 
@@ -653,7 +690,10 @@ mod tests {
             .update(grant(&actor), &actor, Uuid::now_v7(), update_req(None))
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == NOTHING_TO_UPDATE), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == NOTHING_TO_UPDATE),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -667,7 +707,10 @@ mod tests {
             .delete(grant(&actor), &actor, Uuid::now_v7())
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Conflict(m) if m.contains("3 người dùng")), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m.contains("3 người dùng")),
+            "{err:?}"
+        );
 
         let referenced = FakeRoles {
             deletion: Some(RoleDeletion::Referenced),
@@ -677,7 +720,10 @@ mod tests {
             .delete(grant(&actor), &actor, Uuid::now_v7())
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Conflict(m) if m == ROLE_REFERENCED), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m == ROLE_REFERENCED),
+            "{err:?}"
+        );
 
         let err = service(FakeRoles::default())
             .delete(grant(&actor), &actor, Uuid::now_v7())

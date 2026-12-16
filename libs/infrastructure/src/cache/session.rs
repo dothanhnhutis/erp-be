@@ -97,7 +97,11 @@ impl SessionCache for RedisSessionCache {
         Ok(())
     }
 
-    async fn forget_many(&self, user_id: &str, session_ids: &[uuid::Uuid]) -> Result<(), CacheError> {
+    async fn forget_many(
+        &self,
+        user_id: &str,
+        session_ids: &[uuid::Uuid],
+    ) -> Result<(), CacheError> {
         if session_ids.is_empty() {
             return Ok(());
         }

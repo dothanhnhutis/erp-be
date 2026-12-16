@@ -77,11 +77,17 @@ async fn create_and_update_replace_permission_set(pool: PgPool) {
     let repo = PgRoleRepo::new(pool.clone());
 
     let role = repo
-        .create(new_role("Kế toán", &[codes::USER_VIEW, codes::ROLE_VIEW]), "TEST")
+        .create(
+            new_role("Kế toán", &[codes::USER_VIEW, codes::ROLE_VIEW]),
+            "TEST",
+        )
         .await
         .unwrap();
     assert_eq!(role.permission_codes, [codes::ROLE_VIEW, codes::USER_VIEW]);
-    assert_eq!((role.code, role.status, role.user_count), (None, RoleStatus::Active, 0));
+    assert_eq!(
+        (role.code, role.status, role.user_count),
+        (None, RoleStatus::Active, 0)
+    );
 
     let updated = repo
         .update(
@@ -101,16 +107,26 @@ async fn create_and_update_replace_permission_set(pool: PgPool) {
     assert_eq!(updated.description, "mô tả");
     assert_eq!(updated.status, RoleStatus::Deactivated);
     assert_eq!(updated.permission_codes, [codes::USER_UPDATE]);
-    let deactivated: bool = sqlx::query_scalar("SELECT deactivated_at IS NOT NULL FROM roles WHERE id = $1")
-        .bind(role.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let deactivated: bool =
+        sqlx::query_scalar("SELECT deactivated_at IS NOT NULL FROM roles WHERE id = $1")
+            .bind(role.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(deactivated);
 
-    let err = repo.create(new_role("Kế toán trưởng", &[]), "TEST").await.unwrap_err();
-    assert!(matches!(&err, RepoError::UniqueViolation(c) if c == "uq_roles_name"), "{err:?}");
-    let err = repo.create(new_role("Khác", &["KHONG_CO"]), "TEST").await.unwrap_err();
+    let err = repo
+        .create(new_role("Kế toán trưởng", &[]), "TEST")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, RepoError::UniqueViolation(c) if c == "uq_roles_name"),
+        "{err:?}"
+    );
+    let err = repo
+        .create(new_role("Khác", &["KHONG_CO"]), "TEST")
+        .await
+        .unwrap_err();
     assert!(
         matches!(&err, RepoError::ForeignKeyViolation(c) if c == FK_ROLE_PERMISSIONS_PERMISSION),
         "{err:?}"
@@ -121,7 +137,12 @@ async fn create_and_update_replace_permission_set(pool: PgPool) {
         .unwrap();
     assert_eq!(n, 0);
 
-    assert!(repo.update(Uuid::now_v7(), RolePatch::default(), "TEST").await.unwrap().is_none());
+    assert!(
+        repo.update(Uuid::now_v7(), RolePatch::default(), "TEST")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
@@ -131,7 +152,10 @@ async fn list_counts_only_live_users_and_paginates(pool: PgPool) {
     for name in ["C", "a", "B"] {
         ids.push(repo.create(new_role(name, &[]), "TEST").await.unwrap().id);
     }
-    let (live, gone) = (insert_user(&pool, "live@erp.vn").await, insert_user(&pool, "gone@erp.vn").await);
+    let (live, gone) = (
+        insert_user(&pool, "live@erp.vn").await,
+        insert_user(&pool, "gone@erp.vn").await,
+    );
     assign(&pool, live, ids[0]).await;
     assign(&pool, gone, ids[0]).await;
     sqlx::query("UPDATE users SET deleted_at = NOW() WHERE id = $1")
@@ -140,14 +164,38 @@ async fn list_counts_only_live_users_and_paginates(pool: PgPool) {
         .await
         .unwrap();
 
-    let page = repo.list(&filter(), PageRequest { page: 1, page_size: 2 }).await.unwrap();
+    let page = repo
+        .list(
+            &filter(),
+            PageRequest {
+                page: 1,
+                page_size: 2,
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(page.total, 3);
-    assert_eq!(page.items.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a", "B"]);
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "B"]
+    );
     let c = repo.find(ids[0]).await.unwrap().unwrap();
     assert_eq!(c.user_count, 1);
 
     let found = repo
-        .list(&RoleFilter { q: Some("b".into()), ..filter() }, PageRequest { page: 1, page_size: 20 })
+        .list(
+            &RoleFilter {
+                q: Some("b".into()),
+                ..filter()
+            },
+            PageRequest {
+                page: 1,
+                page_size: 20,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(found.items.len(), 1);
@@ -160,10 +208,22 @@ async fn sorts_by_counts_status_and_name(pool: PgPool) {
 
     sync_system(&pool).await.unwrap();
     let repo = PgRoleRepo::new(pool.clone());
-    let kho = repo.create(new_role("Kho", &[codes::USER_VIEW]), "TEST").await.unwrap().id;
-    repo.create(new_role("Ban hang", &[]), "TEST").await.unwrap();
+    let kho = repo
+        .create(new_role("Kho", &[codes::USER_VIEW]), "TEST")
+        .await
+        .unwrap()
+        .id;
+    repo.create(new_role("Ban hang", &[]), "TEST")
+        .await
+        .unwrap();
     let ke = repo
-        .create(new_role("Ke toan", &[codes::USER_VIEW, codes::ROLE_VIEW, codes::USER_UPDATE]), "TEST")
+        .create(
+            new_role(
+                "Ke toan",
+                &[codes::USER_VIEW, codes::ROLE_VIEW, codes::USER_UPDATE],
+            ),
+            "TEST",
+        )
         .await
         .unwrap()
         .id;
@@ -181,46 +241,96 @@ async fn sorts_by_counts_status_and_name(pool: PgPool) {
             sort: keys.iter().map(|&(f, o)| SortKey::new(f, o)).collect(),
             ..filter()
         };
-        let page = repo.list(&f, PageRequest { page: 1, page_size: 20 }).await.unwrap();
-        page.items.into_iter().filter(|r| r.code.is_none()).map(|r| r.name).collect()
+        let page = repo
+            .list(
+                &f,
+                PageRequest {
+                    page: 1,
+                    page_size: 20,
+                },
+            )
+            .await
+            .unwrap();
+        page.items
+            .into_iter()
+            .filter(|r| r.code.is_none())
+            .map(|r| r.name)
+            .collect()
     };
 
-    assert_eq!(names(&[(UserCount, Desc), (Name, Asc)]).await, ["Ke toan", "Kho", "Ban hang"]);
-    assert_eq!(names(&[(PermissionCount, Desc)]).await, ["Ke toan", "Kho", "Ban hang"]);
-    assert_eq!(names(&[(PermissionCount, Asc)]).await, ["Ban hang", "Kho", "Ke toan"]);
+    assert_eq!(
+        names(&[(UserCount, Desc), (Name, Asc)]).await,
+        ["Ke toan", "Kho", "Ban hang"]
+    );
+    assert_eq!(
+        names(&[(PermissionCount, Desc)]).await,
+        ["Ke toan", "Kho", "Ban hang"]
+    );
+    assert_eq!(
+        names(&[(PermissionCount, Asc)]).await,
+        ["Ban hang", "Kho", "Ke toan"]
+    );
 
-    repo.update(kho, RolePatch { status: Some(RoleStatus::Deactivated), ..Default::default() }, "TEST")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(names(&[(Status, Asc), (UserCount, Desc)]).await, ["Ke toan", "Ban hang", "Kho"]);
-    assert_eq!(names(&[(Status, Desc), (Name, Desc)]).await, ["Kho", "Ke toan", "Ban hang"]);
+    repo.update(
+        kho,
+        RolePatch {
+            status: Some(RoleStatus::Deactivated),
+            ..Default::default()
+        },
+        "TEST",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        names(&[(Status, Asc), (UserCount, Desc)]).await,
+        ["Ke toan", "Ban hang", "Kho"]
+    );
+    assert_eq!(
+        names(&[(Status, Desc), (Name, Desc)]).await,
+        ["Kho", "Ke toan", "Ban hang"]
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
     sync_system(&pool).await.unwrap();
     let repo = PgRoleRepo::new(pool.clone());
-    let role = repo.create(new_role("Thủ kho", &[codes::USER_VIEW]), "TEST").await.unwrap();
-    let (u1, u2) = (insert_user(&pool, "u1@erp.vn").await, insert_user(&pool, "u2@erp.vn").await);
+    let role = repo
+        .create(new_role("Thủ kho", &[codes::USER_VIEW]), "TEST")
+        .await
+        .unwrap();
+    let (u1, u2) = (
+        insert_user(&pool, "u1@erp.vn").await,
+        insert_user(&pool, "u2@erp.vn").await,
+    );
     assign(&pool, u1, role.id).await;
     assign(&pool, u2, role.id).await;
 
-    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::InUse { users: 2 });
+    assert_eq!(
+        repo.delete(role.id, "TEST").await.unwrap(),
+        RoleDeletion::InUse { users: 2 }
+    );
 
     sqlx::query("UPDATE users SET deleted_at = NOW() WHERE id = $1")
         .bind(u1)
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::InUse { users: 1 });
+    assert_eq!(
+        repo.delete(role.id, "TEST").await.unwrap(),
+        RoleDeletion::InUse { users: 1 }
+    );
     sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
         .bind(u2)
         .execute(&pool)
         .await
         .unwrap();
     let actor = Uuid::now_v7().to_string();
-    assert_eq!(repo.delete(role.id, &actor).await.unwrap(), RoleDeletion::Deleted);
+    assert_eq!(
+        repo.delete(role.id, &actor).await.unwrap(),
+        RoleDeletion::Deleted
+    );
 
     let left: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM roles WHERE id = $1), \
@@ -233,7 +343,10 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
     .unwrap();
     assert_eq!(left, (0, 0, 0));
     assert!(repo.find(role.id).await.unwrap().is_none());
-    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::NotFound);
+    assert_eq!(
+        repo.delete(role.id, "TEST").await.unwrap(),
+        RoleDeletion::NotFound
+    );
 
     let (old_name, changed_by): (String, String) = sqlx::query_as(
         "SELECT old_data->>'name', changed_by FROM audit_logs \
@@ -243,7 +356,10 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!((old_name.as_str(), changed_by.as_str()), ("Thủ kho", actor.as_str()));
+    assert_eq!(
+        (old_name.as_str(), changed_by.as_str()),
+        ("Thủ kho", actor.as_str())
+    );
 
     repo.create(new_role("Thủ kho", &[]), "TEST").await.unwrap();
 }
@@ -251,7 +367,10 @@ async fn delete_is_blocked_while_assigned_then_removes_row(pool: PgPool) {
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn delete_reports_reference_from_other_tables(pool: PgPool) {
     let repo = PgRoleRepo::new(pool.clone());
-    let role = repo.create(new_role("Duyệt phiếu", &[]), "TEST").await.unwrap();
+    let role = repo
+        .create(new_role("Duyệt phiếu", &[]), "TEST")
+        .await
+        .unwrap();
     sqlx::query(
         "CREATE TABLE demo_approval (id uuid PRIMARY KEY DEFAULT uuidv7(), \
          role_id uuid NOT NULL REFERENCES roles (id) ON DELETE RESTRICT)",
@@ -265,37 +384,69 @@ async fn delete_reports_reference_from_other_tables(pool: PgPool) {
         .await
         .unwrap();
 
-    assert_eq!(repo.delete(role.id, "TEST").await.unwrap(), RoleDeletion::Referenced);
-    assert!(repo.find(role.id).await.unwrap().is_some(), "rollback → vai trò vẫn còn");
+    assert_eq!(
+        repo.delete(role.id, "TEST").await.unwrap(),
+        RoleDeletion::Referenced
+    );
+    assert!(
+        repo.find(role.id).await.unwrap().is_some(),
+        "rollback → vai trò vẫn còn"
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn role_name_is_unique(pool: PgPool) {
     let repo = PgRoleRepo::new(pool.clone());
     repo.create(new_role("Kế toán", &[]), "TEST").await.unwrap();
-    let err = repo.create(new_role("Kế toán", &[]), "TEST").await.unwrap_err();
-    assert!(matches!(&err, RepoError::UniqueViolation(c) if c == "uq_roles_name"), "{err:?}");
+    let err = repo
+        .create(new_role("Kế toán", &[]), "TEST")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, RepoError::UniqueViolation(c) if c == "uq_roles_name"),
+        "{err:?}"
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn system_role_is_protected(pool: PgPool) {
     sync_system(&pool).await.unwrap();
     let repo = PgRoleRepo::new(pool.clone());
-    let sa = system_role_id(&pool, SUPER_ADMIN.code).await.unwrap().unwrap();
+    let sa = system_role_id(&pool, SUPER_ADMIN.code)
+        .await
+        .unwrap()
+        .unwrap();
 
     assert_eq!(repo.delete(sa, "TEST").await.unwrap(), RoleDeletion::System);
 
     let renamed = repo
-        .update(sa, RolePatch { name: Some("Quản trị hệ thống".into()), ..Default::default() }, "TEST")
+        .update(
+            sa,
+            RolePatch {
+                name: Some("Quản trị hệ thống".into()),
+                ..Default::default()
+            },
+            "TEST",
+        )
         .await
         .unwrap()
         .unwrap();
     assert_eq!(renamed.name, "Quản trị hệ thống");
     let err = repo
-        .update(sa, RolePatch { status: Some(RoleStatus::Deactivated), ..Default::default() }, "TEST")
+        .update(
+            sa,
+            RolePatch {
+                status: Some(RoleStatus::Deactivated),
+                ..Default::default()
+            },
+            "TEST",
+        )
         .await
         .unwrap_err();
-    assert!(matches!(&err, RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED), "{err:?}");
+    assert!(
+        matches!(&err, RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED),
+        "{err:?}"
+    );
 
     let err = sqlx::query("DELETE FROM roles WHERE id = $1")
         .bind(sa)
@@ -303,7 +454,10 @@ async fn system_role_is_protected(pool: PgPool) {
         .await
         .map_err(map_sqlx_error)
         .unwrap_err();
-    assert!(matches!(&err, RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED), "{err:?}");
+    assert!(
+        matches!(&err, RepoError::CheckViolation(c) if c == CHK_ROLES_SYSTEM_PROTECTED),
+        "{err:?}"
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
@@ -311,7 +465,10 @@ async fn permission_catalog_comes_from_db(pool: PgPool) {
     sync_system(&pool).await.unwrap();
     let repo = PgRoleRepo::new(pool.clone());
     let all = repo.list_permissions().await.unwrap();
-    assert!(all.iter().any(|p| p.code == codes::USER_DELETE && p.description == "Xoá người dùng"));
+    assert!(
+        all.iter()
+            .any(|p| p.code == codes::USER_DELETE && p.description == "Xoá người dùng")
+    );
     let mut sorted = all.clone();
     sorted.sort_by(|a, b| a.code.cmp(&b.code));
     assert_eq!(all, sorted);

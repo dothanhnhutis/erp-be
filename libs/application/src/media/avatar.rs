@@ -16,7 +16,12 @@ pub struct ProcessedAvatar {
 pub fn process(bytes: &[u8]) -> Result<ProcessedAvatar, AvatarImageError> {
     let img = decode_untrusted(bytes)?;
     let side = img.width().min(img.height());
-    let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+    let square = img.crop_imm(
+        (img.width() - side) / 2,
+        (img.height() - side) / 2,
+        side,
+        side,
+    );
     let flat = flatten_on_white(&square);
 
     let main_side = side.min(MAIN_SIZE);
@@ -42,7 +47,12 @@ mod tests {
     fn png(img: &RgbaImage) -> Vec<u8> {
         let mut out = Vec::new();
         PngEncoder::new(&mut out)
-            .write_image(img, img.width(), img.height(), image::ExtendedColorType::Rgba8)
+            .write_image(
+                img,
+                img.width(),
+                img.height(),
+                image::ExtendedColorType::Rgba8,
+            )
             .unwrap();
         out
     }
@@ -57,9 +67,17 @@ mod tests {
     }
 
     fn jpeg_with_exif(w: u32, h: u32, orientation: u16) -> Vec<u8> {
-        let img = RgbImage::from_fn(w, h, |x, _| if x < w / 2 { Rgb([255, 0, 0]) } else { Rgb([0, 0, 255]) });
+        let img = RgbImage::from_fn(w, h, |x, _| {
+            if x < w / 2 {
+                Rgb([255, 0, 0])
+            } else {
+                Rgb([0, 0, 255])
+            }
+        });
         let mut plain = Vec::new();
-        JpegEncoder::new_with_quality(&mut plain, 95).encode_image(&img).unwrap();
+        JpegEncoder::new_with_quality(&mut plain, 95)
+            .encode_image(&img)
+            .unwrap();
 
         let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
         exif.extend_from_slice(&orientation.to_be_bytes());
@@ -91,8 +109,16 @@ mod tests {
         let thumb = decode(&out.thumb);
         assert_eq!(main.dimensions(), (MAIN_SIZE, MAIN_SIZE));
         assert_eq!(thumb.dimensions(), (THUMB_SIZE, THUMB_SIZE));
-        assert!(near(main.get_pixel(2, 2), [255, 255, 255]), "{:?}", main.get_pixel(2, 2));
-        assert!(near(main.get_pixel(256, 256), [255, 0, 0]), "{:?}", main.get_pixel(256, 256));
+        assert!(
+            near(main.get_pixel(2, 2), [255, 255, 255]),
+            "{:?}",
+            main.get_pixel(2, 2)
+        );
+        assert!(
+            near(main.get_pixel(256, 256), [255, 0, 0]),
+            "{:?}",
+            main.get_pixel(256, 256)
+        );
         assert!(!out.main.windows(4).any(|w| w == b"Exif"));
     }
 
@@ -103,10 +129,20 @@ mod tests {
         let out = process(&src).unwrap();
         let main = decode(&out.main);
         assert_eq!(out.main_side, 200, "ảnh gốc nhỏ hơn 512 → không phóng to");
-        assert!(near(main.get_pixel(100, 10), [255, 0, 0]), "trên phải đỏ: {:?}", main.get_pixel(100, 10));
-        assert!(near(main.get_pixel(100, 190), [0, 0, 255]), "dưới phải xanh: {:?}", main.get_pixel(100, 190));
+        assert!(
+            near(main.get_pixel(100, 10), [255, 0, 0]),
+            "trên phải đỏ: {:?}",
+            main.get_pixel(100, 10)
+        );
+        assert!(
+            near(main.get_pixel(100, 190), [0, 0, 255]),
+            "dưới phải xanh: {:?}",
+            main.get_pixel(100, 190)
+        );
         for jpeg in [&out.main, &out.thumb] {
-            assert!(!jpeg.windows(4).any(|w| w == b"Exif") && !jpeg.windows(3).any(|w| w == b"GPS"));
+            assert!(
+                !jpeg.windows(4).any(|w| w == b"Exif") && !jpeg.windows(3).any(|w| w == b"GPS")
+            );
         }
     }
 
@@ -123,9 +159,18 @@ mod tests {
 
     #[test]
     fn rejects_non_images_tiny_huge_and_corrupt() {
-        assert_eq!(process(b"<svg onload=alert(1)>").unwrap_err(), AvatarImageError::UnsupportedFormat);
-        assert_eq!(process(b"GIF89a....").unwrap_err(), AvatarImageError::UnsupportedFormat);
-        assert_eq!(process(b"").unwrap_err(), AvatarImageError::UnsupportedFormat);
+        assert_eq!(
+            process(b"<svg onload=alert(1)>").unwrap_err(),
+            AvatarImageError::UnsupportedFormat
+        );
+        assert_eq!(
+            process(b"GIF89a....").unwrap_err(),
+            AvatarImageError::UnsupportedFormat
+        );
+        assert_eq!(
+            process(b"").unwrap_err(),
+            AvatarImageError::UnsupportedFormat
+        );
 
         let tiny = png(&RgbaImage::from_pixel(32, 400, Rgba([0, 0, 0, 255])));
         assert_eq!(process(&tiny).unwrap_err(), AvatarImageError::TooSmall);

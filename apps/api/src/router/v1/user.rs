@@ -17,9 +17,9 @@ use crate::{
         me::{change_password_handler, me_handler, update_me_handler},
         resend_activation::resend_activation_handler,
         sessions::{
-            list_my_sessions_handler, list_user_sessions_handler,
-            revoke_all_user_sessions_handler, revoke_my_other_sessions_handler,
-            revoke_my_session_handler, revoke_user_session_handler,
+            list_my_sessions_handler, list_user_sessions_handler, revoke_all_user_sessions_handler,
+            revoke_my_other_sessions_handler, revoke_my_session_handler,
+            revoke_user_session_handler,
         },
     },
     middlewares::route_limit::{RouteLimit, policy, route_limit},
@@ -51,7 +51,10 @@ where
             "/me/sessions/revoke-others",
             post(revoke_my_other_sessions_handler),
         )
-        .route("/me/sessions/{session_id}", delete(revoke_my_session_handler))
+        .route(
+            "/me/sessions/{session_id}",
+            delete(revoke_my_session_handler),
+        )
         .route("/", get(list_users_handler).post(create_user_handler))
         .route("/assignable-roles", get(assignable_roles_handler))
         .route(

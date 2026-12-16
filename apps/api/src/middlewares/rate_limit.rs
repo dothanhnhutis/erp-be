@@ -136,8 +136,11 @@ pub async fn rate_limit(
             .await
         {
             Ok(counts) => {
-                let buckets: Vec<(u64, RateCount)> =
-                    counts.first().map(|c| (u64::from(limit), *c)).into_iter().collect();
+                let buckets: Vec<(u64, RateCount)> = counts
+                    .first()
+                    .map(|c| (u64::from(limit), *c))
+                    .into_iter()
+                    .collect();
                 let (retry_after, info) = decide(&buckets);
                 if let Some(secs) = retry_after {
                     let mut res = too_many(

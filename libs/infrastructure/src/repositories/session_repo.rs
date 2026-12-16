@@ -138,9 +138,8 @@ static REVOKE_FOR_USER: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-static ACTIVE_IDS_FOR_USER: LazyLock<String> = LazyLock::new(|| {
-    format!("SELECT id FROM user_sessions WHERE user_id = $1 AND {ALIVE}")
-});
+static ACTIVE_IDS_FOR_USER: LazyLock<String> =
+    LazyLock::new(|| format!("SELECT id FROM user_sessions WHERE user_id = $1 AND {ALIVE}"));
 
 static LIST_ACTIVE_FOR_USER: LazyLock<String> = LazyLock::new(|| {
     format!(

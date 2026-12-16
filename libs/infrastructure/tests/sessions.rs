@@ -11,7 +11,13 @@ async fn insert_user(pool: &PgPool, email: &str) -> Uuid {
         .unwrap()
 }
 
-async fn add_session(pool: &PgPool, user_id: Uuid, expires: &str, absolute: &str, last_seen: &str) -> Uuid {
+async fn add_session(
+    pool: &PgPool,
+    user_id: Uuid,
+    expires: &str,
+    absolute: &str,
+    last_seen: &str,
+) -> Uuid {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO user_sessions
                (user_id, refresh_token_hash, device_type, device_name, ip_address,
@@ -48,11 +54,17 @@ async fn lists_only_alive_sessions_most_recent_first(pool: PgPool) {
     add_session(&pool, other, "1 day", "7 days", "0 seconds").await;
 
     let list = repo.list_active_for_user(user).await.unwrap();
-    assert_eq!(list.iter().map(|s| s.id).collect::<Vec<_>>(), [newer, older]);
+    assert_eq!(
+        list.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [newer, older]
+    );
     assert_eq!(list[0].ip_address.as_deref(), Some("203.0.113.7"));
     assert_eq!(list[0].device_name.as_deref(), Some("iPhone"));
 
-    let mut ids = repo.revoke_all_for_user(user, Some(newer), "USER").await.unwrap();
+    let mut ids = repo
+        .revoke_all_for_user(user, Some(newer), "USER")
+        .await
+        .unwrap();
     ids.sort();
     assert_eq!(ids, [older]);
     assert_eq!(reason(&pool, slid_out).await, None);
@@ -65,19 +77,43 @@ async fn lists_only_alive_sessions_most_recent_first(pool: PgPool) {
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn revoke_one_only_touches_own_alive_session(pool: PgPool) {
     let repo = PgSessionRepo::new(pool.clone());
-    let (an, binh) = (insert_user(&pool, "an@erp.vn").await, insert_user(&pool, "binh@erp.vn").await);
+    let (an, binh) = (
+        insert_user(&pool, "an@erp.vn").await,
+        insert_user(&pool, "binh@erp.vn").await,
+    );
     let an_session = add_session(&pool, an, "1 day", "7 days", "0 seconds").await;
     let binh_session = add_session(&pool, binh, "1 day", "7 days", "0 seconds").await;
     let expired = add_session(&pool, an, "-1 minute", "7 days", "0 seconds").await;
 
-    assert!(!repo.revoke_for_user(an, binh_session, "USER").await.unwrap(), "phiên của người khác");
+    assert!(
+        !repo
+            .revoke_for_user(an, binh_session, "USER")
+            .await
+            .unwrap(),
+        "phiên của người khác"
+    );
     assert_eq!(reason(&pool, binh_session).await, None);
-    assert!(!repo.revoke_for_user(an, expired, "USER").await.unwrap(), "phiên đã hết hạn");
+    assert!(
+        !repo.revoke_for_user(an, expired, "USER").await.unwrap(),
+        "phiên đã hết hạn"
+    );
 
-    assert!(repo.revoke_for_user(an, an_session, "FORCED").await.unwrap());
+    assert!(
+        repo.revoke_for_user(an, an_session, "FORCED")
+            .await
+            .unwrap()
+    );
     assert_eq!(reason(&pool, an_session).await.as_deref(), Some("FORCED"));
-    assert!(!repo.revoke_for_user(an, an_session, "USER").await.unwrap(), "đã thu hồi rồi");
+    assert!(
+        !repo.revoke_for_user(an, an_session, "USER").await.unwrap(),
+        "đã thu hồi rồi"
+    );
     assert_eq!(reason(&pool, an_session).await.as_deref(), Some("FORCED"));
 
-    assert_eq!(repo.revoke_all_for_user(binh, None, "FORCED").await.unwrap(), [binh_session]);
+    assert_eq!(
+        repo.revoke_all_for_user(binh, None, "FORCED")
+            .await
+            .unwrap(),
+        [binh_session]
+    );
 }

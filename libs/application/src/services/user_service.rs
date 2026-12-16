@@ -517,10 +517,13 @@ mod tests {
             outbox: OutboxMessage,
             throttle: EmailThrottle,
         ) -> Result<UserEmailEnqueue, RepoError> {
-            self.resent
-                .lock()
-                .unwrap()
-                .push((user_id, expected, actor.to_owned(), outbox, throttle));
+            self.resent.lock().unwrap().push((
+                user_id,
+                expected,
+                actor.to_owned(),
+                outbox,
+                throttle,
+            ));
             Ok(self.resend_outcome.unwrap_or(UserEmailEnqueue::Enqueued))
         }
     }
@@ -767,7 +770,12 @@ mod tests {
         let cases = [
             (UserEmailEnqueue::NotFound, "NotFound"),
             (UserEmailEnqueue::WrongStatus, "Conflict"),
-            (UserEmailEnqueue::TooSoon { retry_after_secs: 42 }, "TooManyRequests"),
+            (
+                UserEmailEnqueue::TooSoon {
+                    retry_after_secs: 42,
+                },
+                "TooManyRequests",
+            ),
         ];
         for (outcome, expected) in cases {
             let err = resend_service(Some(outcome))
@@ -776,9 +784,13 @@ mod tests {
                 .unwrap_err();
             let ok = match (&err, expected) {
                 (AppError::NotFound(_), "NotFound") | (AppError::Conflict(_), "Conflict") => true,
-                (AppError::TooManyRequests { retry_after_secs, message }, "TooManyRequests") => {
-                    *retry_after_secs == 42 && message.contains("42 giây")
-                }
+                (
+                    AppError::TooManyRequests {
+                        retry_after_secs,
+                        message,
+                    },
+                    "TooManyRequests",
+                ) => *retry_after_secs == 42 && message.contains("42 giây"),
                 _ => false,
             };
             assert!(ok, "{outcome:?} → {err:?}");
@@ -795,7 +807,11 @@ mod tests {
         let page = service.list(grant(&actor), query).await.unwrap();
         assert_eq!(page.items.len(), 1);
         assert_eq!(
-            (page.pagination.page, page.pagination.total, page.pagination.total_pages),
+            (
+                page.pagination.page,
+                page.pagination.total,
+                page.pagination.total_pages
+            ),
             (2, 41, 3)
         );
     }
@@ -810,7 +826,10 @@ mod tests {
             FakeRoles::default(),
         );
         let actor = actor(&[codes::USER_VIEW]);
-        let err = service.get(grant(&actor), Uuid::now_v7()).await.unwrap_err();
+        let err = service
+            .get(grant(&actor), Uuid::now_v7())
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)), "{err:?}");
     }
 
@@ -840,7 +859,10 @@ mod tests {
             .update(&actor, target, update_req(Some("   "), None))
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == DISPLAY_NAME_REQUIRED), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == DISPLAY_NAME_REQUIRED),
+            "{err:?}"
+        );
         assert!(service.user_repo.calls().is_empty());
     }
 
@@ -1160,7 +1182,10 @@ mod tests {
             },
             FakeRoles::default(),
         );
-        let err = missing.delete(grant(&actor), &actor, target).await.unwrap_err();
+        let err = missing
+            .delete(grant(&actor), &actor, target)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)), "{err:?}");
     }
 }

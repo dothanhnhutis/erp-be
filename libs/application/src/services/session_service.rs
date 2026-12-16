@@ -12,8 +12,7 @@ use crate::{
 };
 
 pub const SESSION_NOT_FOUND: &str = "Không tìm thấy phiên đăng nhập";
-pub const USE_LOGOUT_FOR_CURRENT: &str =
-    "Đây là phiên bạn đang dùng; hãy dùng chức năng đăng xuất";
+pub const USE_LOGOUT_FOR_CURRENT: &str = "Đây là phiên bạn đang dùng; hãy dùng chức năng đăng xuất";
 pub const USE_OWN_SESSIONS: &str =
     "Hãy quản lý phiên đăng nhập của chính bạn ở mục tài khoản của tôi";
 pub const USER_NOT_FOUND: &str = "Không tìm thấy người dùng";
@@ -223,7 +222,11 @@ mod tests {
         }
         async fn list_active_for_user(&self, user_id: Uuid) -> Result<Vec<Session>, RepoError> {
             let alive = self.alive.lock().unwrap();
-            Ok(alive.iter().filter(|s| s.user_id == user_id).cloned().collect())
+            Ok(alive
+                .iter()
+                .filter(|s| s.user_id == user_id)
+                .cloned()
+                .collect())
         }
         async fn revoke_for_user(
             &self,
@@ -236,7 +239,10 @@ mod tests {
             alive.retain(|s| !(s.id == session_id && s.user_id == user_id));
             let hit = alive.len() < before;
             if hit {
-                self.revoked.lock().unwrap().push((session_id, reason.into()));
+                self.revoked
+                    .lock()
+                    .unwrap()
+                    .push((session_id, reason.into()));
             }
             Ok(hit)
         }
@@ -350,11 +356,11 @@ mod tests {
         let staff_sessions = [session(staff), session(staff)];
         let (current, other_device) = (mine[0].id, mine[1].id);
         let sessions = FakeSessions::default();
-        sessions
-            .alive
-            .lock()
-            .unwrap()
-            .extend(mine.into_iter().chain(staff_sessions).chain([session(boss)]));
+        sessions.alive.lock().unwrap().extend(
+            mine.into_iter()
+                .chain(staff_sessions)
+                .chain([session(boss)]),
+        );
         let directory = || {
             let (hr_role, worker_role, super_role) = (role_ids[0], role_ids[1], role_ids[2]);
             let users = HashMap::from([
@@ -381,7 +387,10 @@ mod tests {
     }
 
     fn admin(f: &Fixture) -> Actor {
-        Actor::user(f.me, [codes::USER_SESSION_REVOKE, codes::USER_VIEW].map(String::from))
+        Actor::user(
+            f.me,
+            [codes::USER_SESSION_REVOKE, codes::USER_VIEW].map(String::from),
+        )
     }
 
     fn revoked(f: &Fixture) -> Vec<(Uuid, String)> {
@@ -393,29 +402,61 @@ mod tests {
         let f = fixture();
         let list = f.svc.list_mine(f.me, f.current).await.unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(list.iter().filter(|s| s.current).map(|s| s.id).collect::<Vec<_>>(), [f.current]);
+        assert_eq!(
+            list.iter()
+                .filter(|s| s.current)
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            [f.current]
+        );
         assert!(list[0].expires_at < Utc::now() + Duration::days(2));
     }
 
     #[tokio::test]
     async fn revoke_mine_rejects_current_and_foreign_sessions() {
         let f = fixture();
-        let err = f.svc.revoke_mine(f.me, f.current, f.current).await.unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == USE_LOGOUT_FOR_CURRENT), "{err:?}");
+        let err = f
+            .svc
+            .revoke_mine(f.me, f.current, f.current)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == USE_LOGOUT_FOR_CURRENT),
+            "{err:?}"
+        );
 
-        let staff_session = f.svc.session_repo.list_active_for_user(f.staff).await.unwrap()[0].id;
-        let err = f.svc.revoke_mine(f.me, f.current, staff_session).await.unwrap_err();
-        assert!(matches!(&err, AppError::NotFound(m) if m == SESSION_NOT_FOUND), "{err:?}");
+        let staff_session = f
+            .svc
+            .session_repo
+            .list_active_for_user(f.staff)
+            .await
+            .unwrap()[0]
+            .id;
+        let err = f
+            .svc
+            .revoke_mine(f.me, f.current, staff_session)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::NotFound(m) if m == SESSION_NOT_FOUND),
+            "{err:?}"
+        );
         assert!(revoked(&f).is_empty());
 
-        f.svc.revoke_mine(f.me, f.current, f.other_device).await.unwrap();
+        f.svc
+            .revoke_mine(f.me, f.current, f.other_device)
+            .await
+            .unwrap();
         assert_eq!(revoked(&f), [(f.other_device, "USER".to_owned())]);
     }
 
     #[tokio::test]
     async fn revoke_my_others_keeps_current_device() {
         let f = fixture();
-        assert_eq!(f.svc.revoke_my_others(f.me, f.current).await.unwrap(), [f.other_device]);
+        assert_eq!(
+            f.svc.revoke_my_others(f.me, f.current).await.unwrap(),
+            [f.other_device]
+        );
         let left = f.svc.list_mine(f.me, f.current).await.unwrap();
         assert_eq!(left.iter().map(|s| s.id).collect::<Vec<_>>(), [f.current]);
     }
@@ -426,9 +467,17 @@ mod tests {
         let actor = admin(&f);
         let granted = || actor.require::<UserSessionRevoke>().unwrap();
 
-        let list = f.svc.list_for_user(granted(), &actor, f.staff).await.unwrap();
+        let list = f
+            .svc
+            .list_for_user(granted(), &actor, f.staff)
+            .await
+            .unwrap();
         assert!(list.len() == 2 && list.iter().all(|s| !s.current));
-        let ids = f.svc.revoke_all_for_user(granted(), &actor, f.staff).await.unwrap();
+        let ids = f
+            .svc
+            .revoke_all_for_user(granted(), &actor, f.staff)
+            .await
+            .unwrap();
         assert_eq!(ids.len(), 2);
         assert!(revoked(&f).iter().all(|(_, reason)| reason == "FORCED"));
 
@@ -467,6 +516,9 @@ mod tests {
             .revoke_for_user(granted(), &actor, f.staff, f.other_device)
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::NotFound(m) if m == SESSION_NOT_FOUND), "{err:?}");
+        assert!(
+            matches!(&err, AppError::NotFound(m) if m == SESSION_NOT_FOUND),
+            "{err:?}"
+        );
     }
 }

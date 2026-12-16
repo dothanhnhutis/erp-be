@@ -75,12 +75,36 @@ async fn reset_token_is_issued_only_for_active_users(pool: PgPool) {
         .await
         .unwrap();
 
-    assert!(tokens.issue(ResetPassword, active, "h1", in_30m).await.unwrap());
-    assert!(!tokens.issue(ResetPassword, deactivated, "h2", in_30m).await.unwrap());
-    assert!(!tokens.issue(ResetPassword, pending, "h3", in_30m).await.unwrap());
-    assert!(!tokens.issue(ResetPassword, Uuid::now_v7(), "h4", in_30m).await.unwrap());
+    assert!(
+        tokens
+            .issue(ResetPassword, active, "h1", in_30m)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tokens
+            .issue(ResetPassword, deactivated, "h2", in_30m)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tokens
+            .issue(ResetPassword, pending, "h3", in_30m)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tokens
+            .issue(ResetPassword, Uuid::now_v7(), "h4", in_30m)
+            .await
+            .unwrap()
+    );
 
-    let holder = tokens.find_user_by_token(ResetPassword, "h1").await.unwrap().unwrap();
+    let holder = tokens
+        .find_user_by_token(ResetPassword, "h1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(holder.id, active);
 }
 
@@ -90,16 +114,28 @@ async fn reset_is_single_use_and_signs_out_everywhere(pool: PgPool) {
     let tokens = PgPasswordTokenRepo::new(pool.clone());
     let in_30m = Utc::now() + Duration::minutes(30);
 
-    assert!(tokens.issue(ResetPassword, id, "hash-a", in_30m).await.unwrap());
-    assert!(tokens.issue(ResetPassword, id, "hash-b", in_30m).await.unwrap());
+    assert!(
+        tokens
+            .issue(ResetPassword, id, "hash-a", in_30m)
+            .await
+            .unwrap()
+    );
+    assert!(
+        tokens
+            .issue(ResetPassword, id, "hash-b", in_30m)
+            .await
+            .unwrap()
+    );
     let s1 = add_session(&pool, id).await;
     let s2 = add_session(&pool, id).await;
     let logged_out = add_session(&pool, id).await;
-    sqlx::query("UPDATE user_sessions SET revoked_at = NOW(), revoke_reason = 'LOGOUT' WHERE id = $1")
-        .bind(logged_out)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE user_sessions SET revoked_at = NOW(), revoke_reason = 'LOGOUT' WHERE id = $1",
+    )
+    .bind(logged_out)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let mut revoked = tokens
         .reset_password_with_token("hash-a", id, NEW_HASH, changed_outbox(id))
@@ -120,14 +156,19 @@ async fn reset_is_single_use_and_signs_out_everywhere(pool: PgPool) {
             .unwrap();
     assert!(changed_at.is_some());
 
-    let reasons: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, revoke_reason FROM user_sessions WHERE user_id = $1 ORDER BY id")
-            .bind(id)
-            .fetch_all(&pool)
-            .await
-            .unwrap();
+    let reasons: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, revoke_reason FROM user_sessions WHERE user_id = $1 ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     for (sid, reason) in reasons {
-        let want = if sid == logged_out { "LOGOUT" } else { "FORCED" };
+        let want = if sid == logged_out {
+            "LOGOUT"
+        } else {
+            "FORCED"
+        };
         assert_eq!(reason, want, "phiên {sid}");
     }
 
@@ -136,7 +177,10 @@ async fn reset_is_single_use_and_signs_out_everywhere(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!((topic.as_str(), user_id), ("email.password_changed", id.to_string()));
+    assert_eq!(
+        (topic.as_str(), user_id),
+        ("email.password_changed", id.to_string())
+    );
 
     assert!(
         tokens
@@ -145,7 +189,13 @@ async fn reset_is_single_use_and_signs_out_everywhere(pool: PgPool) {
             .unwrap()
             .is_none()
     );
-    assert!(tokens.find_user_by_token(ResetPassword, "hash-b").await.unwrap().is_none());
+    assert!(
+        tokens
+            .find_user_by_token(ResetPassword, "hash-b")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         tokens
             .reset_password_with_token("hash-b", id, OLD_HASH, changed_outbox(id))
@@ -166,18 +216,34 @@ async fn expired_or_foreign_token_changes_nothing(pool: PgPool) {
 
     assert!(
         tokens
-            .issue(ResetPassword, alice, "expired", Utc::now() - Duration::minutes(1))
+            .issue(
+                ResetPassword,
+                alice,
+                "expired",
+                Utc::now() - Duration::minutes(1)
+            )
             .await
             .unwrap()
     );
     assert!(
         tokens
-            .issue(ResetPassword, alice, "alice-ok", Utc::now() + Duration::minutes(30))
+            .issue(
+                ResetPassword,
+                alice,
+                "alice-ok",
+                Utc::now() + Duration::minutes(30)
+            )
             .await
             .unwrap()
     );
 
-    assert!(tokens.find_user_by_token(ResetPassword, "expired").await.unwrap().is_none());
+    assert!(
+        tokens
+            .find_user_by_token(ResetPassword, "expired")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         tokens
             .reset_password_with_token("expired", alice, NEW_HASH, changed_outbox(alice))
@@ -211,7 +277,12 @@ async fn deactivated_after_request_cannot_reset(pool: PgPool) {
     let tokens = PgPasswordTokenRepo::new(pool.clone());
     assert!(
         tokens
-            .issue(ResetPassword, id, "hash-a", Utc::now() + Duration::minutes(30))
+            .issue(
+                ResetPassword,
+                id,
+                "hash-a",
+                Utc::now() + Duration::minutes(30)
+            )
             .await
             .unwrap()
     );
@@ -223,7 +294,13 @@ async fn deactivated_after_request_cannot_reset(pool: PgPool) {
         .await
         .unwrap();
 
-    assert!(tokens.find_user_by_token(ResetPassword, "hash-a").await.unwrap().is_none());
+    assert!(
+        tokens
+            .find_user_by_token(ResetPassword, "hash-a")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         tokens
             .reset_password_with_token("hash-a", id, NEW_HASH, changed_outbox(id))
@@ -298,7 +375,10 @@ async fn self_service_is_capped_at_five_per_day(pool: PgPool) {
 
     match enqueue(&pool, id, SELF_SERVICE).await {
         UserEmailEnqueue::TooSoon { retry_after_secs } => {
-            assert!((3500..=3600).contains(&retry_after_secs), "{retry_after_secs}");
+            assert!(
+                (3500..=3600).contains(&retry_after_secs),
+                "{retry_after_secs}"
+            );
         }
         other => panic!("cần TooSoon, nhận {other:?}"),
     }
@@ -312,13 +392,19 @@ async fn self_service_is_capped_at_five_per_day(pool: PgPool) {
 async fn day_window_slides(pool: PgPool) {
     let id = create_user(&pool, "a@erp.vn", "ACTIVE").await;
     past_jobs(&pool, id, &[25, 20, 10, 5, 2]).await;
-    assert_eq!(enqueue(&pool, id, SELF_SERVICE).await, UserEmailEnqueue::Enqueued);
+    assert_eq!(
+        enqueue(&pool, id, SELF_SERVICE).await,
+        UserEmailEnqueue::Enqueued
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn min_interval_applies_before_day_cap(pool: PgPool) {
     let id = create_user(&pool, "a@erp.vn", "ACTIVE").await;
-    assert_eq!(enqueue(&pool, id, SELF_SERVICE).await, UserEmailEnqueue::Enqueued);
+    assert_eq!(
+        enqueue(&pool, id, SELF_SERVICE).await,
+        UserEmailEnqueue::Enqueued
+    );
 
     match enqueue(&pool, id, SELF_SERVICE).await {
         UserEmailEnqueue::TooSoon { retry_after_secs } => {

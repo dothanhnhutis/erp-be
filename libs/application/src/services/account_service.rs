@@ -24,8 +24,7 @@ pub const NOTHING_TO_UPDATE: &str = "Không có thông tin nào để cập nh�
 pub const ACCOUNT_INACTIVE: &str = "Tài khoản không còn hoạt động";
 pub const WRONG_CURRENT_PASSWORD: &str = "Mật khẩu hiện tại không đúng";
 pub const SAME_PASSWORD: &str = "Mật khẩu mới phải khác mật khẩu hiện tại";
-pub const PASSWORD_JUST_CHANGED: &str =
-    "Mật khẩu vừa được thay đổi ở nơi khác, vui lòng thử lại";
+pub const PASSWORD_JUST_CHANGED: &str = "Mật khẩu vừa được thay đổi ở nơi khác, vui lòng thử lại";
 
 #[derive(Debug)]
 pub struct PasswordChanged {
@@ -297,7 +296,11 @@ mod tests {
         f(err).is_some_and(|m| m == msg)
     }
     fn validation(e: &AppError) -> Option<&String> {
-        if let AppError::Validation(m) = e { Some(m) } else { None }
+        if let AppError::Validation(m) = e {
+            Some(m)
+        } else {
+            None
+        }
     }
 
     #[tokio::test]
@@ -317,17 +320,30 @@ mod tests {
         let svc = service(user, false);
 
         let res = svc
-            .update_me(id, UpdateMeRequest { username: Some("  Bình  ".into()) })
+            .update_me(
+                id,
+                UpdateMeRequest {
+                    username: Some("  Bình  ".into()),
+                },
+            )
             .await
             .unwrap();
         assert_eq!(res.username.as_deref(), Some("Bình"));
 
         let err = svc
-            .update_me(id, UpdateMeRequest { username: Some("   ".into()) })
+            .update_me(
+                id,
+                UpdateMeRequest {
+                    username: Some("   ".into()),
+                },
+            )
             .await
             .unwrap_err();
         assert!(is(&err, validation, DISPLAY_NAME_REQUIRED), "{err:?}");
-        let err = svc.update_me(id, UpdateMeRequest { username: None }).await.unwrap_err();
+        let err = svc
+            .update_me(id, UpdateMeRequest { username: None })
+            .await
+            .unwrap_err();
         assert!(is(&err, validation, NOTHING_TO_UPDATE), "{err:?}");
     }
 
@@ -362,13 +378,23 @@ mod tests {
 
         for _ in 0..5 {
             let err = svc
-                .change_password(id, Uuid::now_v7(), "1.1.1.1", change("Sai@1234", "MatKhauMoi@2"))
+                .change_password(
+                    id,
+                    Uuid::now_v7(),
+                    "1.1.1.1",
+                    change("Sai@1234", "MatKhauMoi@2"),
+                )
                 .await
                 .unwrap_err();
             assert!(is(&err, validation, WRONG_CURRENT_PASSWORD), "{err:?}");
         }
         let err = svc
-            .change_password(id, Uuid::now_v7(), "1.1.1.1", change(CURRENT, "MatKhauMoi@2"))
+            .change_password(
+                id,
+                Uuid::now_v7(),
+                "1.1.1.1",
+                change(CURRENT, "MatKhauMoi@2"),
+            )
             .await
             .unwrap_err();
         assert!(
@@ -391,17 +417,30 @@ mod tests {
         assert!(is(&err, validation, SAME_PASSWORD), "{err:?}");
 
         let err = service(user.clone(), true)
-            .change_password(id, Uuid::now_v7(), "1.1.1.1", change(CURRENT, "MatKhauMoi@2"))
+            .change_password(
+                id,
+                Uuid::now_v7(),
+                "1.1.1.1",
+                change(CURRENT, "MatKhauMoi@2"),
+            )
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Conflict(m) if m == PASSWORD_JUST_CHANGED), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Conflict(m) if m == PASSWORD_JUST_CHANGED),
+            "{err:?}"
+        );
 
         let deactivated = User {
             status: UserStatus::Deactivated,
             ..user
         };
         let err = service(deactivated, false)
-            .change_password(id, Uuid::now_v7(), "1.1.1.1", change(CURRENT, "MatKhauMoi@2"))
+            .change_password(
+                id,
+                Uuid::now_v7(),
+                "1.1.1.1",
+                change(CURRENT, "MatKhauMoi@2"),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Unauthorized(_)), "{err:?}");

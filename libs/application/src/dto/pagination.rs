@@ -71,8 +71,10 @@ impl<F: SortField> SortParam<F> {
             if name.is_empty() {
                 return Err("sort: thiếu tên cột (vd sort=status,created_at:desc)".into());
             }
-            let field = F::deserialize(IntoDeserializer::<de::value::Error>::into_deserializer(name))
-                .map_err(|_| format!("sort: không sắp xếp được theo cột '{name}'"))?;
+            let field = F::deserialize(IntoDeserializer::<de::value::Error>::into_deserializer(
+                name,
+            ))
+            .map_err(|_| format!("sort: không sắp xếp được theo cột '{name}'"))?;
             let order = match dir {
                 None => field.default_order(),
                 Some(d) if d.eq_ignore_ascii_case("asc") => SortOrder::Asc,
@@ -184,9 +186,18 @@ mod tests {
     #[test]
     fn sort_parses_columns_in_priority_order() {
         use SortOrder::{Asc, Desc};
-        assert_eq!(keys("status,created_at:desc"), Ok(vec![(Col::Status, Asc), (Col::CreatedAt, Desc)]));
-        assert_eq!(keys(" created_at , name "), Ok(vec![(Col::CreatedAt, Desc), (Col::Name, Asc)]));
-        assert_eq!(keys("created_at:ASC, name : desc"), Ok(vec![(Col::CreatedAt, Asc), (Col::Name, Desc)]));
+        assert_eq!(
+            keys("status,created_at:desc"),
+            Ok(vec![(Col::Status, Asc), (Col::CreatedAt, Desc)])
+        );
+        assert_eq!(
+            keys(" created_at , name "),
+            Ok(vec![(Col::CreatedAt, Desc), (Col::Name, Asc)])
+        );
+        assert_eq!(
+            keys("created_at:ASC, name : desc"),
+            Ok(vec![(Col::CreatedAt, Asc), (Col::Name, Desc)])
+        );
         assert_eq!(keys("  "), Ok(vec![]));
     }
 
@@ -210,11 +221,18 @@ mod tests {
 
     #[test]
     fn sort_deserializes_from_string_and_falls_back_to_default() {
-        let parsed: Option<SortParam<Col>> = serde_json::from_value(serde_json::json!("total")).unwrap();
+        let parsed: Option<SortParam<Col>> =
+            serde_json::from_value(serde_json::json!("total")).unwrap();
         let default = SortKey::new(Col::Name, SortOrder::Asc);
-        assert_eq!(sort_keys(parsed, default), [SortKey::new(Col::Total, SortOrder::Desc)]);
+        assert_eq!(
+            sort_keys(parsed, default),
+            [SortKey::new(Col::Total, SortOrder::Desc)]
+        );
         assert_eq!(sort_keys(None, default), [default]);
-        assert_eq!(sort_keys(Some(SortParam::parse("").unwrap()), default), [default]);
+        assert_eq!(
+            sort_keys(Some(SortParam::parse("").unwrap()), default),
+            [default]
+        );
 
         let err = serde_json::from_value::<SortParam<Col>>(serde_json::json!("name,name"))
             .unwrap_err()

@@ -36,7 +36,7 @@ pub struct RoutePolicy {
 
 pub mod policy {
     use super::{
-        Rule, RoutePolicy,
+        RoutePolicy, Rule,
         Scope::{Ip, User},
     };
 
@@ -143,7 +143,10 @@ pub async fn route_limit(
     let counts = match rl.state.rate_limiter.hit(&keys).await {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!(policy = rl.policy.name, "route limit: không đếm được, cho qua: {e}");
+            tracing::warn!(
+                policy = rl.policy.name,
+                "route limit: không đếm được, cho qua: {e}"
+            );
             return next.run(req).await;
         }
     };
@@ -232,7 +235,11 @@ mod tests {
         let all = [&policy::FORGOT_PASSWORD, &policy::TOKEN_LINK];
         for p in all {
             assert!(!p.rules.is_empty(), "{}", p.name);
-            assert!(p.rules.iter().all(|r| r.limit > 0 && r.window_secs > 0), "{}", p.name);
+            assert!(
+                p.rules.iter().all(|r| r.limit > 0 && r.window_secs > 0),
+                "{}",
+                p.name
+            );
         }
         let mut names: Vec<_> = all.iter().map(|p| p.name).collect();
         names.dedup();

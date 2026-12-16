@@ -16,7 +16,11 @@ pub struct ForgotPasswordRequest {
 #[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct PasswordResetInfoRequest {
-    #[validate(length(min = 1, max = 128, message = "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn"))]
+    #[validate(length(
+        min = 1,
+        max = 128,
+        message = "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn"
+    ))]
     pub token: String,
 }
 
@@ -36,7 +40,11 @@ pub struct PasswordResetInfoResponse {
 #[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ResetPasswordRequest {
-    #[validate(length(min = 1, max = 128, message = "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn"))]
+    #[validate(length(
+        min = 1,
+        max = 128,
+        message = "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn"
+    ))]
     pub token: String,
     #[validate(length(min = 8, max = 128, message = "Mật khẩu phải dài từ 8 đến 128 ký tự"))]
     pub password: String,

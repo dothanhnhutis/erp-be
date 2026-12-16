@@ -65,7 +65,10 @@ async fn add_session(pool: &PgPool, user_id: Uuid) -> Uuid {
 
 async fn super_admin(pool: &PgPool, email: &str) -> (Uuid, Uuid) {
     sync_system(pool).await.unwrap();
-    let role = system_role_id(pool, SUPER_ADMIN.code).await.unwrap().unwrap();
+    let role = system_role_id(pool, SUPER_ADMIN.code)
+        .await
+        .unwrap()
+        .unwrap();
     let user = insert_user(pool, email, Some("Admin"), "ACTIVE").await;
     assign(pool, user, role).await;
     (user, role)
@@ -97,7 +100,13 @@ async fn list_paginates_filters_and_hides_deleted(pool: PgPool) {
     let repo = PgUserRepo::new(pool.clone());
     let accountant = insert_role(&pool, "Kế toán").await;
     for i in 1..=7 {
-        let id = insert_user(&pool, &format!("u{i}@erp.vn"), Some(&format!("User {i}")), "ACTIVE").await;
+        let id = insert_user(
+            &pool,
+            &format!("u{i}@erp.vn"),
+            Some(&format!("User {i}")),
+            "ACTIVE",
+        )
+        .await;
         if i % 2 == 0 {
             assign(&pool, id, accountant).await;
         }
@@ -143,10 +152,27 @@ async fn list_paginates_filters_and_hides_deleted(pool: PgPool) {
     assert_eq!(n, 3);
     assert_eq!(with_role, ["u2@erp.vn", "u4@erp.vn", "u6@erp.vn"]);
 
-    let detail = repo.list(&UserFilter { role_id: Some(accountant), ..filter() }, page(1, 1)).await.unwrap();
+    let detail = repo
+        .list(
+            &UserFilter {
+                role_id: Some(accountant),
+                ..filter()
+            },
+            page(1, 1),
+        )
+        .await
+        .unwrap();
     assert_eq!(detail.items[0].roles[0].name, "Kế toán");
 
-    let (found, _) = emails(&repo, &UserFilter { q: Some("user 7".into()), ..filter() }, page(1, 20)).await;
+    let (found, _) = emails(
+        &repo,
+        &UserFilter {
+            q: Some("user 7".into()),
+            ..filter()
+        },
+        page(1, 20),
+    )
+    .await;
     assert_eq!(found, ["u7@erp.vn"]);
 }
 
@@ -158,9 +184,25 @@ async fn search_treats_wildcards_literally(pool: PgPool) {
     insert_user(&pool, "c_d@erp.vn", None, "ACTIVE").await;
     insert_user(&pool, "cxd@erp.vn", None, "ACTIVE").await;
 
-    let (found, _) = emails(&repo, &UserFilter { q: Some("50%".into()), ..filter() }, page(1, 20)).await;
+    let (found, _) = emails(
+        &repo,
+        &UserFilter {
+            q: Some("50%".into()),
+            ..filter()
+        },
+        page(1, 20),
+    )
+    .await;
     assert_eq!(found, ["a@erp.vn"]);
-    let (found, _) = emails(&repo, &UserFilter { q: Some("c_d".into()), ..filter() }, page(1, 20)).await;
+    let (found, _) = emails(
+        &repo,
+        &UserFilter {
+            q: Some("c_d".into()),
+            ..filter()
+        },
+        page(1, 20),
+    )
+    .await;
     assert_eq!(found, ["c_d@erp.vn"]);
 }
 
@@ -220,10 +262,37 @@ async fn sorts_by_several_columns(pool: PgPool) {
     };
 
     let (got, _) = emails(&repo, &sorted(&[(Status, Asc), (Email, Desc)]), page(1, 20)).await;
-    assert_eq!(got, ["a3@erp.vn", "a2@erp.vn", "a1@erp.vn", "p2@erp.vn", "p1@erp.vn", "d2@erp.vn", "d1@erp.vn"]);
+    assert_eq!(
+        got,
+        [
+            "a3@erp.vn",
+            "a2@erp.vn",
+            "a1@erp.vn",
+            "p2@erp.vn",
+            "p1@erp.vn",
+            "d2@erp.vn",
+            "d1@erp.vn"
+        ]
+    );
 
-    let (got, _) = emails(&repo, &sorted(&[(Status, Desc), (Username, Asc)]), page(1, 20)).await;
-    assert_eq!(got, ["d2@erp.vn", "d1@erp.vn", "p2@erp.vn", "p1@erp.vn", "a1@erp.vn", "a3@erp.vn", "a2@erp.vn"]);
+    let (got, _) = emails(
+        &repo,
+        &sorted(&[(Status, Desc), (Username, Asc)]),
+        page(1, 20),
+    )
+    .await;
+    assert_eq!(
+        got,
+        [
+            "d2@erp.vn",
+            "d1@erp.vn",
+            "p2@erp.vn",
+            "p1@erp.vn",
+            "a1@erp.vn",
+            "a3@erp.vn",
+            "a2@erp.vn"
+        ]
+    );
 
     let f = sorted(&[(Status, Asc), (Username, Desc), (UpdatedAt, Desc)]);
     let mut seen = Vec::new();
@@ -238,7 +307,10 @@ async fn sorts_by_several_columns(pool: PgPool) {
 async fn update_replaces_roles_and_rejects_unassignable(pool: PgPool) {
     let repo = PgUserRepo::new(pool.clone());
     let user = insert_user(&pool, "a@erp.vn", Some("A"), "ACTIVE").await;
-    let (r1, r2) = (insert_role(&pool, "R1").await, insert_role(&pool, "R2").await);
+    let (r1, r2) = (
+        insert_role(&pool, "R1").await,
+        insert_role(&pool, "R2").await,
+    );
     assign(&pool, user, r1).await;
 
     let UserChange::Done(updated) = repo
@@ -274,13 +346,18 @@ async fn update_replaces_roles_and_rejects_unassignable(pool: PgPool) {
         )
         .await
         .unwrap_err();
-    assert!(matches!(&err, RepoError::ForeignKeyViolation(c) if c == FK_USER_ROLES_ROLE), "{err:?}");
+    assert!(
+        matches!(&err, RepoError::ForeignKeyViolation(c) if c == FK_USER_ROLES_ROLE),
+        "{err:?}"
+    );
     let after = repo.find_with_roles(user).await.unwrap().unwrap();
     assert_eq!(after.user.username.as_deref(), Some("Tên mới"));
     assert_eq!(after.roles.len(), 1);
 
     assert!(matches!(
-        repo.update(Uuid::now_v7(), UserPatch::default(), "TEST").await.unwrap(),
+        repo.update(Uuid::now_v7(), UserPatch::default(), "TEST")
+            .await
+            .unwrap(),
         UserChange::NotFound
     ));
 }
@@ -367,32 +444,52 @@ async fn deactivate_revokes_sessions_and_tokens_then_reactivate(pool: PgPool) {
         .await
         .unwrap();
 
-    let UserChange::Done(m) = repo.set_status(user, UserStatus::Deactivated, "TEST").await.unwrap() else {
+    let UserChange::Done(m) = repo
+        .set_status(user, UserStatus::Deactivated, "TEST")
+        .await
+        .unwrap()
+    else {
         panic!("cần Done");
     };
     assert_eq!(m.revoked_sessions, [s1]);
     assert_eq!(m.user.user.status, UserStatus::Deactivated);
     assert!(m.user.user.deactivated_at.is_some());
-    let token_used: bool = sqlx::query_scalar("SELECT used_at IS NOT NULL FROM password_tokens WHERE user_id = $1")
-        .bind(user)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let token_used: bool =
+        sqlx::query_scalar("SELECT used_at IS NOT NULL FROM password_tokens WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(token_used);
 
     assert!(matches!(
-        repo.set_status(user, UserStatus::Deactivated, "TEST").await.unwrap(),
-        UserChange::WrongStatus { current: UserStatus::Deactivated }
+        repo.set_status(user, UserStatus::Deactivated, "TEST")
+            .await
+            .unwrap(),
+        UserChange::WrongStatus {
+            current: UserStatus::Deactivated
+        }
     ));
-    let UserChange::Done(m) = repo.set_status(user, UserStatus::Active, "TEST").await.unwrap() else {
+    let UserChange::Done(m) = repo
+        .set_status(user, UserStatus::Active, "TEST")
+        .await
+        .unwrap()
+    else {
         panic!("cần Done");
     };
-    assert_eq!((m.user.user.status, m.user.user.deactivated_at), (UserStatus::Active, None));
+    assert_eq!(
+        (m.user.user.status, m.user.user.deactivated_at),
+        (UserStatus::Active, None)
+    );
 
     let pending = insert_user(&pool, "p@erp.vn", None, "PENDING_PASSWORD").await;
     assert!(matches!(
-        repo.set_status(pending, UserStatus::Deactivated, "TEST").await.unwrap(),
-        UserChange::WrongStatus { current: UserStatus::PendingPassword }
+        repo.set_status(pending, UserStatus::Deactivated, "TEST")
+            .await
+            .unwrap(),
+        UserChange::WrongStatus {
+            current: UserStatus::PendingPassword
+        }
     ));
 }
 
@@ -407,7 +504,10 @@ async fn soft_delete_hides_user_and_frees_email(pool: PgPool) {
     };
     assert_eq!(revoked, [s1]);
     assert!(repo.find_with_roles(user).await.unwrap().is_none());
-    assert!(matches!(repo.soft_delete(user, "TEST").await.unwrap(), UserChange::NotFound));
+    assert!(matches!(
+        repo.soft_delete(user, "TEST").await.unwrap(),
+        UserChange::NotFound
+    ));
     assert_eq!(repo.list(&filter(), page(1, 20)).await.unwrap().total, 0);
 
     let changed_by: String = sqlx::query_scalar(
@@ -433,27 +533,53 @@ async fn last_super_admin_cannot_be_removed(pool: PgPool) {
         UserChange::LastSuperAdmin
     ));
     assert!(matches!(
-        repo.set_status(admin, UserStatus::Deactivated, "TEST").await.unwrap(),
+        repo.set_status(admin, UserStatus::Deactivated, "TEST")
+            .await
+            .unwrap(),
         UserChange::LastSuperAdmin
     ));
     assert!(matches!(
-        repo.update(admin, UserPatch { username: None, role_ids: Some(vec![]) }, "TEST").await.unwrap(),
+        repo.update(
+            admin,
+            UserPatch {
+                username: None,
+                role_ids: Some(vec![])
+            },
+            "TEST"
+        )
+        .await
+        .unwrap(),
         UserChange::LastSuperAdmin
     ));
     let still = repo.find_with_roles(admin).await.unwrap().unwrap();
     assert_eq!(still.user.status, UserStatus::Active);
-    assert_eq!(still.roles.iter().map(|r| r.id).collect::<Vec<_>>(), [sa_role]);
+    assert_eq!(
+        still.roles.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [sa_role]
+    );
 
     let second = insert_user(&pool, "admin2@erp.vn", Some("Admin 2"), "ACTIVE").await;
     assign(&pool, second, sa_role).await;
-    assert!(matches!(repo.soft_delete(admin, "TEST").await.unwrap(), UserChange::Done(_)));
+    assert!(matches!(
+        repo.soft_delete(admin, "TEST").await.unwrap(),
+        UserChange::Done(_)
+    ));
     assert!(matches!(
         repo.soft_delete(second, "TEST").await.unwrap(),
         UserChange::LastSuperAdmin
     ));
 
     assert!(matches!(
-        repo.update(second, UserPatch { username: Some("Tên mới".into()), role_ids: None }, "TEST").await.unwrap(),
+        repo.update(
+            second,
+            UserPatch {
+                username: Some("Tên mới".into()),
+                role_ids: None
+            },
+            "TEST"
+        )
+        .await
+        .unwrap(),
         UserChange::Done(_)
     ));
 }
@@ -500,11 +626,21 @@ async fn assigning_waits_for_role_deletion_then_fails(pool: PgPool) {
         .unwrap();
 
     let pending = tokio::spawn(async move {
-        repo.update(user, UserPatch { username: None, role_ids: Some(vec![role]) }, "TEST")
-            .await
+        repo.update(
+            user,
+            UserPatch {
+                username: None,
+                role_ids: Some(vec![role]),
+            },
+            "TEST",
+        )
+        .await
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!pending.is_finished(), "gán vai trò phải chờ transaction xoá vai trò");
+    assert!(
+        !pending.is_finished(),
+        "gán vai trò phải chờ transaction xoá vai trò"
+    );
 
     deleting.commit().await.unwrap();
     let err = pending.await.unwrap().unwrap_err();

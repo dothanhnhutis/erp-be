@@ -85,14 +85,20 @@ mod tests {
         let h = headers(&[("x-forwarded-for", "1.2.3.4"), ("x-real-ip", "5.6.7.8")]);
         assert_eq!(client_ip(&h, peer("203.0.113.9"), &[]), ip("203.0.113.9"));
         let trusted = parse_trusted_proxies("10.0.0.0/8").unwrap();
-        assert_eq!(client_ip(&h, peer("203.0.113.9"), &trusted), ip("203.0.113.9"));
+        assert_eq!(
+            client_ip(&h, peer("203.0.113.9"), &trusted),
+            ip("203.0.113.9")
+        );
     }
 
     #[test]
     fn trusted_proxy_uses_rightmost_untrusted_hop() {
         let trusted = parse_trusted_proxies("10.0.0.0/8").unwrap();
         let h = headers(&[("x-forwarded-for", "6.6.6.6, 198.51.100.7")]);
-        assert_eq!(client_ip(&h, peer("10.0.0.2"), &trusted), ip("198.51.100.7"));
+        assert_eq!(
+            client_ip(&h, peer("10.0.0.2"), &trusted),
+            ip("198.51.100.7")
+        );
     }
 
     #[test]
@@ -102,7 +108,10 @@ mod tests {
             ("x-forwarded-for", "198.51.100.7, 172.16.0.1"),
             ("x-forwarded-for", "10.1.1.1"),
         ]);
-        assert_eq!(client_ip(&h, peer("10.0.0.2"), &trusted), ip("198.51.100.7"));
+        assert_eq!(
+            client_ip(&h, peer("10.0.0.2"), &trusted),
+            ip("198.51.100.7")
+        );
 
         let h = headers(&[("x-forwarded-for", "10.9.9.9, 10.1.1.1")]);
         assert_eq!(client_ip(&h, peer("10.0.0.2"), &trusted), ip("10.9.9.9"));
@@ -120,14 +129,20 @@ mod tests {
         let trusted = parse_trusted_proxies("127.0.0.1, fd00::/8").unwrap();
         let h = headers(&[("x-forwarded-for", "2001:db8::1")]);
         assert_eq!(client_ip(&h, peer("fd00::5"), &trusted), ip("2001:db8::1"));
-        assert_eq!(client_ip(&h, peer("::ffff:127.0.0.1"), &trusted), ip("2001:db8::1"));
+        assert_eq!(
+            client_ip(&h, peer("::ffff:127.0.0.1"), &trusted),
+            ip("2001:db8::1")
+        );
     }
 
     #[test]
     fn x_real_ip_only_without_forwarded_for() {
         let trusted = parse_trusted_proxies("127.0.0.1").unwrap();
         let h = headers(&[("x-real-ip", "198.51.100.7")]);
-        assert_eq!(client_ip(&h, peer("127.0.0.1"), &trusted), ip("198.51.100.7"));
+        assert_eq!(
+            client_ip(&h, peer("127.0.0.1"), &trusted),
+            ip("198.51.100.7")
+        );
         let h = headers(&[("x-real-ip", "rac")]);
         assert_eq!(client_ip(&h, peer("127.0.0.1"), &trusted), ip("127.0.0.1"));
     }

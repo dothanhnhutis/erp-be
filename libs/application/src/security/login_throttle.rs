@@ -191,7 +191,10 @@ mod tests {
     #[tokio::test]
     async fn keys_hide_email() {
         let keys = LoginThrottle::<Memory>::keys("Secret.Person@erp.vn", "1.1.1.1");
-        assert!(keys.iter().all(|k| !k.to_lowercase().contains("secret.person")));
+        assert!(
+            keys.iter()
+                .all(|k| !k.to_lowercase().contains("secret.person"))
+        );
         assert_eq!(keys[2], "rl:login:ip:1.1.1.1");
     }
 

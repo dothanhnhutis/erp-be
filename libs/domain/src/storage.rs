@@ -21,8 +21,10 @@ pub trait ObjectStorage: Send + Sync {
         cache_control: &'static str,
     ) -> impl Future<Output = Result<(), StorageError>> + Send;
 
-    fn delete_public(&self, keys: &[String])
-    -> impl Future<Output = Result<(), StorageError>> + Send;
+    fn delete_public(
+        &self,
+        keys: &[String],
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
 
     fn put_private(
         &self,

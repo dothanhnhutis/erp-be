@@ -74,7 +74,10 @@ async fn one_call_hits_many_keys_with_own_windows() {
 
     l.hit(&rk).await.unwrap();
     let counts = l.hit(&rk).await.unwrap();
-    assert_eq!(counts.iter().map(|c| c.count).collect::<Vec<_>>(), [2, 2, 2]);
+    assert_eq!(
+        counts.iter().map(|c| c.count).collect::<Vec<_>>(),
+        [2, 2, 2]
+    );
     assert!(counts[0].ttl_secs > 800 && counts[0].ttl_secs <= 900);
     assert!(counts[1].ttl_secs > 3500 && counts[1].ttl_secs <= 3600);
     assert!(counts[2].ttl_secs <= 60);

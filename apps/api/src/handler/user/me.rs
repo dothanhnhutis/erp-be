@@ -72,8 +72,14 @@ pub async fn change_password_handler(
         .await?;
 
     let revoked = &done.revoked_session_ids;
-    state.auth_service.evict_sessions(session.user_id, revoked).await;
-    state.auth_service.refresh_cached_user(session.user_id).await;
+    state
+        .auth_service
+        .evict_sessions(session.user_id, revoked)
+        .await;
+    state
+        .auth_service
+        .refresh_cached_user(session.user_id)
+        .await;
     Ok(Json(ChangePasswordResponse {
         message: "Đã đổi mật khẩu",
         revoked_sessions: revoked.len(),

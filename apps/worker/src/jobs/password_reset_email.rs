@@ -17,7 +17,11 @@ pub async fn handle(ctx: &JobContext, job: PasswordResetEmailJob) -> Result<(), 
     };
 
     let url = password_reset_url(&ctx.web_app_url, &issued.raw_token);
-    let message = password_reset_email(&issued.user.email, &url, ctx.password_reset_ttl.num_minutes());
+    let message = password_reset_email(
+        &issued.user.email,
+        &url,
+        ctx.password_reset_ttl.num_minutes(),
+    );
     ctx.mailer.send(&message).await?;
 
     tracing::info!(

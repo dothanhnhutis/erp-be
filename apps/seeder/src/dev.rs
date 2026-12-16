@@ -215,7 +215,11 @@ const SAMPLE_WAREHOUSES: &[SampleWarehouse] = &[
                 code: "NL",
                 name: "Khu nguyên liệu",
                 zone_type: "RAW_MATERIAL",
-                bins: &[("A-01", "PRESERVATION"), ("A-02", "PRESERVATION"), ("A-TT", "TEMPORARY")],
+                bins: &[
+                    ("A-01", "PRESERVATION"),
+                    ("A-02", "PRESERVATION"),
+                    ("A-TT", "TEMPORARY"),
+                ],
             },
             SampleZone {
                 code: "BB",
@@ -227,7 +231,11 @@ const SAMPLE_WAREHOUSES: &[SampleWarehouse] = &[
                 code: "TP",
                 name: "Khu thành phẩm",
                 zone_type: "FINISHED_GOOD",
-                bins: &[("C-01", "PRESERVATION"), ("C-TR", "RETURNS"), ("C-HUY", "DISPOSAL")],
+                bins: &[
+                    ("C-01", "PRESERVATION"),
+                    ("C-TR", "RETURNS"),
+                    ("C-HUY", "DISPOSAL"),
+                ],
             },
             SampleZone {
                 code: "BTP",
@@ -486,7 +494,9 @@ pub fn guard(env: AppEnv, db_url: &str, force: bool) -> Result<()> {
     let host = opts.get_host();
     let is_local = matches!(host, "localhost" | "127.0.0.1" | "::1") || host.starts_with('/');
     if !is_local && !force {
-        bail!("DATABASE_URL trỏ tới host `{host}` (không phải localhost) — thêm --force nếu chắc chắn");
+        bail!(
+            "DATABASE_URL trỏ tới host `{host}` (không phải localhost) — thêm --force nếu chắc chắn"
+        );
     }
     Ok(())
 }

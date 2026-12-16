@@ -186,10 +186,7 @@ mod tests {
     use std::sync::Mutex;
 
     use chrono::DateTime;
-    use domain::{
-        entities::user::NewPendingUser,
-        repositories::RepoError,
-    };
+    use domain::{entities::user::NewPendingUser, repositories::RepoError};
 
     use super::*;
     use crate::jobs::topics;
@@ -242,10 +239,13 @@ mod tests {
             outbox: OutboxMessage,
             throttle: EmailThrottle,
         ) -> Result<UserEmailEnqueue, RepoError> {
-            self.enqueued
-                .lock()
-                .unwrap()
-                .push((user_id, expected, actor.to_owned(), outbox, throttle));
+            self.enqueued.lock().unwrap().push((
+                user_id,
+                expected,
+                actor.to_owned(),
+                outbox,
+                throttle,
+            ));
             Ok(self.outcome.unwrap_or(UserEmailEnqueue::Enqueued))
         }
     }
@@ -276,7 +276,12 @@ mod tests {
             assert_eq!(kind, PasswordTokenKind::ResetPassword);
             Ok(self.holder.clone())
         }
-        async fn activate_with_init_token(&self, _: &str, _: &str, _: &str) -> Result<bool, RepoError> {
+        async fn activate_with_init_token(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<bool, RepoError> {
             unreachable!()
         }
         async fn reset_password_with_token(
@@ -361,7 +366,10 @@ mod tests {
     async fn invalid_token_is_rejected_before_hashing() {
         let service = service_with(Users::default(), Tokens::default());
         let err = service.reset(reset_req()).await.unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == INVALID_RESET_LINK), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == INVALID_RESET_LINK),
+            "{err:?}"
+        );
         assert!(service.token_repo.reset_with.lock().unwrap().is_none());
     }
 
@@ -382,7 +390,13 @@ mod tests {
         assert_eq!(done.user_id, holder.id);
         assert_eq!(done.revoked_session_ids, sessions);
 
-        let (user_id, outbox) = service.token_repo.reset_with.lock().unwrap().clone().unwrap();
+        let (user_id, outbox) = service
+            .token_repo
+            .reset_with
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
         assert_eq!(user_id, holder.id);
         assert_eq!(outbox.topic, topics::EMAIL_PASSWORD_CHANGED);
         let job: PasswordChangedEmailJob = serde_json::from_str(&outbox.payload).unwrap();
@@ -399,17 +413,24 @@ mod tests {
             },
         );
         let info = service
-            .inspect(PasswordResetInfoRequest { token: "tok".into() })
+            .inspect(PasswordResetInfoRequest {
+                token: "tok".into(),
+            })
             .await
             .unwrap();
         assert_eq!(info.email, "a@erp.vn");
 
         let service = service_with(Users::default(), Tokens::default());
         let err = service
-            .inspect(PasswordResetInfoRequest { token: "tok".into() })
+            .inspect(PasswordResetInfoRequest {
+                token: "tok".into(),
+            })
             .await
             .unwrap_err();
-        assert!(matches!(&err, AppError::Validation(m) if m == INVALID_RESET_LINK), "{err:?}");
+        assert!(
+            matches!(&err, AppError::Validation(m) if m == INVALID_RESET_LINK),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
