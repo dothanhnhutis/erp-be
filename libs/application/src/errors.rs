@@ -140,6 +140,7 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidUomDimension(m)
             | DomainError::InvalidItemType(m)
             | DomainError::InvalidPoStatus(m)
+            | DomainError::InvalidSoStatus(m)
             | DomainError::InvalidCurrency(m)
             | DomainError::InvalidDocType(m)
             | DomainError::InvalidDatePrecision(m)

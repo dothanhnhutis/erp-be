@@ -13,6 +13,7 @@ pub mod password_reset;
 pub mod production;
 pub mod purchasing;
 pub mod role;
+pub mod sales;
 pub mod session;
 pub mod stock;
 pub mod stock_adjustment;

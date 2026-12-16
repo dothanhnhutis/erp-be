@@ -1,5 +1,5 @@
 use domain::pagination::{SortKey, SortOrder};
-use sqlx::{Postgres, QueryBuilder};
+use sqlx::{Encode, Postgres, QueryBuilder, Type, query_builder::Separated};
 
 pub fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -51,6 +51,20 @@ pub fn push_contains_any(
             .push(" ESCAPE '\\'");
     }
     qb.push(")");
+}
+
+pub fn push_set<T>(
+    set: &mut Separated<'_, Postgres, &'static str>,
+    column: &'static str,
+    value: &Option<T>,
+) where
+    T: Clone + Send + 'static + for<'q> Encode<'q, Postgres> + Type<Postgres>,
+{
+    if let Some(value) = value {
+        set.push(column)
+            .push_unseparated(" = ")
+            .push_bind_unseparated(value.clone());
+    }
 }
 
 pub fn order_by<F: Copy>(

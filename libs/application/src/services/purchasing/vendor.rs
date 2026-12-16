@@ -34,7 +34,7 @@ pub const ITEM_INACTIVE: &str = "Hàng hoá đang tắt; hãy bật lại trư�
 pub const ITEM_NOT_STOCK_TRACKED: &str = "Hàng không quản lý tồn kho (vd nước RO tự sản xuất) \
      không mua được nên không thêm vào danh sách nhà cung cấp";
 
-fn normalize_email(email: &str) -> Result<Option<String>, AppError> {
+pub(crate) fn normalize_email(email: &str) -> Result<Option<String>, AppError> {
     let Some(email) = normalize_optional_text(email) else {
         return Ok(None);
     };

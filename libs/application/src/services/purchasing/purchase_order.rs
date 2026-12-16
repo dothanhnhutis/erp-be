@@ -213,7 +213,10 @@ fn new_line(req: PoLineRequest) -> Result<NewPoLine, AppError> {
     })
 }
 
-fn exchange_rate(currency: Currency, rate: Option<Decimal>) -> Result<Decimal, AppError> {
+pub(crate) fn exchange_rate(
+    currency: Currency,
+    rate: Option<Decimal>,
+) -> Result<Decimal, AppError> {
     match (currency, rate) {
         (Currency::Vnd, None) => Ok(Decimal::ONE),
         (Currency::Vnd, Some(rate)) if rate == Decimal::ONE => Ok(Decimal::ONE),
@@ -223,7 +226,7 @@ fn exchange_rate(currency: Currency, rate: Option<Decimal>) -> Result<Decimal, A
     }
 }
 
-fn money(value: Option<Decimal>, message: &str) -> Result<Option<Decimal>, AppError> {
+pub(crate) fn money(value: Option<Decimal>, message: &str) -> Result<Option<Decimal>, AppError> {
     value
         .map(|v| check_decimal(v, MONEY_LIMIT, message))
         .transpose()

@@ -8,6 +8,7 @@ pub mod notification;
 pub mod package;
 pub mod production;
 pub mod purchasing;
+pub mod sales;
 pub mod scheduled_job;
 pub mod stock;
 pub mod stock_adjustment;

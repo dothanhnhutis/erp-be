@@ -5,6 +5,7 @@ pub mod password_token_repo;
 pub mod production;
 pub mod purchasing;
 pub mod role_repo;
+pub mod sales;
 pub mod scheduled_job;
 pub mod session_repo;
 pub mod stock;
