@@ -1494,6 +1494,10 @@ async fn receipt_price_edited_away_from_the_order_still_needs_approval(pool: PgP
     );
     assert_eq!(m.lines[0].price_diff_pct, Some(Decimal::ZERO));
     assert_eq!(m.lines[0].po_price_diff_pct, Some(dec("5")));
+    assert_eq!(
+        m.lines[0].gr_line.po_unit_price.map(|p| p.normalize()),
+        Some(dec("10000"))
+    );
 
     let pending = done(fx.submit(inv, fx.creator, true).await);
     assert_eq!(pending.invoice.status, InvoiceStatus::PendingApproval);

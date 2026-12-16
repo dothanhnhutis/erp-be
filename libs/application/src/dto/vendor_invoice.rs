@@ -311,6 +311,7 @@ pub struct InvoiceGrLineResponse {
     pub lot_id: Option<Uuid>,
     pub lot_code: Option<String>,
     pub po_number: Option<String>,
+    pub po_unit_price: Option<Decimal>,
 }
 
 impl From<InvoiceGrLineRef> for InvoiceGrLineResponse {
@@ -326,6 +327,7 @@ impl From<InvoiceGrLineRef> for InvoiceGrLineResponse {
             lot_id: g.lot_id,
             lot_code: g.lot_code,
             po_number: g.po_number,
+            po_unit_price: g.po_unit_price.map(|p| p.normalize()),
         }
     }
 }
@@ -579,6 +581,7 @@ pub struct UninvoicedLineResponse {
     pub received_at: DateTime<Utc>,
     pub vendor: VendorRefResponse,
     pub po_number: String,
+    pub po_unit_price: Decimal,
     pub line_no: i32,
     pub item: ItemRefResponse,
     pub uom_code: String,
@@ -599,6 +602,7 @@ impl From<UninvoicedLine> for UninvoicedLineResponse {
             received_at: l.received_at,
             vendor: l.vendor.into(),
             po_number: l.po_number,
+            po_unit_price: l.po_unit_price.normalize(),
             line_no: l.line_no,
             item: l.item.into(),
             uom_code: l.uom_code,

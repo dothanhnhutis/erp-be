@@ -221,6 +221,7 @@ pub struct InvoiceGrLineRef {
     pub lot_id: Option<Uuid>,
     pub lot_code: Option<String>,
     pub po_number: Option<String>,
+    pub po_unit_price: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +354,7 @@ pub struct UninvoicedLine {
     pub received_at: DateTime<Utc>,
     pub vendor: VendorRef,
     pub po_number: String,
+    pub po_unit_price: Decimal,
     pub line_no: i32,
     pub item: ItemRef,
     pub uom_code: String,

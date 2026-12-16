@@ -1376,6 +1376,7 @@ mod tests {
                 lot_id: None,
                 lot_code: None,
                 po_number: None,
+                po_unit_price: None,
             },
             gr_currency: Currency::Vnd,
             invoiced_elsewhere_qty: Decimal::ZERO,

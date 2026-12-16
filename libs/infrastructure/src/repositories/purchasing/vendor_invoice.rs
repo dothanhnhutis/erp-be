@@ -125,7 +125,7 @@ const SELECT_INVOICE: &str = "SELECT inv.id, inv.invoice_number, inv.series, inv
 const GR_LINE_COLUMNS: &str = "gl.id AS gr_line_id, gl.gr_id, g.gr_number, g.status AS gr_status, \
      gl.line_no AS gr_line_no, gl.invoice_qty AS gr_received_qty, \
      gl.unit_cost AS gr_unit_cost, gl.lot_id AS gr_lot_id, l.lot_code AS gr_lot_code, \
-     po.po_number AS gr_po_number";
+     po.po_number AS gr_po_number, pol.unit_price AS gr_po_unit_price";
 
 static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -216,7 +216,7 @@ static SELECT_UNINVOICED: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gl.id AS gr_line_id, g.id AS gr_id, g.gr_number, g.received_at, \
          v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name, \
-         v.is_active AS vendor_is_active, po.po_number, gl.line_no, gl.uom_code, \
+         v.is_active AS vendor_is_active, po.po_number, pol.unit_price AS po_unit_price, gl.line_no, gl.uom_code, \
          gl.invoice_qty AS received_qty, COALESCE(x.qty, 0) AS invoiced_qty, gl.unit_cost, \
          g.currency, \
          l.lot_code, {ITEM_COLUMNS}{}",
@@ -454,6 +454,7 @@ struct GrLineCols {
     gr_lot_id: Option<Uuid>,
     gr_lot_code: Option<String>,
     gr_po_number: Option<String>,
+    gr_po_unit_price: Option<Decimal>,
 }
 
 impl GrLineCols {
@@ -489,6 +490,7 @@ impl GrLineCols {
             lot_id: self.gr_lot_id,
             lot_code: self.gr_lot_code,
             po_number: self.gr_po_number,
+            po_unit_price: self.gr_po_unit_price,
         }))
     }
 }
@@ -600,6 +602,7 @@ struct UninvoicedRow {
     vendor_name: String,
     vendor_is_active: bool,
     po_number: String,
+    po_unit_price: Decimal,
     line_no: i32,
     uom_code: String,
     received_qty: Decimal,
@@ -626,6 +629,7 @@ impl TryFrom<UninvoicedRow> for UninvoicedLine {
                 is_active: r.vendor_is_active,
             },
             po_number: r.po_number,
+            po_unit_price: r.po_unit_price,
             line_no: r.line_no,
             item: r.item.try_into()?,
             uom_code: r.uom_code,
