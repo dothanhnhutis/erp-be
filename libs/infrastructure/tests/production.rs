@@ -361,6 +361,7 @@ impl Fx {
 
     fn issue_line(item: Uuid, qty: &str) -> NewIssueLine {
         NewIssueLine {
+            sales_order_line_id: None,
             item_id: item,
             lot_id: None,
             storage_bin_id: None,
@@ -380,6 +381,9 @@ impl Fx {
         self.issues
             .create(
                 NewStockIssue {
+                    customer_id: None,
+                    sales_order_id: None,
+                    ship_address: None,
                     issue_type: IssueType::Production,
                     production_order_id: Some(order),
                     vendor_id: None,
@@ -901,6 +905,9 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
         .issues
         .create(
             NewStockIssue {
+                customer_id: None,
+                sales_order_id: None,
+                ship_address: None,
                 issue_type: IssueType::Sale,
                 production_order_id: None,
                 vendor_id: None,

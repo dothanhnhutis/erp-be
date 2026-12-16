@@ -38,7 +38,7 @@ use domain::{
         },
         stock_issue::{
             CHK_STOCK_ISSUES_PRODUCTION_ORDER, CHK_STOCK_ISSUES_RETURN_VENDOR,
-            FK_STOCK_ISSUES_PRODUCTION_ORDER, FK_STOCK_ISSUES_VENDOR,
+            CHK_STOCK_ISSUES_SALE_FIELDS, FK_STOCK_ISSUES_PRODUCTION_ORDER, FK_STOCK_ISSUES_VENDOR,
         },
         stock_opening::UQ_LOTS_LOT_CODE,
         vendor_invoice::{
@@ -57,7 +57,7 @@ use thiserror::Error;
 use crate::services::{
     purchasing::vendor_invoice::{COST_BELOW_ZERO, DUE_BEFORE_INVOICE, DUPLICATE_SUPPLIER_NUMBER},
     stock::{
-        issue::{PRODUCTION_ORDER_RULE, RETURN_TARGET_REQUIRED},
+        issue::{PRODUCTION_ORDER_RULE, RETURN_TARGET_REQUIRED, SALE_FIELDS_NOT_ALLOWED},
         receipt::{INVOICE_CHECK_FAILED, SELLER_REQUIRED},
         vendor_lot::EXPIRY_NOT_AFTER_MFG,
     },
@@ -319,6 +319,9 @@ impl From<RepoError> for AppError {
             }
             RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_PRODUCTION_ORDER => {
                 AppError::Validation(PRODUCTION_ORDER_RULE.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_SALE_FIELDS => {
+                AppError::Validation(SALE_FIELDS_NOT_ALLOWED.into())
             }
             RepoError::CheckViolation(c) if c == CHK_STOCK_ISSUES_RETURN_VENDOR => {
                 AppError::Validation(RETURN_TARGET_REQUIRED.into())

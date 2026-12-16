@@ -67,6 +67,20 @@ async fn recall_jobs(pool: &PgPool, entity_id: Uuid) -> Vec<String> {
     .unwrap()
 }
 
+async fn sale_customer(pool: &PgPool, issue_type: IssueType) -> Option<Uuid> {
+    if issue_type != IssueType::Sale {
+        return None;
+    }
+    let id = sqlx::query_scalar(
+        "INSERT INTO customers (code, name) VALUES ('KH01', 'Khách 01') \
+         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    Some(id)
+}
+
 struct Fx {
     pool: PgPool,
     issues: PgStockIssueRepo,
@@ -265,6 +279,7 @@ impl Fx {
 
     fn line(&self, item: Uuid, qty: &str) -> NewIssueLine {
         NewIssueLine {
+            sales_order_line_id: None,
             item_id: item,
             lot_id: None,
             storage_bin_id: None,
@@ -284,6 +299,9 @@ impl Fx {
         self.issues
             .create(
                 NewStockIssue {
+                    customer_id: sale_customer(&self.pool, issue_type).await,
+                    sales_order_id: None,
+                    ship_address: None,
                     issue_type,
                     production_order_id: None,
                     vendor_id: None,

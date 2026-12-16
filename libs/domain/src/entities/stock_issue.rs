@@ -5,9 +5,11 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
+        customer::CustomerRef,
         item::ItemRef,
         production::ProductionOrderRef,
         purchase_order::UserRef,
+        sales_order::SalesOrderRef,
         stock::{LotStatus, LotSummary, MovementType, StockBinRef, StockDocStatus},
         vendor::VendorRef,
         warehouse::BinType,
@@ -173,6 +175,9 @@ pub struct StockIssueRecord {
     pub issue_type: IssueType,
     pub production_order: Option<ProductionOrderRef>,
     pub vendor: Option<VendorRef>,
+    pub customer: Option<CustomerRef>,
+    pub sales_order: Option<SalesOrderRef>,
+    pub ship_address: Option<String>,
     pub counterparty: Option<String>,
     pub issued_at: DateTime<Utc>,
     pub reason: Option<String>,
@@ -205,6 +210,7 @@ pub struct StockIssueLineRecord {
     pub qty_base: Decimal,
     pub planned_qty: Decimal,
     pub material_id: Option<Uuid>,
+    pub sales_order_line_id: Option<Uuid>,
     pub weighed_by: Option<UserRef>,
     pub weighed_at: Option<DateTime<Utc>>,
     pub verified_by: Option<UserRef>,

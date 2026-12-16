@@ -21,6 +21,7 @@ use crate::dto::{
     },
     production::ProductionOrderRefResponse,
     purchasing::{ItemRefResponse, UserRefResponse, VendorRefResponse, nullable},
+    sales::{CustomerRefResponse, SalesOrderRefResponse},
     stock::{LotSummaryResponse, StockBinResponse},
 };
 
@@ -36,6 +37,8 @@ pub struct StockIssueListQuery {
     pub issue_type: Option<IssueType>,
     pub vendor_id: Option<Uuid>,
     pub production_order_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
+    pub sales_order_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
     pub lot_id: Option<Uuid>,
     pub location_id: Option<Uuid>,
@@ -58,6 +61,8 @@ impl StockIssueListQuery {
                 issue_type: self.issue_type,
                 vendor_id: self.vendor_id,
                 production_order_id: self.production_order_id,
+                customer_id: self.customer_id,
+                sales_order_id: self.sales_order_id,
                 item_id: self.item_id,
                 lot_id: self.lot_id,
                 location_id: self.location_id,
@@ -80,6 +85,7 @@ pub struct IssueLineRequest {
     pub uom_id: Option<Uuid>,
     pub qty: Decimal,
     pub material_id: Option<Uuid>,
+    pub sales_order_line_id: Option<Uuid>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
 }
@@ -90,6 +96,10 @@ pub struct CreateStockIssueRequest {
     pub issue_type: IssueType,
     pub production_order_id: Option<Uuid>,
     pub vendor_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
+    pub sales_order_id: Option<Uuid>,
+    #[validate(length(max = 500, message = "Địa chỉ giao tối đa 500 ký tự"))]
+    pub ship_address: Option<String>,
     #[validate(length(max = 255, message = "Bên nhận tối đa 255 ký tự"))]
     pub counterparty: Option<String>,
     pub issued_at: Option<DateTime<Utc>>,
@@ -107,6 +117,9 @@ pub struct CreateStockIssueRequest {
 pub struct UpdateStockIssueRequest {
     #[serde(default, deserialize_with = "nullable")]
     pub vendor_id: Option<Option<Uuid>>,
+    pub customer_id: Option<Uuid>,
+    #[validate(length(max = 500, message = "Địa chỉ giao tối đa 500 ký tự"))]
+    pub ship_address: Option<String>,
     #[validate(length(max = 255, message = "Bên nhận tối đa 255 ký tự"))]
     pub counterparty: Option<String>,
     pub issued_at: Option<DateTime<Utc>>,
@@ -155,6 +168,9 @@ pub struct StockIssueResponse {
     pub issue_type: IssueType,
     pub production_order: Option<ProductionOrderRefResponse>,
     pub vendor: Option<VendorRefResponse>,
+    pub customer: Option<CustomerRefResponse>,
+    pub sales_order: Option<SalesOrderRefResponse>,
+    pub ship_address: Option<String>,
     pub counterparty: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub issued_at: DateTime<Utc>,
@@ -184,6 +200,9 @@ impl From<StockIssueRecord> for StockIssueResponse {
             issue_type: r.issue_type,
             production_order: r.production_order.map(Into::into),
             vendor: r.vendor.map(Into::into),
+            customer: r.customer.map(Into::into),
+            sales_order: r.sales_order.map(Into::into),
+            ship_address: r.ship_address,
             counterparty: r.counterparty,
             issued_at: r.issued_at,
             reason: r.reason,
@@ -217,6 +236,7 @@ pub struct StockIssueLineResponse {
     pub qty_base: Decimal,
     pub planned_qty: Decimal,
     pub material_id: Option<Uuid>,
+    pub sales_order_line_id: Option<Uuid>,
     pub weighed_by: Option<UserRefResponse>,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub weighed_at: Option<DateTime<Utc>>,
@@ -246,6 +266,7 @@ impl From<StockIssueLineRecord> for StockIssueLineResponse {
             qty_base: r.qty_base.normalize(),
             planned_qty: r.planned_qty.normalize(),
             material_id: r.material_id,
+            sales_order_line_id: r.sales_order_line_id,
             weighed_by: r.weighed_by.map(Into::into),
             weighed_at: r.weighed_at,
             verified_by: r.verified_by.map(Into::into),
@@ -301,6 +322,7 @@ impl From<PickedLot> for PickedLotResponse {
 #[derive(Debug, Serialize)]
 pub struct PickSuggestionResponse {
     pub line: usize,
+    pub sales_order_line_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemRefResponse>,
     pub requested_qty_base: Option<Decimal>,
@@ -311,9 +333,10 @@ pub struct PickSuggestionResponse {
 }
 
 impl PickSuggestionResponse {
-    pub fn found(line: usize, o: PickOutcome) -> Self {
+    pub fn found(line: usize, sales_order_line_id: Option<Uuid>, o: PickOutcome) -> Self {
         Self {
             line,
+            sales_order_line_id,
             item: Some(o.item.into()),
             requested_qty_base: Some(o.requested_qty_base.normalize()),
             picks: o.picks.into_iter().map(Into::into).collect(),
@@ -322,9 +345,10 @@ impl PickSuggestionResponse {
         }
     }
 
-    pub fn rejected(line: usize, error: String) -> Self {
+    pub fn rejected(line: usize, sales_order_line_id: Option<Uuid>, error: String) -> Self {
         Self {
             line,
+            sales_order_line_id,
             item: None,
             requested_qty_base: None,
             picks: Vec::new(),
