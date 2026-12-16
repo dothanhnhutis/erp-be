@@ -1,0 +1,223 @@
+name: erp-prod
+
+x-app: &app
+  image: ${ERP_BE_IMAGE:-ghcr.io/dothanhnhutis/erp-be}:${ERP_BE_TAG:-latest}
+  build:
+    context: ..
+    dockerfile: deploy/app.Dockerfile
+  restart: unless-stopped
+  networks: [erp]
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+x-env: &env
+  APP_ENV: production
+  NO_COLOR: "1"
+  DATABASE_URL: postgresql://erp:${POSTGRES_PASSWORD:?}@postgres:5432/erp
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379
+  STORAGE_ENDPOINT: http://storage:7070
+  STORAGE_PUBLIC_ENDPOINT: ${PUBLIC_URL:?}
+  STORAGE_REGION: us-east-1
+  STORAGE_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY_ID:?}
+  STORAGE_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY:?}
+  STORAGE_PUBLIC_BUCKET: erp-public
+  STORAGE_PUBLIC_BASE_URL: ${PUBLIC_URL:?}/erp-public
+  STORAGE_PRIVATE_BUCKET: erp-private
+  STOCK_EXPIRY_WARNING_DAYS: ${STOCK_EXPIRY_WARNING_DAYS:-90}
+  STOCK_RETEST_WARNING_DAYS: ${STOCK_RETEST_WARNING_DAYS:-30}
+
+services:
+  postgres:
+    image: erp-postgres:18.3
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    environment:
+      POSTGRES_USER: erp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: erp
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_partman_bgw
+      -c pg_partman_bgw.dbname=erp
+      -c pg_partman_bgw.role=erp
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "erp", "-d", "erp"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDISCLI_AUTH\""]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    hostname: rabbitmq
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    environment:
+      RABBITMQ_DEFAULT_USER: erp
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  storage:
+    image: versity/versitygw:v1.12.0
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    environment:
+      ROOT_ACCESS_KEY: ${STORAGE_ACCESS_KEY_ID:?}
+      ROOT_SECRET_KEY: ${STORAGE_SECRET_ACCESS_KEY:?}
+      VGW_REGION: us-east-1
+    command: ["--port", ":7070", "--health", "/health", "--quiet", "posix", "/data"]
+    volumes:
+      - storage:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7070/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    profiles: [mailpit]
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    ports:
+      - 127.0.0.1:${MAILPIT_PORT:-8026}:8025
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["sh", "-c", "erp-seeder all && erp-seeder storage"]
+    environment:
+      <<: *env
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:?}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?}
+    depends_on:
+      postgres: { condition: service_healthy }
+      storage: { condition: service_healthy }
+
+  api:
+    <<: *app
+    environment:
+      <<: *env
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "4000"
+      LOG_FILTER: ${LOG_FILTER:-info,sqlx=warn}
+      JWT_SECRET: ${JWT_SECRET:?}
+      COOKIE_SECURE: "1"
+      ACCESS_TOKEN_NAME: access_token
+      ACCESS_TOKEN_TTL_SECS: "900"
+      REFRESH_TOKEN_NAME: refresh_token
+      REFRESH_TOKEN_TTL_SECS: "2592000"
+      MAX_REFRESH_TOKEN_TTL_SECS: "15552000"
+      SESSION_CACHE_TTL_SECS: "3600"
+      SESSION_DB_SYNC_SECS: "60"
+      RATE_LIMIT_USER_PER_MIN: "600"
+      RATE_LIMIT_ANON_PER_MIN: "120"
+      TRUSTED_PROXIES: ${ERP_SUBNET:-172.31.250.0/24}
+      GR_OVER_RECEIPT_PCT: ${GR_OVER_RECEIPT_PCT:-0}
+      VENDOR_INVOICE_PRICE_TOLERANCE_PCT: ${VENDOR_INVOICE_PRICE_TOLERANCE_PCT:-0}
+      VENDOR_INVOICE_QTY_TOLERANCE_PCT: ${VENDOR_INVOICE_QTY_TOLERANCE_PCT:-0}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:4000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *app
+    command: ["erp-worker"]
+    environment:
+      <<: *env
+      WORKER_LOG: ${WORKER_LOG:-info,sqlx=warn,lapin=warn}
+      RABBITMQ_URL: amqp://erp:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/%2f
+      WEB_APP_URL: ${PUBLIC_URL:?}
+      MAIL_TRANSPORT: smtp
+      MAIL_FROM: ${MAIL_FROM:?}
+      SMTP_HOST: ${SMTP_HOST:?}
+      SMTP_PORT: ${SMTP_PORT:?}
+      SMTP_TLS: ${SMTP_TLS:?}
+      SMTP_AUTH: ${SMTP_AUTH:?}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  web:
+    image: ${ERP_WEB_IMAGE:-ghcr.io/dothanhnhutis/erp-web}:${ERP_WEB_TAG:-latest}
+    build:
+      context: ${ERP_WEB_DIR:-../../erp-web}
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    ports:
+      - 127.0.0.1:${WEB_PORT:-8088}:8080
+    depends_on:
+      api: { condition: service_healthy }
+
+  quick-tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: [quick-tunnel]
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    command: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "--url", "http://web:8080"]
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: [tunnel]
+    restart: unless-stopped
+    networks: [erp]
+    logging: *logging
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+networks:
+  erp:
+    ipam:
+      config:
+        - subnet: ${ERP_SUBNET:-172.31.250.0/24}
+
+volumes:
+  postgres:
+  redis:
+  rabbitmq:
+  storage:

@@ -17,6 +17,7 @@ use sqlx::types::chrono::{DateTime, Utc};
 #[derive(Clone)]
 pub struct S3Storage {
     client: Client,
+    link_client: Client,
     public_bucket: String,
     private_bucket: String,
 }
@@ -25,26 +26,51 @@ fn storage_error(action: &str, e: impl std::error::Error) -> StorageError {
     StorageError(format!("{action}: {}", DisplayErrorContext(e)))
 }
 
-impl S3Storage {
-    pub fn new(cfg: &StorageConfig) -> Self {
-        let credentials = Credentials::new(
-            &cfg.access_key_id,
-            &cfg.secret_access_key,
-            None,
-            None,
-            "erp-storage-config",
-        );
-        let conf = Builder::new()
+fn client_for(cfg: &StorageConfig, endpoint: &str) -> Client {
+    let credentials = Credentials::new(
+        &cfg.access_key_id,
+        &cfg.secret_access_key,
+        None,
+        None,
+        "erp-storage-config",
+    );
+    Client::from_conf(
+        Builder::new()
             .behavior_version(BehaviorVersion::latest())
-            .endpoint_url(&cfg.endpoint)
+            .endpoint_url(endpoint)
             .region(Region::new(cfg.region.clone()))
             .credentials_provider(credentials)
             .force_path_style(true)
             .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
             .response_checksum_validation(ResponseChecksumValidation::WhenRequired)
-            .build();
+            .build(),
+    )
+}
+
+fn public_read_policy(bucket: &str) -> String {
+    serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "PublicRead",
+            "Effect": "Allow",
+            "Principal": "*",
+            "Action": ["s3:GetObject"],
+            "Resource": [format!("arn:aws:s3:::{bucket}/*")],
+        }],
+    })
+    .to_string()
+}
+
+impl S3Storage {
+    pub fn new(cfg: &StorageConfig) -> Self {
+        let client = client_for(cfg, &cfg.endpoint);
+        let link_client = match &cfg.public_endpoint {
+            Some(endpoint) => client_for(cfg, endpoint),
+            None => client.clone(),
+        };
         Self {
-            client: Client::from_conf(conf),
+            client,
+            link_client,
             public_bucket: cfg.public_bucket.clone(),
             private_bucket: cfg.private_bucket.clone(),
         }
@@ -56,6 +82,15 @@ impl S3Storage {
             if self.ensure_bucket(bucket).await? {
                 created.push(bucket.clone());
             }
+        }
+        if created.contains(&self.public_bucket) {
+            self.client
+                .put_bucket_policy()
+                .bucket(&self.public_bucket)
+                .policy(public_read_policy(&self.public_bucket))
+                .send()
+                .await
+                .map_err(|e| storage_error("mở quyền đọc bucket công khai", e))?;
         }
         Ok(created)
     }
@@ -151,7 +186,7 @@ impl ObjectStorage for S3Storage {
             .build()
             .map_err(|e| storage_error("cấu hình URL ký", e))?;
         let request = self
-            .client
+            .link_client
             .get_object()
             .bucket(&self.private_bucket)
             .key(key)
@@ -164,5 +199,50 @@ impl ObjectStorage for S3Storage {
             url: request.uri().to_owned(),
             expires_at: DateTime::<Utc>::from(start + ttl),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(public_endpoint: Option<&str>) -> StorageConfig {
+        StorageConfig {
+            endpoint: "http://storage:7070".into(),
+            public_endpoint: public_endpoint.map(Into::into),
+            region: "us-east-1".into(),
+            access_key_id: "khoa".into(),
+            secret_access_key: "bi-mat".into(),
+            public_bucket: "erp-public".into(),
+            public_base_url: "https://erp.example.com/erp-public".into(),
+            private_bucket: "erp-private".into(),
+        }
+    }
+
+    async fn link(public_endpoint: Option<&str>) -> String {
+        S3Storage::new(&config(public_endpoint))
+            .presign_private_get(
+                "coa/a.pdf",
+                Duration::from_secs(60),
+                "application/pdf",
+                "inline",
+            )
+            .await
+            .unwrap()
+            .url
+    }
+
+    #[tokio::test]
+    async fn signed_links_use_the_public_endpoint_when_set() {
+        assert!(
+            link(Some("https://erp.example.com"))
+                .await
+                .starts_with("https://erp.example.com/erp-private/coa/a.pdf?")
+        );
+        assert!(
+            link(None)
+                .await
+                .starts_with("http://storage:7070/erp-private/coa/a.pdf?")
+        );
     }
 }

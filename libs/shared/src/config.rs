@@ -407,6 +407,7 @@ impl ScheduleConfig {
 #[derive(Clone, PartialEq, Eq)]
 pub struct StorageConfig {
     pub endpoint: String,
+    pub public_endpoint: Option<String>,
     pub region: String,
     pub access_key_id: String,
     pub secret_access_key: String,
@@ -419,6 +420,7 @@ impl fmt::Debug for StorageConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StorageConfig")
             .field("endpoint", &self.endpoint)
+            .field("public_endpoint", &self.public_endpoint)
             .field("region", &self.region)
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &"***")
@@ -436,8 +438,7 @@ impl StorageConfig {
 
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let env = Lookup(get);
-        let http_url = |key: &'static str| -> Result<String, ConfigError> {
-            let value = env.req(key)?;
+        let http_url = |key: &'static str, value: String| -> Result<String, ConfigError> {
             if value.starts_with("http://") || value.starts_with("https://") {
                 Ok(value.trim_end_matches('/').to_owned())
             } else {
@@ -445,14 +446,21 @@ impl StorageConfig {
             }
         };
         Ok(Self {
-            endpoint: http_url("STORAGE_ENDPOINT")?,
+            endpoint: http_url("STORAGE_ENDPOINT", env.req("STORAGE_ENDPOINT")?)?,
+            public_endpoint: env
+                .opt("STORAGE_PUBLIC_ENDPOINT")
+                .map(|value| http_url("STORAGE_PUBLIC_ENDPOINT", value))
+                .transpose()?,
             region: env
                 .opt("STORAGE_REGION")
                 .unwrap_or_else(|| "auto".to_owned()),
             access_key_id: env.req("STORAGE_ACCESS_KEY_ID")?,
             secret_access_key: env.req("STORAGE_SECRET_ACCESS_KEY")?,
             public_bucket: env.req("STORAGE_PUBLIC_BUCKET")?,
-            public_base_url: http_url("STORAGE_PUBLIC_BASE_URL")?,
+            public_base_url: http_url(
+                "STORAGE_PUBLIC_BASE_URL",
+                env.req("STORAGE_PUBLIC_BASE_URL")?,
+            )?,
             private_bucket: env
                 .opt("STORAGE_PRIVATE_BUCKET")
                 .unwrap_or_else(|| "erp-private".to_owned()),
@@ -656,6 +664,28 @@ mod tests {
         assert_eq!(cfg.private_bucket, "erp-private");
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("bi-mat") && dbg.contains("***"), "{dbg}");
+    }
+
+    #[test]
+    fn storage_public_endpoint_is_optional_and_checked() {
+        assert_eq!(storage(&STORAGE_OK).unwrap().public_endpoint, None);
+
+        let mut pairs = STORAGE_OK.to_vec();
+        pairs.push(("STORAGE_PUBLIC_ENDPOINT", "https://erp.example.com/"));
+        assert_eq!(
+            storage(&pairs).unwrap().public_endpoint.as_deref(),
+            Some("https://erp.example.com")
+        );
+
+        pairs.pop();
+        pairs.push(("STORAGE_PUBLIC_ENDPOINT", "erp.example.com"));
+        assert!(matches!(
+            storage(&pairs),
+            Err(ConfigError::InvalidValue {
+                key: "STORAGE_PUBLIC_ENDPOINT",
+                ..
+            })
+        ));
     }
 
     #[test]
