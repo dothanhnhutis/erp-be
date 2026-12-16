@@ -26,6 +26,12 @@ use domain::{
             FK_VENDOR_ITEMS_ITEM, FK_VENDOR_ITEMS_VENDOR, UQ_PURCHASE_ORDERS_PO_NUMBER,
             UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE, UQ_VENDORS_CODE,
         },
+        sales::{
+            CHK_SALES_ORDER_LINES_DELIVERED, CHK_SALES_ORDER_LINES_RETURNED,
+            CHK_SALES_ORDERS_EXPECTED_DELIVERY_DATE, CHK_SALES_ORDERS_VND_RATE,
+            FK_SALES_ORDER_LINES_ITEM, FK_SALES_ORDER_LINES_UOM, FK_SALES_ORDERS_CUSTOMER,
+            UIDX_CUSTOMER_ADDRESSES_DEFAULT, UQ_CUSTOMERS_CODE, UQ_SALES_ORDERS_SO_NUMBER,
+        },
         stock::{
             CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED, CHK_STOCK_BALANCES_QTY,
             CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG, UQ_VENDOR_LOTS_ITEM_VENDOR_CODE,
@@ -61,6 +67,9 @@ pub const ROLE_NOT_ASSIGNABLE: &str = "Vai trò không tồn tại hoặc đã b
 
 pub const SYSTEM_ROLE_PROTECTED: &str =
     "Vai trò hệ thống chỉ được đổi tên và mô tả; không thể đổi quyền, vô hiệu hoá hoặc xoá";
+
+pub const OVER_DELIVERY: &str = "Số lượng giao vượt số còn lại của đơn bán; hãy tải lại đơn";
+pub const OVER_RETURN: &str = "Số lượng trả vượt số đã giao của đơn bán; hãy tải lại đơn";
 
 pub const PERMISSION_NOT_FOUND: &str = "Quyền không tồn tại";
 
@@ -192,6 +201,11 @@ impl From<RepoError> for AppError {
                     UQ_VENDOR_ITEMS_VENDOR_ITEM_CODE => {
                         "Mã hàng của NCC đã dùng cho hàng khác của nhà cung cấp này"
                     }
+                    UQ_CUSTOMERS_CODE => "Mã khách hàng đã tồn tại",
+                    UIDX_CUSTOMER_ADDRESSES_DEFAULT => {
+                        "Khách hàng vừa có địa chỉ mặc định khác; hãy tải lại và thử lại"
+                    }
+                    UQ_SALES_ORDERS_SO_NUMBER => "Số đơn bán hàng đã tồn tại",
                     UQ_PURCHASE_ORDERS_PO_NUMBER => "Số phiếu mua hàng đã tồn tại",
                     UQ_GOODS_RECEIPTS_GR_NUMBER => "Số phiếu nhập kho đã tồn tại",
                     UQ_VENDOR_LOTS_ITEM_VENDOR_CODE => {
@@ -217,10 +231,14 @@ impl From<RepoError> for AppError {
                     FK_ZONES_LOCATION => "Kho không tồn tại",
                     FK_BINS_ZONE => "Khu vực không tồn tại",
                     FK_ITEMS_BASE_UOM | FK_CONVERSIONS_UOM => "Đơn vị tính không tồn tại",
-                    FK_CONVERSIONS_ITEM | FK_VENDOR_ITEMS_ITEM | FK_PURCHASE_ORDER_LINES_ITEM => {
-                        "Hàng hoá không tồn tại"
+                    FK_SALES_ORDERS_CUSTOMER => "Khách hàng không tồn tại",
+                    FK_CONVERSIONS_ITEM
+                    | FK_VENDOR_ITEMS_ITEM
+                    | FK_PURCHASE_ORDER_LINES_ITEM
+                    | FK_SALES_ORDER_LINES_ITEM => "Hàng hoá không tồn tại",
+                    FK_PURCHASE_ORDER_LINES_UOM | FK_SALES_ORDER_LINES_UOM => {
+                        "Đơn vị tính không tồn tại"
                     }
-                    FK_PURCHASE_ORDER_LINES_UOM => "Đơn vị tính không tồn tại",
                     FK_VENDOR_ITEMS_VENDOR
                     | FK_PURCHASE_ORDERS_VENDOR
                     | FK_ITEM_DOCUMENTS_VENDOR
@@ -275,12 +293,22 @@ impl From<RepoError> for AppError {
             }
             RepoError::CheckViolation(c)
                 if c == CHK_PURCHASE_ORDERS_VND_RATE
+                    || c == CHK_SALES_ORDERS_VND_RATE
                     || c == CHK_GOODS_RECEIPTS_VND_RATE
                     || c == CHK_VENDOR_INVOICES_VND_RATE =>
             {
                 AppError::Validation(VND_RATE_MUST_BE_ONE.into())
             }
-            RepoError::CheckViolation(c) if c == CHK_PURCHASE_ORDERS_EXPECTED_DELIVERY_DATE => {
+            RepoError::CheckViolation(c) if c == CHK_SALES_ORDER_LINES_DELIVERED => {
+                AppError::Conflict(OVER_DELIVERY.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_SALES_ORDER_LINES_RETURNED => {
+                AppError::Conflict(OVER_RETURN.into())
+            }
+            RepoError::CheckViolation(c)
+                if c == CHK_PURCHASE_ORDERS_EXPECTED_DELIVERY_DATE
+                    || c == CHK_SALES_ORDERS_EXPECTED_DELIVERY_DATE =>
+            {
                 AppError::Validation(EXPECTED_DATE_BEFORE_ORDER.into())
             }
             RepoError::CheckViolation(c) if c == CHK_GOODS_RECEIPTS_INVOICE => {

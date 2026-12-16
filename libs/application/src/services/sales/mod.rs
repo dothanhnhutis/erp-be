@@ -1,4 +1,5 @@
 pub mod customer;
+pub mod sales_order;
 
 use super::master_data::normalize_optional_text;
 

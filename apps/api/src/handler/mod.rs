@@ -4,6 +4,7 @@ pub mod notification;
 pub mod production;
 pub mod purchasing;
 pub mod role;
+pub mod sales;
 pub mod stock;
 pub mod upload;
 pub mod user;
