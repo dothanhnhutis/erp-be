@@ -302,14 +302,7 @@ pub(crate) async fn post_movements(
     if moves.is_empty() {
         return Ok(());
     }
-    let mut lot_ids: Vec<Uuid> = moves.iter().map(|m| m.lot_id).collect();
-    lot_ids.sort_unstable();
-    lot_ids.dedup();
-    sqlx::query("SELECT id FROM lots WHERE id = ANY($1) ORDER BY id FOR SHARE")
-        .bind(&lot_ids)
-        .execute(&mut *conn)
-        .await
-        .map_err(map_sqlx_error)?;
+    lock_lot_costs(conn, moves.iter().map(|m| m.lot_id).collect()).await?;
 
     let types: Vec<&str> = moves.iter().map(|m| m.movement_type.as_str()).collect();
     let lots: Vec<Uuid> = moves.iter().map(|m| m.lot_id).collect();
@@ -371,7 +364,7 @@ fn open_movements(qb: &mut QueryBuilder<Postgres>, source: Source, doc_id: Uuid)
         .push(" = ")
         .push_bind(doc_id)
         .push(
-            ") AND m.reverses_movement_id IS NULL AND NOT EXISTS \
+            ") AND m.reverses_movement_id IS NULL AND m.corrects_movement_id IS NULL AND NOT EXISTS \
              (SELECT 1 FROM inventory_movements r WHERE r.reverses_movement_id = m.id)",
         );
 }
@@ -394,6 +387,33 @@ const SHORTFALL_NAMES: &str = r#"
     JOIN locations lo ON lo.id = z.location_id
 "#;
 
+const CORRECT_REVERSED_COST: &str = r#"
+    INSERT INTO inventory_movements (movement_type, movement_at, item_id, lot_id,
+        storage_bin_id, qty_base, unit_cost_vnd, value_vnd, opening_line_id, gr_line_id,
+        transfer_line_id, issue_line_id, count_line_id, adjustment_line_id,
+        production_receipt_id, production_return_line_id, corrects_movement_id, created_by, notes)
+    SELECT 'COST_ADJUSTMENT', m.movement_at, m.item_id, m.lot_id, m.storage_bin_id, 0,
+        l.unit_cost_vnd, round(m.qty_base * (l.unit_cost_vnd - m.unit_cost_vnd), 2),
+        m.opening_line_id, m.gr_line_id, m.transfer_line_id, m.issue_line_id, m.count_line_id,
+        m.adjustment_line_id, m.production_receipt_id, m.production_return_line_id, m.id,
+        m.created_by, m.notes
+    FROM inventory_movements m JOIN lots l ON l.id = m.lot_id
+    WHERE m.id = ANY($1)
+      AND round(m.qty_base * (l.unit_cost_vnd - m.unit_cost_vnd), 2) <> 0
+    ORDER BY m.id
+"#;
+
+async fn lock_lot_costs(conn: &mut PgConnection, mut lot_ids: Vec<Uuid>) -> Result<(), RepoError> {
+    lot_ids.sort_unstable();
+    lot_ids.dedup();
+    sqlx::query("SELECT id FROM lots WHERE id = ANY($1) ORDER BY id FOR SHARE")
+        .bind(&lot_ids)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
 pub(crate) async fn reverse_source(
     conn: &mut PgConnection,
     source: Source,
@@ -412,6 +432,8 @@ pub(crate) async fn reverse_source(
         return Ok(Reversal::Done(0));
     }
 
+    let lot_ids: Vec<Uuid> = open.iter().map(|(lot, _, _)| *lot).collect();
+    lock_lot_costs(conn, lot_ids).await?;
     let bin_ids: Vec<Uuid> = open.iter().map(|(_, bin, _)| *bin).collect();
     let bins = lock_bins(conn, &bin_ids).await?;
     let mut counting: Vec<String> = bins
@@ -445,14 +467,18 @@ pub(crate) async fn reverse_source(
     );
     qb.push_bind(user_id).push(", ").push_bind(notes);
     open_movements(&mut qb, source, doc_id);
-    qb.push(" ORDER BY m.qty_base < 0 DESC, m.id");
-    let reversed = qb
-        .build()
+    qb.push(" ORDER BY m.qty_base < 0 DESC, m.id RETURNING id");
+    let reversed: Vec<Uuid> = qb
+        .build_query_scalar()
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    sqlx::query(CORRECT_REVERSED_COST)
+        .bind(&reversed)
         .execute(&mut *conn)
         .await
-        .map_err(map_sqlx_error)?
-        .rows_affected();
-    Ok(Reversal::Done(reversed))
+        .map_err(map_sqlx_error)?;
+    Ok(Reversal::Done(reversed.len() as u64))
 }
 
 pub(crate) async fn check_shortfalls(

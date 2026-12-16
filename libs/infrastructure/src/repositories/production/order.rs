@@ -2219,13 +2219,14 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
 
         let value: Decimal = sqlx::query_scalar(
             "SELECT COALESCE(-sum(m.value_vnd), 0) FROM inventory_movements m \
-             WHERE m.issue_line_id IN (SELECT gil.id FROM stock_issue_lines gil \
-                                       JOIN stock_issues gi ON gi.id = gil.issue_id \
-                                       WHERE gi.production_order_id = $1) \
-                OR m.production_return_line_id IN ( \
-                       SELECT rl.id FROM production_return_lines rl \
-                       JOIN production_returns rt ON rt.id = rl.return_id \
-                       WHERE rt.production_order_id = $1)",
+             WHERE m.movement_type <> 'COST_ADJUSTMENT' \
+               AND (m.issue_line_id IN (SELECT gil.id FROM stock_issue_lines gil \
+                                        JOIN stock_issues gi ON gi.id = gil.issue_id \
+                                        WHERE gi.production_order_id = $1) \
+                    OR m.production_return_line_id IN ( \
+                           SELECT rl.id FROM production_return_lines rl \
+                           JOIN production_returns rt ON rt.id = rl.return_id \
+                           WHERE rt.production_order_id = $1))",
         )
         .bind(id)
         .fetch_one(&mut *tx)

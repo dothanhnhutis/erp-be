@@ -5,6 +5,7 @@ use domain::{
         goods_receipt::{GoodsReceiptDetail, GrSourceType},
         notification::{NotificationEntity, NotificationType},
         stock::{MovementType, StockDocKind, StockDocStatus},
+        stock_adjustment::AdjustmentReason,
         vendor_invoice::{InvoiceLineType, InvoiceStatus, MatchIssue, MatchStatus},
     },
     pagination::PageRequest,
@@ -16,6 +17,11 @@ use domain::{
         lot_cost::{LotCostFilter, LotCostRepo},
         notification::{NotificationDispatchRepo, NotificationFacts},
         stock::{StockQueryRepo, StockSummaryFilter},
+        stock_adjustment::{
+            AdjustmentWrite, NewAdjustmentLine, NewStockAdjustment, StockAdjustmentRepo,
+        },
+        stock_issue::{IssueWrite, StockIssueRepo},
+        stock_transfer::{NewStockTransfer, NewTransferLine, StockTransferRepo, TransferWrite},
         vendor_invoice::{
             CHK_LOT_COST_ADJUSTMENTS_PERIOD_CLOSED, InvoiceLinePatch, InvoiceLineRejection,
             InvoiceLineTarget, InvoiceWrite, NewInvoiceLine, NewVendorInvoice, UninvoicedFilter,
@@ -27,7 +33,10 @@ use infrastructure::{
     repositories::{
         notification::PgNotificationRepo,
         purchasing::vendor_invoice::PgVendorInvoiceRepo,
-        stock::{lot_cost::PgLotCostRepo, query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo},
+        stock::{
+            adjustment::PgStockAdjustmentRepo, issue::PgStockIssueRepo, lot_cost::PgLotCostRepo,
+            query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
+        },
     },
     seed::system::sync_system,
 };
@@ -1243,5 +1252,187 @@ async fn concurrent_submits_cannot_over_invoice_a_receipt_line(pool: PgPool) {
             .filter(|w| matches!(w, InvoiceWrite::MatchBlocked(_)))
             .count(),
         1
+    );
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn cancelling_documents_after_cost_change_keeps_value_at_lot_cost(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let tt2 = id(
+        &fx.pool,
+        "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
+         SELECT zone_id, 'TT2', 'TT2', 'TEMPORARY' FROM storage_bins WHERE code = 'TT' \
+         RETURNING id",
+    )
+    .await;
+    let po = fx
+        .po(fx.v1, "VND", "1", &[(fx.gly, fx.kg, "100", "10", "0")])
+        .await;
+    let gr = fx.received(fx.v1, po).await;
+    let (_, lot) = lot_of(&gr, fx.gly);
+    let bin_value = async |bin: Uuid| -> Decimal {
+        sqlx::query_scalar::<_, Decimal>(
+            "SELECT COALESCE(sum(value_vnd), 0) FROM inventory_movements \
+             WHERE lot_id = $1 AND storage_bin_id = $2",
+        )
+        .bind(lot)
+        .bind(bin)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+        .normalize()
+    };
+
+    let issue_number = fx.issue(fx.gly, fx.kg, lot, fx.tt, "40").await;
+    let issue: Uuid = sqlx::query_scalar(
+        "UPDATE stock_issues SET status = 'POSTED', posted_by = created_by, posted_at = now() \
+         WHERE issue_number = $1 RETURNING id",
+    )
+    .bind(&issue_number)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+
+    let transfers = PgStockTransferRepo::new(fx.pool.clone());
+    let transfer = match transfers
+        .create(
+            NewStockTransfer {
+                transferred_at: None,
+                reason: None,
+                notes: None,
+                created_by: fx.creator,
+                lines: vec![NewTransferLine {
+                    lot_id: lot,
+                    from_bin_id: fx.tt,
+                    to_bin_id: tt2,
+                    uom_id: None,
+                    qty: dec("20"),
+                    notes: None,
+                }],
+            },
+            &fx.actor(),
+        )
+        .await
+        .unwrap()
+    {
+        TransferWrite::Done(d) => d.transfer.id,
+        other => panic!("{other:?}"),
+    };
+    assert!(matches!(
+        transfers
+            .post(transfer, fx.creator, &fx.actor())
+            .await
+            .unwrap(),
+        TransferWrite::Done(_)
+    ));
+
+    let adjustments = PgStockAdjustmentRepo::new(fx.pool.clone());
+    let adjustment = match adjustments
+        .create(
+            NewStockAdjustment {
+                adjusted_at: None,
+                reason_code: AdjustmentReason::Damage,
+                reason: None,
+                notes: None,
+                created_by: fx.creator,
+                lines: vec![NewAdjustmentLine {
+                    lot_id: lot,
+                    storage_bin_id: fx.tt,
+                    qty_delta_base: dec("-5"),
+                    notes: None,
+                }],
+            },
+            &fx.actor(),
+        )
+        .await
+        .unwrap()
+    {
+        AdjustmentWrite::Done(d) => d.adjustment.id,
+        other => panic!("{other:?}"),
+    };
+    assert!(matches!(
+        adjustments
+            .post(adjustment, fx.creator, &fx.actor())
+            .await
+            .unwrap(),
+        AdjustmentWrite::Done(_)
+    ));
+
+    let inv = done(
+        fx.create(NewVendorInvoice {
+            prefill_gr_ids: vec![gr.receipt.id],
+            ..fx.invoice(fx.v1, "0000456")
+        })
+        .await,
+    )
+    .invoice
+    .id;
+    done(
+        fx.repo
+            .add_line(
+                inv,
+                Fx::charge(InvoiceLineType::Freight, "100"),
+                &fx.actor(),
+            )
+            .await
+            .unwrap(),
+    );
+    done(fx.submit(inv, fx.creator, false).await);
+    assert_eq!(fx.lot_cost(lot).await, dec("11"));
+    assert_eq!(fx.lot_value(lot).await, dec("605"));
+
+    let issues = PgStockIssueRepo::new(fx.pool.clone());
+    assert!(matches!(
+        issues
+            .cancel(issue, fx.creator, "nhầm".into(), &fx.actor())
+            .await
+            .unwrap(),
+        IssueWrite::Done(_)
+    ));
+    assert_eq!(fx.lot_value(lot).await, dec("1045"));
+
+    assert!(matches!(
+        transfers
+            .cancel(transfer, fx.creator, "nhầm".into(), &fx.actor())
+            .await
+            .unwrap(),
+        TransferWrite::Done(_)
+    ));
+    assert_eq!(bin_value(tt2).await, dec("0"));
+    assert_eq!(bin_value(fx.tt).await, dec("1045"));
+
+    done(
+        fx.repo
+            .cancel(inv, fx.creator, "sai".into(), &fx.actor())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(fx.lot_value(lot).await, dec("950"));
+    assert!(matches!(
+        adjustments
+            .cancel(adjustment, fx.creator, "nhầm".into(), &fx.actor())
+            .await
+            .unwrap(),
+        AdjustmentWrite::Done(_)
+    ));
+    assert_eq!(fx.lot_value(lot).await, dec("1000"));
+
+    let corrections: Vec<(String, Decimal)> = sqlx::query_as(
+        "SELECT CASE WHEN issue_line_id IS NOT NULL THEN 'ISSUE' ELSE 'TRANSFER' END, value_vnd \
+         FROM inventory_movements WHERE corrects_movement_id IS NOT NULL ORDER BY value_vnd, 1",
+    )
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        corrections
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.normalize()))
+            .collect::<Vec<_>>(),
+        [
+            ("TRANSFER", dec("-20")),
+            ("TRANSFER", dec("20")),
+            ("ISSUE", dec("40")),
+        ]
     );
 }

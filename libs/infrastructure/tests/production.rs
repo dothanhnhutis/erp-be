@@ -1096,6 +1096,15 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
     assert_eq!(gly.returned_qty_base, dec("3.158"));
     assert_eq!(d.returns.len(), 1);
     let rt = d.returns[0].id;
+    let shift_cost = async |delta: &str| {
+        sqlx::query("UPDATE lots SET unit_cost_vnd = unit_cost_vnd + $2 WHERE id = $1")
+            .bind(g1)
+            .bind(dec(delta))
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+    };
+    shift_cost("100").await;
     let OrderWrite::Done(d) = fx
         .orders
         .cancel_return(order, rt, fx.keeper, "nhầm".into(), &keeper)
@@ -1104,6 +1113,15 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
     else {
         panic!("huỷ phiếu trả");
     };
+    shift_cost("-100").await;
+    let corrected: Vec<Decimal> = sqlx::query_scalar(
+        "SELECT value_vnd FROM inventory_movements WHERE corrects_movement_id IS NOT NULL \
+         AND production_return_line_id IS NOT NULL",
+    )
+    .fetch_all(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(corrected, [dec("-315.80")]);
     assert_eq!(
         d.materials
             .iter()
@@ -1180,7 +1198,8 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
     let (issued, returned): (Decimal, Decimal) = sqlx::query_as(
         "SELECT COALESCE(-sum(m.value_vnd) FILTER (WHERE m.issue_line_id IS NOT NULL), 0), \
                 COALESCE(sum(m.value_vnd) FILTER (WHERE m.production_return_line_id IS NOT NULL), 0) \
-         FROM inventory_movements m",
+         FROM inventory_movements m \
+         WHERE m.movement_type <> 'COST_ADJUSTMENT'",
     )
     .fetch_one(&fx.pool)
     .await
