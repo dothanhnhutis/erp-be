@@ -28,13 +28,14 @@ use crate::{
 pub const ZIP_MIME: &str = "application/zip";
 pub const MAX_DOSSIER_BYTES: u64 = 500 * 1024 * 1024;
 pub const DOSSIER_EMPTY: &str =
-    "Chưa có COA hay hoá đơn nào cho các nguyên vật liệu đã dùng của mẻ này";
+    "Chưa có COA, giấy đánh giá lại hay hoá đơn nào cho các nguyên vật liệu đã dùng của mẻ này";
 pub const DOSSIER_TOO_LARGE: &str =
     "Hồ sơ mẻ vượt quá 500 MB, hãy tải riêng từng mẻ bán thành phẩm";
 pub const DOSSIER_TOO_DEEP: &str = "Mẻ dùng quá nhiều mẻ bán thành phẩm lồng nhau, không gom được \
      đủ hồ sơ; hãy mở hồ sơ của từng mẻ bán thành phẩm";
 
 const COA_FOLDER: &str = "COA";
+const REEVALUATION_FOLDER: &str = "Danh-gia-lai";
 const INVOICE_FOLDER: &str = "Hoa-don";
 const UNKNOWN_VENDOR: &str = "NCC";
 const UNKNOWN_NUMBER: &str = "khong-so";
@@ -264,13 +265,20 @@ fn material_files(
         .coa
         .iter()
         .map(move |file| (COA_FOLDER, coa_stem(m), file));
+    let reevaluations = m.reevaluations.iter().map(move |r| {
+        (
+            REEVALUATION_FOLDER,
+            format!("{}_{}", coa_stem(m), r.tested_on),
+            &r.file,
+        )
+    });
     let invoices = m.invoices.iter().flat_map(move |invoice| {
         invoice
             .files
             .iter()
             .map(move |file| (INVOICE_FOLDER, invoice_stem(m, invoice), file))
     });
-    coa.chain(invoices)
+    coa.chain(reevaluations).chain(invoices)
 }
 
 fn coa_stem(m: &DossierMaterial) -> String {
@@ -374,7 +382,8 @@ mod tests {
     use domain::{
         entities::{
             dossier::{
-                DossierBatch, DossierGap, DossierInvoiceSource, DossierReceipt, DossierVendorLot,
+                DossierBatch, DossierGap, DossierInvoiceSource, DossierReceipt,
+                DossierReevaluation, DossierVendorLot,
             },
             item::{ItemRef, ItemType},
             production::{BomRef, BomStatus, ProductionOrderStatus, ProductionType},
@@ -537,6 +546,7 @@ mod tests {
             qty_base: Decimal::ONE,
             produced_by_order_id: None,
             coa,
+            reevaluations: Vec::new(),
             invoices,
         }
     }
@@ -555,6 +565,11 @@ mod tests {
         let mut semi = material("BTP", "", None, vec![]);
         semi.vendor_lot = None;
         semi.produced_by_order_id = Some(id(11));
+        semi.reevaluations = vec![DossierReevaluation {
+            tested_on: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            new_expiry_date: None,
+            file: pdf(6),
+        }];
         let shared = invoice("0012", vec![pdf(3), file(4, "application/xml", 8)]);
         Dossier {
             truncated: false,
@@ -620,7 +635,7 @@ mod tests {
 
     #[tokio::test]
     async fn zip_is_grouped_by_batch_and_readable() {
-        let zip = download(Some(sample()), storage(1..=5)).await.unwrap();
+        let zip = download(Some(sample()), storage(1..=6)).await.unwrap();
         assert_eq!(zip.file_name, "ho-so-me_TP-01-26.zip");
         assert_eq!(zip.file.metadata().unwrap().len(), zip.size_bytes);
 
@@ -633,6 +648,10 @@ mod tests {
             found.push((entry.name().unwrap().into_owned(), text));
         }
         let expected = [
+            (
+                "01_TP-01-26_SERUM/Danh-gia-lai/BTP_LOT-BTP_2026-12-01.pdf",
+                "file 006",
+            ),
             ("01_TP-01-26_SERUM/Hoa-don/Khang-Ngoc_0012.pdf", "file 003"),
             ("02_BTP-01_BTP/COA/NIA_P01-512-6.pdf", "file 001"),
             ("02_BTP-01_BTP/Hoa-don/Khang-Ngoc_0012.pdf", "file 003"),
@@ -653,7 +672,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.order.batch_no, "TP-01/26");
-        assert_eq!((res.file_count, res.total_bytes), (6, 48));
+        assert_eq!((res.file_count, res.total_bytes), (7, 56));
         assert_eq!(res.missing_count, 1, "chỉ CHAI (nguyên liệu) thiếu COA");
         assert_eq!(res.batches.len(), 2);
 
@@ -673,7 +692,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreadable_file_yields_no_zip() {
-        let err = download(Some(sample()), storage([1, 2, 3, 5]))
+        let err = download(Some(sample()), storage([1, 2, 3, 5, 6]))
             .await
             .unwrap_err();
         assert!(
@@ -688,6 +707,7 @@ mod tests {
         for batch in &mut empty.batches {
             for m in &mut batch.materials {
                 m.coa = None;
+                m.reevaluations.clear();
                 m.invoices.clear();
             }
         }
@@ -696,7 +716,7 @@ mod tests {
 
         let mut large = sample();
         large.batches[1].materials[0].coa = Some(file(1, "application/pdf", MAX_DOSSIER_BYTES));
-        let repo = DossierService::new(FakeRepo(Some(large)), storage(1..=5));
+        let repo = DossierService::new(FakeRepo(Some(large)), storage(1..=6));
         let err = repo
             .download(all(), &Actor::System, id(10))
             .await
@@ -706,7 +726,7 @@ mod tests {
 
         let mut deep = sample();
         deep.truncated = true;
-        let err = download(Some(deep), storage(1..=5)).await.unwrap_err();
+        let err = download(Some(deep), storage(1..=6)).await.unwrap_err();
         assert!(matches!(err, AppError::Validation(m) if m == DOSSIER_TOO_DEEP));
 
         let err = download(None, storage([])).await.unwrap_err();

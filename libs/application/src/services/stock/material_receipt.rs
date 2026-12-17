@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(rows[2][7..], ["03/2031", "190,5", "", "X"]);
         assert_eq!(rows[3][7..], ["", "190,5", "", ""]);
 
-        assert_eq!(document.matches("<w:tblHeader/>").count(), 1);
+        assert!(!document.contains("w:tblHeader"));
         assert_eq!(document.matches("<w:cantSplit/>").count(), 7);
         let last = document.split("<w:tr>").nth(4).unwrap();
         assert!(last.contains(KEEP_WITH_NEXT));

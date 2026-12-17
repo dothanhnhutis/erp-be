@@ -294,6 +294,14 @@ fn qc_done_message(lots: Vec<String>) -> String {
     )
 }
 
+fn coa_name_locked_message(lots: Vec<String>) -> String {
+    format!(
+        "Tên trên COA đã khoá vì QC đã duyệt lô: {}. Hãy giữ lại (hold) các lô đó kèm lý do, \
+         sửa xong rồi duyệt lại",
+        listed(lots)
+    )
+}
+
 fn write<T>(outcome: Result<VendorLotWrite<T>, RepoError>) -> Result<T, AppError> {
     match outcome? {
         VendorLotWrite::Done(v) => Ok(v),
@@ -307,6 +315,9 @@ fn write<T>(outcome: Result<VendorLotWrite<T>, RepoError>) -> Result<T, AppError
         VendorLotWrite::InUse => Err(AppError::Conflict(VENDOR_LOT_IN_USE.into())),
         VendorLotWrite::NoCoa => Err(AppError::NotFound(NO_COA.into())),
         VendorLotWrite::QcDone(lots) => Err(AppError::Conflict(qc_done_message(lots))),
+        VendorLotWrite::CoaNameLocked(lots) => {
+            Err(AppError::Conflict(coa_name_locked_message(lots)))
+        }
     }
 }
 
@@ -318,7 +329,9 @@ mod tests {
     fn write_maps_every_rejection() {
         let qc_done = qc_done_message(vec!["L1".into()]);
         assert!(qc_done.contains("L1"));
-        let cases: [(VendorLotWrite<()>, &str); 10] = [
+        let locked = coa_name_locked_message(vec!["L2".into()]);
+        assert!(locked.contains("L2"));
+        let cases: [(VendorLotWrite<()>, &str); 11] = [
             (VendorLotWrite::NotFound, VENDOR_LOT_NOT_FOUND),
             (VendorLotWrite::ItemNotFound, ITEM_NOT_FOUND),
             (VendorLotWrite::ItemInactive, ITEM_INACTIVE),
@@ -329,6 +342,7 @@ mod tests {
             (VendorLotWrite::InUse, VENDOR_LOT_IN_USE),
             (VendorLotWrite::NoCoa, NO_COA),
             (VendorLotWrite::QcDone(vec!["L1".into()]), &qc_done),
+            (VendorLotWrite::CoaNameLocked(vec!["L2".into()]), &locked),
         ];
         for (outcome, message) in cases {
             let err = write::<()>(Ok(outcome)).unwrap_err();

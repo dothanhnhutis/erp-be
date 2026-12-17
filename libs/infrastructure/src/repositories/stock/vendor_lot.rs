@@ -294,6 +294,22 @@ async fn expiry_changes(
     .map_err(map_sqlx_error)
 }
 
+async fn renames_coa(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    name: Option<&str>,
+) -> Result<bool, RepoError> {
+    sqlx::query_scalar(
+        "SELECT coa_name IS NOT NULL AND coa_name IS DISTINCT FROM $2::VARCHAR \
+         FROM vendor_lots WHERE id = $1",
+    )
+    .bind(id)
+    .bind(name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 async fn refetch(
     mut tx: Transaction<'_, Postgres>,
     id: Uuid,
@@ -443,6 +459,14 @@ impl VendorLotRepo for PgVendorLotRepo {
             let lots = approved_lots(&mut tx, id, true).await?;
             if !lots.is_empty() {
                 return Ok(VendorLotWrite::QcDone(lots));
+            }
+        }
+        if let Some(coa_name) = &patch.coa_name
+            && renames_coa(&mut tx, id, coa_name.as_deref()).await?
+        {
+            let lots = approved_lots(&mut tx, id, false).await?;
+            if !lots.is_empty() {
+                return Ok(VendorLotWrite::CoaNameLocked(lots));
             }
         }
         let (manufacturer_set, manufacturer) = change(patch.manufacturer);

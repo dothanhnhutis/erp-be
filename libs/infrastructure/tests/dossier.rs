@@ -492,3 +492,38 @@ async fn invoices_come_from_live_vendor_invoices_and_receipts(pool: PgPool) {
         "tồn đầu kỳ không có phiếu nhập"
     );
 }
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn passed_reevaluations_of_used_lots_are_included(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let raw = fx.item("NIA", "RAW_MATERIAL").await;
+    let semi = fx.item("BTP", "SEMI_FINISHED").await;
+    let order = fx.order("B1", semi).await;
+    let used = fx.vendor_lot(raw, "USED", None).await;
+    let unused = fx.vendor_lot(raw, "UNUSED", None).await;
+    for (lot, name, result, expiry) in [
+        (used, "gia-han.pdf", "PASS", Some("2028-01-01")),
+        (used, "khong-dat.pdf", "FAIL", None),
+        (unused, "lo-khac.pdf", "PASS", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO lot_reevaluations (lot_id, method, tested_on, result, new_expiry_date, \
+             file_id, created_by) VALUES ($1, 'IN_HOUSE', '2026-12-01', $2, $3::DATE, $4, $5)",
+        )
+        .bind(lot)
+        .bind(result)
+        .bind(expiry)
+        .bind(fx.file(name).await)
+        .bind(fx.user)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    }
+    fx.issue(order, used, 1).await;
+
+    let d = fx.dossier(order).await;
+    let found = &material(&d.batches[0], "USED").reevaluations;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].file.original_name, "gia-han.pdf");
+    assert_eq!(found[0].new_expiry_date.unwrap().to_string(), "2028-01-01");
+}

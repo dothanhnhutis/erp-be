@@ -13,7 +13,7 @@ use domain::{
             NewReceiptVendorLot, VendorLotInput,
         },
         material_receipt::MaterialReceiptRepo,
-        stock::LotRepo,
+        stock::{LotRepo, VendorLotPatch, VendorLotRepo, VendorLotWrite},
     },
 };
 use infrastructure::{
@@ -21,6 +21,7 @@ use infrastructure::{
         audit_log::PgAuditLogRepo,
         stock::{
             lot::PgLotRepo, material_receipt::PgMaterialReceiptRepo, receipt::PgGoodsReceiptRepo,
+            vendor_lot::PgVendorLotRepo,
         },
     },
     seed::system::sync_system,
@@ -374,6 +375,55 @@ async fn names_fall_back_from_coa_to_vendor_to_item(pool: PgPool) {
         fx.november().await[0].vendor_name,
         "Công ty TNHH Khang Ngọc"
     );
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn coa_name_is_locked_once_qc_released_the_lot(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let gly = fx.item("GLY", "RAW_MATERIAL", "KG").await;
+    let mut line = fx.line(gly, "KG", "1").await;
+    line.vendor_lot = vendor_lot("BFD2301", None, "2031-03");
+    let d = fx
+        .posted("2026-11-02T03:00:00Z", Some(fx.vendor), vec![line])
+        .await;
+    let lot = d.lines[0].lot.as_ref().unwrap().id;
+    let id = fx.november().await[0].vendor_lot_id.unwrap();
+    let repo = PgVendorLotRepo::new(fx.pool.clone());
+    let rename = async |name: Option<&str>| {
+        let patch = VendorLotPatch {
+            coa_name: Some(name.map(Into::into)),
+            ..Default::default()
+        };
+        repo.update(id, patch, "test").await.unwrap()
+    };
+    let set_status = async |status: &str| {
+        sqlx::query(
+            "UPDATE lots SET status = $2, released_at = COALESCE(released_at, NOW()), \
+             released_by = COALESCE(released_by, $3) WHERE id = $1",
+        )
+        .bind(lot)
+        .bind(status)
+        .bind(fx.user)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    };
+    let saved = |w: VendorLotWrite<_>| matches!(w, VendorLotWrite::Done(_));
+
+    set_status("RELEASED").await;
+    assert!(
+        saved(rename(Some("Glycerine USP")).await),
+        "đang trống thì vẫn điền được"
+    );
+    assert!(saved(rename(Some("Glycerine USP")).await));
+    for name in [Some("Tên khác"), None] {
+        assert!(matches!(
+            rename(name).await,
+            VendorLotWrite::CoaNameLocked(lots) if lots.len() == 1
+        ));
+    }
+    set_status("QUARANTINE").await;
+    assert!(saved(rename(Some("Tên khác")).await));
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]

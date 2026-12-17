@@ -223,6 +223,7 @@ pub enum VendorLotWrite<T> {
     InUse,
     NoCoa,
     QcDone(Vec<String>),
+    CoaNameLocked(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

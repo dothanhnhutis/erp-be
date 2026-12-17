@@ -94,6 +94,13 @@ pub struct DossierReceipt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DossierReevaluation {
+    pub tested_on: NaiveDate,
+    pub new_expiry_date: Option<NaiveDate>,
+    pub file: DossierFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DossierMaterial {
     pub item: ItemRef,
     pub lot_id: Uuid,
@@ -104,6 +111,7 @@ pub struct DossierMaterial {
     pub qty_base: Decimal,
     pub produced_by_order_id: Option<Uuid>,
     pub coa: Option<DossierFile>,
+    pub reevaluations: Vec<DossierReevaluation>,
     pub invoices: Vec<DossierInvoice>,
 }
 
@@ -275,6 +283,7 @@ mod tests {
             qty_base: Decimal::ONE,
             produced_by_order_id: None,
             coa: None,
+            reevaluations: Vec::new(),
             invoices,
         }
     }

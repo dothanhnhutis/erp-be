@@ -6,7 +6,8 @@ use std::{
 use domain::{
     entities::dossier::{
         Dossier, DossierBatch, DossierFile, DossierInvoice, DossierInvoiceSource, DossierLimits,
-        DossierMaterial, DossierReceipt, DossierVendorLot, DossierWalk, merge_invoices,
+        DossierMaterial, DossierReceipt, DossierReevaluation, DossierVendorLot, DossierWalk,
+        merge_invoices,
     },
     repositories::{RepoError, dossier::DossierRepo},
 };
@@ -72,6 +73,13 @@ const VENDOR_INVOICES: &str = r#"
     ORDER BY grl.lot_id, vi.invoice_date, vi.number, vi.id
 "#;
 
+const REEVALUATIONS: &str = r#"
+    SELECT lot_id, tested_on, new_expiry_date, file_id
+    FROM lot_reevaluations
+    WHERE lot_id = ANY($1) AND result = 'PASS'
+    ORDER BY lot_id, created_at, id
+"#;
+
 const FILES: &str = "SELECT id, path, original_name, mime_type, size FROM files \
      WHERE id = ANY($1) AND deleted_at IS NULL";
 
@@ -108,6 +116,14 @@ struct InvoiceRow {
     invoice_date: NaiveDate,
     file_id: Option<Uuid>,
     xml_file_id: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ReevaluationRow {
+    lot_id: Uuid,
+    tested_on: NaiveDate,
+    new_expiry_date: Option<NaiveDate>,
+    file_id: Uuid,
 }
 
 #[derive(sqlx::FromRow)]
@@ -174,10 +190,17 @@ async fn fetch_lots(
         .await
         .map_err(map_sqlx_error)?;
 
+    let reevaluations: Vec<ReevaluationRow> = sqlx::query_as(REEVALUATIONS)
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+
     let file_ids: HashSet<Uuid> = lots
         .iter()
         .flat_map(|l| [l.coa_file_id, l.invoice_file_id])
         .chain(invoices.iter().flat_map(|i| [i.file_id, i.xml_file_id]))
+        .chain(reevaluations.iter().map(|r| Some(r.file_id)))
         .flatten()
         .collect();
     let files = fetch_files(conn, file_ids.into_iter().collect()).await?;
@@ -197,6 +220,20 @@ async fn fetch_lots(
             invoice_date: Some(i.invoice_date),
             files: pick(&[i.file_id, i.xml_file_id]),
         });
+    }
+
+    let mut tests: HashMap<Uuid, Vec<DossierReevaluation>> = HashMap::new();
+    for r in reevaluations {
+        if let Some(file) = files.get(&r.file_id) {
+            tests
+                .entry(r.lot_id)
+                .or_default()
+                .push(DossierReevaluation {
+                    tested_on: r.tested_on,
+                    new_expiry_date: r.new_expiry_date,
+                    file: file.clone(),
+                });
+        }
     }
 
     lots.into_iter()
@@ -229,6 +266,7 @@ async fn fetch_lots(
                 qty_base: Decimal::ZERO,
                 produced_by_order_id: None,
                 coa: pick(&[l.coa_file_id]).pop(),
+                reevaluations: tests.remove(&l.lot_id).unwrap_or_default(),
                 invoices: merge_invoices(
                     by_lot.remove(&l.lot_id).unwrap_or_default(),
                     receipt_invoice,

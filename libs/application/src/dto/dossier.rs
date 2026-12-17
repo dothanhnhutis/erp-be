@@ -2,7 +2,7 @@ use chrono::NaiveDate;
 use domain::entities::{
     dossier::{
         Dossier, DossierBatch, DossierFile, DossierGap, DossierInvoice, DossierInvoiceSource,
-        DossierMaterial, DossierReceipt, DossierVendorLot,
+        DossierMaterial, DossierReceipt, DossierReevaluation, DossierVendorLot,
     },
     production::{ProductionOrderRecord, ProductionOrderStatus, ProductionType},
 };
@@ -74,6 +74,25 @@ impl From<DossierInvoice> for DossierInvoiceResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DossierReevaluationResponse {
+    pub tested_on: NaiveDate,
+    pub new_expiry_date: Option<NaiveDate>,
+    pub original_name: String,
+    pub size_bytes: u64,
+}
+
+impl From<DossierReevaluation> for DossierReevaluationResponse {
+    fn from(r: DossierReevaluation) -> Self {
+        Self {
+            tested_on: r.tested_on,
+            new_expiry_date: r.new_expiry_date,
+            original_name: r.file.original_name,
+            size_bytes: r.file.size_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct DossierLotResponse {
     pub id: Uuid,
     pub lot_code: String,
@@ -120,6 +139,7 @@ pub struct DossierMaterialResponse {
     pub base_uom_code: String,
     pub produced_by_order_id: Option<Uuid>,
     pub coa: Option<DossierFileResponse>,
+    pub reevaluations: Vec<DossierReevaluationResponse>,
     pub invoices: Vec<DossierInvoiceResponse>,
     pub missing: Vec<DossierGap>,
 }
@@ -140,6 +160,7 @@ impl From<DossierMaterial> for DossierMaterialResponse {
             qty_base: m.qty_base,
             produced_by_order_id: m.produced_by_order_id,
             coa: m.coa.map(Into::into),
+            reevaluations: m.reevaluations.into_iter().map(Into::into).collect(),
             invoices: m
                 .invoices
                 .into_iter()
