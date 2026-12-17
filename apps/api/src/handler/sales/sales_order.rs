@@ -16,6 +16,7 @@ use crate::{
         query::ValidQuery,
         validate::ValidatedBodyJson,
     },
+    helpers::excel::Excel,
     state::AppState,
 };
 
@@ -25,6 +26,16 @@ pub async fn list_sales_orders_handler(
     ValidQuery(query): ValidQuery<SalesOrderListQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(state.sales_order_service.list(granted, query).await?))
+}
+
+pub async fn export_sales_orders_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<SalesOrderView>,
+    ValidQuery(query): ValidQuery<SalesOrderListQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Excel(
+        state.sales_order_service.export(granted, query).await?,
+    ))
 }
 
 pub async fn get_sales_order_handler(

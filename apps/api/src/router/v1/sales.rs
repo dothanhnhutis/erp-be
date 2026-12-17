@@ -22,9 +22,10 @@ use crate::{
         sales_order::{
             add_sales_order_line_handler, cancel_sales_order_handler, close_sales_order_handler,
             confirm_sales_order_handler, create_sales_order_handler, delete_sales_order_handler,
-            delete_sales_order_line_handler, get_sales_order_handler, list_sales_orders_handler,
-            reopen_sales_order_handler, sales_order_availability_handler,
-            update_sales_order_handler, update_sales_order_line_handler,
+            delete_sales_order_line_handler, export_sales_orders_handler, get_sales_order_handler,
+            list_sales_orders_handler, reopen_sales_order_handler,
+            sales_order_availability_handler, update_sales_order_handler,
+            update_sales_order_line_handler,
         },
     },
     state::AppState,
@@ -66,6 +67,7 @@ where
             "/",
             get(list_sales_orders_handler).post(create_sales_order_handler),
         )
+        .route("/export", get(export_sales_orders_handler))
         .route(
             "/{id}",
             get(get_sales_order_handler)

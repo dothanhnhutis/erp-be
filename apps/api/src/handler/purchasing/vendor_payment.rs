@@ -18,6 +18,7 @@ use crate::{
         query::ValidQuery,
         validate::ValidatedBodyJson,
     },
+    helpers::excel::Excel,
     state::AppState,
 };
 
@@ -197,4 +198,27 @@ pub async fn payable_invoices_handler(
     ValidQuery(query): ValidQuery<PayableInvoiceQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(state.payable_service.invoices(granted, query).await?))
+}
+
+pub async fn export_payable_summary_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<VendorPaymentView>,
+    ValidQuery(query): ValidQuery<PayableSummaryQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Excel(
+        state.payable_service.export_summary(granted, query).await?,
+    ))
+}
+
+pub async fn export_payable_invoices_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<VendorPaymentView>,
+    ValidQuery(query): ValidQuery<PayableInvoiceQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Excel(
+        state
+            .payable_service
+            .export_invoices(granted, query)
+            .await?,
+    ))
 }

@@ -3,6 +3,7 @@ use domain::{
     repositories::payable::PayableRepo,
 };
 
+use super::export::{payable_invoice_columns, payable_summary_sheets};
 use crate::{
     authz::Granted,
     dto::{
@@ -13,6 +14,7 @@ use crate::{
         },
     },
     errors::AppError,
+    excel::{Export, ExportFile, check_row_limit, export_list},
     services::stock::today_vn,
 };
 
@@ -59,6 +61,32 @@ impl<R: PayableRepo> PayableService<R> {
             page,
             paged.total,
         ))
+    }
+
+    pub async fn export_summary(
+        &self,
+        granted: Granted<VendorPaymentView>,
+        query: PayableSummaryQuery,
+    ) -> Result<ExportFile, AppError> {
+        let export = Export::begin("cong-no-ncc").await?;
+        let summary = self.summary(granted, query).await?;
+        check_row_limit(summary.items.len() as u64)?;
+        export.finish(payable_summary_sheets(summary)).await
+    }
+
+    pub async fn export_invoices(
+        &self,
+        _granted: Granted<VendorPaymentView>,
+        query: PayableInvoiceQuery,
+    ) -> Result<ExportFile, AppError> {
+        let (filter, _) = query.into_filter(today_vn());
+        export_list(
+            "hoa-don-con-no",
+            "Hoá đơn còn nợ",
+            payable_invoice_columns(),
+            |page| self.repo.invoices(&filter, page),
+        )
+        .await
     }
 }
 

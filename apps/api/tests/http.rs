@@ -613,6 +613,25 @@ async fn purchase_orders_are_exported_with_the_filters_of_the_list(pool: PgPool)
     );
 }
 
+async fn exported(http: &Http, path: &str, cookie: &str) -> Vec<u8> {
+    let res = http.get(path, cookie).await;
+    assert_eq!(res.status, StatusCode::OK, "{path}: {}", res.body);
+    res.bytes
+}
+
+fn sheet_column(file: &[u8], sheet: &str, title: &str) -> Vec<String> {
+    let mut book: Xlsx<_> = Xlsx::new(Cursor::new(file)).unwrap();
+    let range = book.worksheet_range(sheet).unwrap();
+    let mut rows = range.rows();
+    let at = rows
+        .next()
+        .unwrap()
+        .iter()
+        .position(|c| *c == *title)
+        .unwrap();
+    rows.map(|r| r[at].to_string()).collect()
+}
+
 async fn insert_id(pool: &PgPool, sql: &'static str, parent: Uuid) -> Uuid {
     sqlx::query_scalar(sql)
         .bind(parent)
@@ -788,6 +807,21 @@ async fn selling_returning_and_recalling_over_http(pool: PgPool) {
     let lot = posted["lines"][0]["lot"]["id"].as_str().unwrap();
     let delivered = http.get(&order_path, &sales).await;
     assert_eq!(delivered.body["status"], "DELIVERED");
+    let file = exported(
+        &http,
+        "/api/v1/sales-orders/export?status=DELIVERED",
+        &sales,
+    )
+    .await;
+    assert_eq!(
+        sheet_column(&file, "Đơn bán hàng", "Số đơn"),
+        [order["so_number"].as_str().unwrap()]
+    );
+    assert_eq!(sheet_column(&file, "Đơn bán hàng", "Tổng tiền"), ["550000"]);
+    assert_eq!(
+        http.get("/api/v1/sales-orders/export", &qc).await.status,
+        StatusCode::FORBIDDEN
+    );
 
     let returnable = http
         .get(
@@ -984,6 +1018,29 @@ async fn paying_a_vendor_over_http(pool: PgPool) {
         .get("/api/v1/payables/invoices?overdue=true", &chief)
         .await;
     assert_eq!(open.body["items"][0]["outstanding_amount"], "400");
+
+    let file = exported(
+        &http,
+        "/api/v1/payables/summary/export?as_of=2026-02-11",
+        &chief,
+    )
+    .await;
+    assert_eq!(
+        sheet_column(&file, "Công nợ theo NCC", "Quá 1–30 ngày"),
+        ["400"]
+    );
+    assert_eq!(sheet_column(&file, "Tổng hợp", "Còn phải trả"), ["200"]);
+    let file = exported(
+        &http,
+        "/api/v1/payables/invoices/export?overdue=true",
+        &chief,
+    )
+    .await;
+    assert_eq!(
+        sheet_column(&file, "Hoá đơn còn nợ", "Số nội bộ"),
+        ["VI2612-0001"]
+    );
+    assert_eq!(sheet_column(&file, "Hoá đơn còn nợ", "Còn nợ"), ["400"]);
 
     let silent = http
         .post(&format!("{path}/cancel"), &chief, json!({ "reason": " " }))

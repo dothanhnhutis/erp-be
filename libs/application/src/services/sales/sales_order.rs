@@ -10,7 +10,7 @@ use domain::{
 };
 use uuid::Uuid;
 
-use super::{changed_text, new_text};
+use super::{changed_text, export::sales_order_columns, new_text};
 use crate::{
     authz::{Actor, Granted},
     dto::{
@@ -23,6 +23,7 @@ use crate::{
         },
     },
     errors::{AppError, EXPECTED_DATE_BEFORE_ORDER},
+    excel::{ExportFile, export_list},
     services::{
         master_data::{check_decimal, normalize_optional_text},
         purchasing::purchase_order::{
@@ -178,6 +179,21 @@ impl<R: SalesOrderRepo> SalesOrderService<R> {
             page,
             paged.total,
         ))
+    }
+
+    pub async fn export(
+        &self,
+        _granted: Granted<SalesOrderView>,
+        query: SalesOrderListQuery,
+    ) -> Result<ExportFile, AppError> {
+        let (filter, _) = query.into_filter();
+        export_list(
+            "don-ban-hang",
+            "Đơn bán hàng",
+            sales_order_columns(),
+            |page| self.repo.list(&filter, page),
+        )
+        .await
     }
 
     pub async fn get(

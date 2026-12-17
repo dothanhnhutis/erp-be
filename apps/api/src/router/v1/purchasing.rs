@@ -37,7 +37,8 @@ use crate::{
         vendor_payment::{
             add_payment_allocations_handler, approve_vendor_payment_handler,
             cancel_vendor_payment_handler, create_vendor_payment_handler,
-            delete_vendor_payment_handler, get_vendor_payment_handler, invoice_payments_handler,
+            delete_vendor_payment_handler, export_payable_invoices_handler,
+            export_payable_summary_handler, get_vendor_payment_handler, invoice_payments_handler,
             list_vendor_payments_handler, payable_invoices_handler, payable_summary_handler,
             reject_vendor_payment_handler, replace_payment_allocations_handler,
             submit_vendor_payment_handler, update_vendor_payment_handler,
@@ -181,6 +182,8 @@ where
     Router::new()
         .route("/summary", get(payable_summary_handler))
         .route("/invoices", get(payable_invoices_handler))
+        .route("/summary/export", get(export_payable_summary_handler))
+        .route("/invoices/export", get(export_payable_invoices_handler))
 }
 
 pub fn create_cost_adjustment_routes<S>() -> Router<S>

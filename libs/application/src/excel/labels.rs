@@ -1,6 +1,7 @@
 use domain::entities::{
     item::ItemType,
     purchase_order::PoStatus,
+    sales_order::SoStatus,
     stock::{LotStatus, MovementType, StockDocKind},
     warehouse::BinType,
 };
@@ -75,6 +76,17 @@ pub fn po_status(s: PoStatus) -> &'static str {
         PoStatus::Received => "Đã nhận đủ",
         PoStatus::Closed => "Đã đóng",
         PoStatus::Cancelled => "Đã huỷ",
+    }
+}
+
+pub fn so_status(s: SoStatus) -> &'static str {
+    match s {
+        SoStatus::Draft => "Nháp",
+        SoStatus::Confirmed => "Đã xác nhận",
+        SoStatus::PartiallyDelivered => "Giao một phần",
+        SoStatus::Delivered => "Đã giao đủ",
+        SoStatus::Closed => "Đã đóng",
+        SoStatus::Cancelled => "Đã huỷ",
     }
 }
 
