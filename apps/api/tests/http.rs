@@ -277,6 +277,9 @@ async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
         "/api/v1/stock-counts",
         "/api/v1/boms",
         "/api/v1/vendor-invoices",
+        "/api/v1/vendor-payments",
+        "/api/v1/payables/summary",
+        "/api/v1/payables/invoices",
         "/api/v1/notifications",
     ] {
         let res = http.get(path, "").await;
@@ -399,4 +402,122 @@ async fn saving_over_a_newer_formula_is_409_stale(pool: PgPool) {
         .send(Method::PATCH, &path, &cookie, Some(json!({ "notes": "x" })))
         .await;
     assert_eq!(missing.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn paying_a_vendor_over_http(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let accountant = http
+        .signed_in(&[
+            codes::VENDOR_INVOICE_VIEW,
+            codes::VENDOR_PAYMENT_VIEW,
+            codes::VENDOR_PAYMENT_CREATE,
+            codes::VENDOR_PAYMENT_UPDATE,
+            codes::VENDOR_PAYMENT_APPROVE,
+        ])
+        .await;
+    let chief = http
+        .signed_in(&[codes::VENDOR_PAYMENT_VIEW, codes::VENDOR_PAYMENT_APPROVE])
+        .await;
+    let vendor: Uuid =
+        sqlx::query_scalar("INSERT INTO vendors (code, name) VALUES ('V1', 'NCC 1') RETURNING id")
+            .fetch_one(&http.pool)
+            .await
+            .unwrap();
+    let invoice: Uuid = sqlx::query_scalar(
+        "INSERT INTO vendor_invoices (invoice_number, vendor_id, number, invoice_date, due_date, \
+         subtotal, status, match_status, created_by, submitted_at, submitted_by, posted_at, \
+         posted_by) \
+         SELECT 'VI2612-0001', $1, '0001', DATE '2026-01-02', DATE '2026-02-01', 1000, 'POSTED', \
+                'MATCHED', u.id, now(), u.id, now(), u.id FROM users u LIMIT 1 RETURNING id",
+    )
+    .bind(vendor)
+    .fetch_one(&http.pool)
+    .await
+    .unwrap();
+
+    let body = json!({
+        "vendor_id": vendor, "payment_date": "2026-01-10", "method": "CASH", "amount": "800",
+        "allocations": [{ "invoice_id": invoice, "amount": "600" }],
+    });
+    let refused = http
+        .post("/api/v1/vendor-payments", &chief, body.clone())
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let mut over = body.clone();
+    over["amount"] = json!("5000");
+    over["allocations"][0]["amount"] = json!("1001");
+    let over = http
+        .post("/api/v1/vendor-payments", &accountant, over)
+        .await;
+    assert_eq!(over.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(over.body["error"].as_str().unwrap().contains("VI2612-0001"));
+
+    let draft = http
+        .post("/api/v1/vendor-payments", &accountant, body)
+        .await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.body);
+    assert_eq!(draft.body["unallocated_amount"], "200");
+    let path = format!(
+        "/api/v1/vendor-payments/{}",
+        draft.body["id"].as_str().unwrap()
+    );
+    let edit = json!({ "revision": draft.body["revision"], "reference_no": "PC-01" });
+    let saved = http
+        .send(Method::PATCH, &path, &accountant, Some(edit.clone()))
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let stale = http
+        .send(Method::PATCH, &path, &accountant, Some(edit))
+        .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(stale.body["code"], "STALE");
+
+    let sent = http
+        .post(
+            &format!("{path}/submit"),
+            &accountant,
+            json!({ "revision": saved.body["revision"] }),
+        )
+        .await;
+    assert_eq!(sent.body["status"], "PENDING_APPROVAL", "{}", sent.body);
+    let seen = json!({ "revision": sent.body["revision"] });
+    let own = http
+        .post(&format!("{path}/approve"), &accountant, seen.clone())
+        .await;
+    assert_eq!(own.status, StatusCode::FORBIDDEN);
+    let posted = http.post(&format!("{path}/approve"), &chief, seen).await;
+    assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+    assert_eq!(posted.body["status"], "POSTED");
+
+    let found = http
+        .get(&format!("/api/v1/vendor-invoices/{invoice}"), &accountant)
+        .await;
+    assert_eq!(found.body["paid_amount"], "600", "{}", found.body);
+    assert_eq!(found.body["outstanding_amount"], "400");
+    assert_eq!(found.body["payment_status"], "PARTIAL");
+    let summary = http
+        .get("/api/v1/payables/summary?as_of=2026-02-11", &chief)
+        .await;
+    assert_eq!(summary.status, StatusCode::OK, "{}", summary.body);
+    assert_eq!(summary.body["items"][0]["overdue_1_30"], "400");
+    assert_eq!(summary.body["totals"][0]["advance"], "200");
+    assert_eq!(summary.body["totals"][0]["net"], "200");
+    let open = http
+        .get("/api/v1/payables/invoices?overdue=true", &chief)
+        .await;
+    assert_eq!(open.body["items"][0]["outstanding_amount"], "400");
+
+    let silent = http
+        .post(&format!("{path}/cancel"), &chief, json!({ "reason": " " }))
+        .await;
+    assert_eq!(silent.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let cancelled = http
+        .post(
+            &format!("{path}/cancel"),
+            &chief,
+            json!({ "reason": "Chi nhầm" }),
+        )
+        .await;
+    assert_eq!(cancelled.body["status"], "CANCELLED", "{}", cancelled.body);
 }

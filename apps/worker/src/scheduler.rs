@@ -21,6 +21,9 @@ pub async fn run(jobs: DailyJobs<PgScheduledJobRepo>, mut shutdown: watch::Recei
                 if run.stock_alert_digest {
                     tracing::info!("đã xếp thông báo cảnh báo kho hôm nay");
                 }
+                if run.vendor_invoice_due_digest {
+                    tracing::info!("đã xếp thông báo hoá đơn NCC đến hạn hôm nay");
+                }
                 if let Some(deleted) = run.purged_notifications {
                     tracing::info!(deleted, "đã dọn thông báo cũ");
                 }

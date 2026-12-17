@@ -247,6 +247,10 @@ fn map_write<T>(written: InvoiceWrite<T>, op: Op) -> Result<T, AppError> {
         InvoiceWrite::MatchBlocked(m) => Err(AppError::Conflict(blocked_message(&m))),
         InvoiceWrite::SelfApproval => Err(AppError::Forbidden(SELF_APPROVAL.into())),
         InvoiceWrite::NoFile => Err(AppError::NotFound(NO_INVOICE_FILE.into())),
+        InvoiceWrite::HasPayments(payments) => Err(AppError::Conflict(format!(
+            "Hoá đơn đã có phiếu chi ({}); trả lại hoặc huỷ phiếu chi trước rồi mới huỷ hoá đơn",
+            payments.join(", ")
+        ))),
     }
 }
 
@@ -917,6 +921,7 @@ mod tests {
                 InvoiceWrite::MatchBlocked(m) => InvoiceWrite::MatchBlocked(m),
                 InvoiceWrite::SelfApproval => InvoiceWrite::SelfApproval,
                 InvoiceWrite::NoFile => InvoiceWrite::NoFile,
+                InvoiceWrite::HasPayments(p) => InvoiceWrite::HasPayments(p),
             }
         }
     }
@@ -1145,6 +1150,25 @@ mod tests {
             AppError::Conflict(m) => m,
             other => panic!("cần 409, nhận {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn cancel_names_the_payments_in_the_way() {
+        let err = service(Some(InvoiceWrite::HasPayments(vec![
+            "VP2612-0001".into(),
+            "VP2612-0002".into(),
+        ])))
+        .cancel(
+            grant(),
+            &user(),
+            Uuid::now_v7(),
+            InvoiceReasonRequest {
+                reason: "sai hoá đơn".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(conflict(err).contains("VP2612-0001, VP2612-0002"));
     }
 
     #[tokio::test]

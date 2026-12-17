@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         currency::Currency,
+        payable::InvoicePaymentStatus,
         stock::StockDocStatus,
         vendor_invoice::{
             InvoiceLineType, InvoiceMatch, InvoiceStatus, MatchStatus, UninvoicedLine,
@@ -48,7 +49,7 @@ impl SortField for VendorInvoiceSort {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VendorInvoiceFilter {
     pub q: Option<String>,
     pub status: Option<InvoiceStatus>,
@@ -58,6 +59,8 @@ pub struct VendorInvoiceFilter {
     pub item_id: Option<Uuid>,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
+    pub payment_status: Option<InvoicePaymentStatus>,
+    pub overdue: Option<bool>,
     pub sort: Vec<SortKey<VendorInvoiceSort>>,
 }
 
@@ -204,6 +207,7 @@ pub enum InvoiceWrite<T> {
     MatchBlocked(Box<InvoiceMatch>),
     SelfApproval,
     NoFile,
+    HasPayments(Vec<String>),
 }
 
 pub trait VendorInvoiceRepo: Send + Sync {

@@ -9,8 +9,10 @@ use crate::{
         notification::{
             NotificationEntity, NotificationEvent, NotificationRecord, NotificationType, Severity,
         },
+        payable::DueDigest,
         production::{MaterialShortage, ProductionType},
         stock_alert::AlertDigest,
+        vendor_payment::PaymentMethod,
         warehouse::BinType,
     },
     pagination::{PageRequest, Paged},
@@ -77,6 +79,22 @@ pub enum NotificationFacts {
     LotRetestDue {
         lots: Vec<RetestLot>,
     },
+    VendorPaymentPendingApproval(Box<PaymentPendingFacts>),
+    VendorInvoiceDueDigest(Box<DueDigest>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentPendingFacts {
+    pub payment_number: String,
+    pub vendor_code: String,
+    pub vendor_name: String,
+    pub payment_date: NaiveDate,
+    pub method: PaymentMethod,
+    pub currency: Currency,
+    pub amount: Decimal,
+    pub allocated_amount: Decimal,
+    pub invoice_count: i64,
+    pub submitted_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

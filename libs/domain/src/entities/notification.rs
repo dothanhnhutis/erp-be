@@ -19,6 +19,8 @@ pub enum NotificationType {
     ProductionShortage,
     VendorInvoiceVariance,
     LotRetestDue,
+    VendorPaymentPendingApproval,
+    VendorInvoiceDueDigest,
 }
 
 impl NotificationType {
@@ -35,6 +37,8 @@ impl NotificationType {
         NotificationType::ProductionShortage,
         NotificationType::VendorInvoiceVariance,
         NotificationType::LotRetestDue,
+        NotificationType::VendorPaymentPendingApproval,
+        NotificationType::VendorInvoiceDueDigest,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -51,6 +55,8 @@ impl NotificationType {
             NotificationType::ProductionShortage => "PRODUCTION_SHORTAGE",
             NotificationType::VendorInvoiceVariance => "VENDOR_INVOICE_VARIANCE",
             NotificationType::LotRetestDue => "LOT_RETEST_DUE",
+            NotificationType::VendorPaymentPendingApproval => "VENDOR_PAYMENT_PENDING_APPROVAL",
+            NotificationType::VendorInvoiceDueDigest => "VENDOR_INVOICE_DUE_DIGEST",
         }
     }
 
@@ -74,6 +80,10 @@ impl NotificationType {
                 "Hoá đơn NCC lệch so với phiếu nhập (chờ duyệt)"
             }
             NotificationType::LotRetestDue => "Lô chờ kiểm nghiệm lại (tới ngày kiểm lại)",
+            NotificationType::VendorPaymentPendingApproval => "Phiếu chi NCC chờ duyệt",
+            NotificationType::VendorInvoiceDueDigest => {
+                "Hoá đơn NCC quá hạn / sắp đến hạn hằng ngày"
+            }
         }
     }
 
@@ -93,6 +103,8 @@ impl NotificationType {
             NotificationType::ProductionShortage => &[codes::PURCHASE_ORDER_CREATE],
             NotificationType::VendorInvoiceVariance => &[codes::VENDOR_INVOICE_APPROVE],
             NotificationType::LotRetestDue => &[codes::LOT_QC, codes::STOCK_ISSUE_CREATE],
+            NotificationType::VendorPaymentPendingApproval => &[codes::VENDOR_PAYMENT_APPROVE],
+            NotificationType::VendorInvoiceDueDigest => &[codes::VENDOR_PAYMENT_VIEW],
         }
     }
 
@@ -103,12 +115,14 @@ impl NotificationType {
             | NotificationType::LotReleased
             | NotificationType::StockCountCounted
             | NotificationType::BomPendingApproval
+            | NotificationType::VendorPaymentPendingApproval
             | NotificationType::ProductionOrderReleased => Severity::Info,
             NotificationType::LotRejected
             | NotificationType::InventoryPeriodReopened
             | NotificationType::StockAlertDigest
             | NotificationType::ProductionShortage
-            | NotificationType::VendorInvoiceVariance => Severity::Warning,
+            | NotificationType::VendorInvoiceVariance
+            | NotificationType::VendorInvoiceDueDigest => Severity::Warning,
         }
     }
 
@@ -121,7 +135,9 @@ impl NotificationType {
             | NotificationType::StockAlertDigest
             | NotificationType::BomPendingApproval
             | NotificationType::ProductionShortage
-            | NotificationType::VendorInvoiceVariance => true,
+            | NotificationType::VendorInvoiceVariance
+            | NotificationType::VendorPaymentPendingApproval
+            | NotificationType::VendorInvoiceDueDigest => true,
             NotificationType::PoConfirmed
             | NotificationType::LotReleased
             | NotificationType::StockCountCounted
@@ -188,6 +204,8 @@ pub enum NotificationEntity {
     Bom,
     ProductionOrder,
     VendorInvoice,
+    VendorPayment,
+    Payable,
 }
 
 impl NotificationEntity {
@@ -203,6 +221,8 @@ impl NotificationEntity {
             NotificationEntity::Bom => "BOM",
             NotificationEntity::ProductionOrder => "PRODUCTION_ORDER",
             NotificationEntity::VendorInvoice => "VENDOR_INVOICE",
+            NotificationEntity::VendorPayment => "VENDOR_PAYMENT",
+            NotificationEntity::Payable => "PAYABLE",
         }
     }
 
@@ -210,6 +230,7 @@ impl NotificationEntity {
         let base = match self {
             NotificationEntity::InventoryPeriod => return "/inventory-periods".to_owned(),
             NotificationEntity::StockAlert => return "/stock/alerts".to_owned(),
+            NotificationEntity::Payable => return "/payables".to_owned(),
             NotificationEntity::Lot => "lots",
             NotificationEntity::GoodsReceipt => "goods-receipts",
             NotificationEntity::StockOpening => "stock-openings",
@@ -218,6 +239,7 @@ impl NotificationEntity {
             NotificationEntity::Bom => "boms",
             NotificationEntity::ProductionOrder => "production-orders",
             NotificationEntity::VendorInvoice => "vendor-invoices",
+            NotificationEntity::VendorPayment => "vendor-payments",
         };
         format!("/{base}/{id}")
     }
@@ -237,6 +259,8 @@ impl std::str::FromStr for NotificationEntity {
             "BOM" => Ok(NotificationEntity::Bom),
             "PRODUCTION_ORDER" => Ok(NotificationEntity::ProductionOrder),
             "VENDOR_INVOICE" => Ok(NotificationEntity::VendorInvoice),
+            "VENDOR_PAYMENT" => Ok(NotificationEntity::VendorPayment),
+            "PAYABLE" => Ok(NotificationEntity::Payable),
             other => Err(DomainError::InvalidNotificationEntity(other.to_owned())),
         }
     }
@@ -297,6 +321,8 @@ mod tests {
             NotificationEntity::Bom,
             NotificationEntity::ProductionOrder,
             NotificationEntity::VendorInvoice,
+            NotificationEntity::VendorPayment,
+            NotificationEntity::Payable,
         ] {
             assert_eq!(NotificationEntity::from_str(e.as_str()).unwrap(), e);
         }
@@ -324,6 +350,19 @@ mod tests {
             "/inventory-periods"
         );
         assert_eq!(NotificationEntity::StockAlert.web_path(id), "/stock/alerts");
+        assert_eq!(NotificationEntity::Payable.web_path(id), "/payables");
+        assert_eq!(
+            NotificationEntity::VendorPayment.web_path(id),
+            format!("/vendor-payments/{id}")
+        );
+        assert!(
+            NotificationType::VendorPaymentPendingApproval
+                .received_by(|c| c == codes::VENDOR_PAYMENT_APPROVE)
+        );
+        assert!(
+            NotificationType::VendorInvoiceDueDigest
+                .received_by(|c| c == codes::VENDOR_PAYMENT_VIEW)
+        );
         assert_eq!(
             NotificationEntity::ProductionOrder.web_path(id),
             format!("/production-orders/{id}")

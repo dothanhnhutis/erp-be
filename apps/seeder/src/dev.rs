@@ -69,6 +69,10 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::VENDOR_INVOICE_UPDATE,
             codes::VENDOR_INVOICE_DELETE,
             codes::VENDOR_INVOICE_POST,
+            codes::VENDOR_PAYMENT_VIEW,
+            codes::VENDOR_PAYMENT_CREATE,
+            codes::VENDOR_PAYMENT_UPDATE,
+            codes::VENDOR_PAYMENT_DELETE,
             codes::BOM_VIEW,
             codes::PRODUCTION_ORDER_VIEW,
         ],
@@ -178,7 +182,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
     },
     SampleRole {
         name: "Kế toán trưởng",
-        description: "Duyệt hoá đơn nhà cung cấp lệch so với phiếu nhập / PO",
+        description: "Duyệt hoá đơn nhà cung cấp lệch so với phiếu nhập / PO, duyệt phiếu chi",
         permissions: &[
             codes::STOCK_VIEW,
             codes::GOODS_RECEIPT_VIEW,
@@ -187,6 +191,8 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::VENDOR_INVOICE_VIEW,
             codes::VENDOR_INVOICE_POST,
             codes::VENDOR_INVOICE_APPROVE,
+            codes::VENDOR_PAYMENT_VIEW,
+            codes::VENDOR_PAYMENT_APPROVE,
         ],
     },
 ];
@@ -512,6 +518,7 @@ pub async fn reset(pool: &PgPool) -> Result<()> {
                  stock_issue_lines, stock_issues, stock_transfer_lines, stock_transfers,
                  stock_opening_lines, stock_openings,
                  label_prints, packages,
+                 vendor_payment_allocations, vendor_payments,
                  goods_receipt_lines, goods_receipts, lot_status_events, lots, vendor_lots,
                  user_avatars, password_tokens, user_sessions, user_roles, role_grantable_roles,
                  role_permissions, files, users, roles, permissions, audit_logs,

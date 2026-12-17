@@ -7,6 +7,7 @@ pub enum ScheduledJob {
     StockAlertDigest,
     NotificationPurge,
     LotRetest,
+    VendorInvoiceDueDigest,
 }
 
 impl ScheduledJob {
@@ -14,6 +15,7 @@ impl ScheduledJob {
         ScheduledJob::StockAlertDigest,
         ScheduledJob::NotificationPurge,
         ScheduledJob::LotRetest,
+        ScheduledJob::VendorInvoiceDueDigest,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -21,6 +23,7 @@ impl ScheduledJob {
             ScheduledJob::StockAlertDigest => "stock_alert.digest",
             ScheduledJob::NotificationPurge => "notification.purge",
             ScheduledJob::LotRetest => "lot.retest",
+            ScheduledJob::VendorInvoiceDueDigest => "vendor_invoice.due_digest",
         }
     }
 }
@@ -76,7 +79,12 @@ mod tests {
         let names: Vec<_> = ScheduledJob::ALL.iter().map(|j| j.as_str()).collect();
         assert_eq!(
             names,
-            ["stock_alert.digest", "notification.purge", "lot.retest"]
+            [
+                "stock_alert.digest",
+                "notification.purge",
+                "lot.retest",
+                "vendor_invoice.due_digest"
+            ]
         );
     }
 }

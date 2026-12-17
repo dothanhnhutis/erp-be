@@ -8,6 +8,11 @@ pub trait ScheduledJobRepo: Send + Sync {
         run_date: NaiveDate,
     ) -> impl Future<Output = Result<bool, RepoError>> + Send;
 
+    fn start_vendor_invoice_due_digest(
+        &self,
+        run_date: NaiveDate,
+    ) -> impl Future<Output = Result<bool, RepoError>> + Send;
+
     fn start_due_retests(
         &self,
         run_date: NaiveDate,

@@ -12,6 +12,7 @@ const PURGE_BATCH: i64 = 1000;
 pub struct DailyRun {
     pub retest_started: Option<u64>,
     pub stock_alert_digest: bool,
+    pub vendor_invoice_due_digest: bool,
     pub purged_notifications: Option<u64>,
 }
 
@@ -39,6 +40,7 @@ impl<R: ScheduledJobRepo> DailyJobs<R> {
             });
         };
         let stock_alert_digest = self.repo.start_stock_alert_digest(today).await?;
+        let vendor_invoice_due_digest = self.repo.start_vendor_invoice_due_digest(today).await?;
         let purged_notifications = if self
             .repo
             .claim(ScheduledJob::NotificationPurge, today)
@@ -60,6 +62,7 @@ impl<R: ScheduledJobRepo> DailyJobs<R> {
         Ok(DailyRun {
             retest_started,
             stock_alert_digest,
+            vendor_invoice_due_digest,
             purged_notifications,
         })
     }
@@ -93,6 +96,15 @@ mod tests {
         async fn start_stock_alert_digest(&self, run_date: NaiveDate) -> Result<bool, RepoError> {
             self.calls.lock().unwrap().push("digest");
             self.claim(ScheduledJob::StockAlertDigest, run_date).await
+        }
+
+        async fn start_vendor_invoice_due_digest(
+            &self,
+            run_date: NaiveDate,
+        ) -> Result<bool, RepoError> {
+            self.calls.lock().unwrap().push("due");
+            self.claim(ScheduledJob::VendorInvoiceDueDigest, run_date)
+                .await
         }
 
         async fn claim(&self, job: ScheduledJob, run_date: NaiveDate) -> Result<bool, RepoError> {
@@ -138,12 +150,13 @@ mod tests {
             DailyRun {
                 retest_started: None,
                 stock_alert_digest: true,
+                vendor_invoice_due_digest: true,
                 purged_notifications: Some(2500),
             }
         );
         assert_eq!(
             *jobs.repo.calls.lock().unwrap(),
-            ["retest", "retest", "digest"]
+            ["retest", "retest", "digest", "due"]
         );
         assert_eq!(jobs.repo.purge_before.lock().unwrap().len(), 3);
         assert_eq!(
@@ -160,6 +173,7 @@ mod tests {
             DailyRun {
                 retest_started: Some(3),
                 stock_alert_digest: true,
+                vendor_invoice_due_digest: true,
                 purged_notifications: Some(0),
             }
         );

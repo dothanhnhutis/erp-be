@@ -8,6 +8,7 @@ use domain::{
     entities::{
         currency::Currency,
         notification::{NotificationEntity, NotificationType},
+        payable::{InvoicePaymentStatus, InvoiceSettlement},
         purchase_order::UserRef,
         stock::{CoaFile, StockDocStatus},
         vendor_invoice::{
@@ -39,7 +40,7 @@ use sqlx::{
     },
 };
 
-use super::item_ref;
+use super::{item_ref, vendor_payment::INVOICE_PAID};
 use crate::{
     persistence::error::map_sqlx_error,
     postgres::{
@@ -60,6 +61,7 @@ use crate::{
 };
 
 const DOC_TYPE: &str = "VI";
+const TODAY_VN: &str = "(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE";
 const HOLDING: &str = "('PENDING_APPROVAL', 'POSTED')";
 
 #[derive(Clone)]
@@ -79,12 +81,15 @@ impl PgVendorInvoiceRepo {
     }
 }
 
-const SELECT_INVOICE: &str = "SELECT inv.id, inv.invoice_number, inv.series, inv.number, \
+static SELECT_INVOICE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT inv.id, inv.invoice_number, inv.series, inv.number, \
      inv.invoice_date, inv.received_date, inv.due_date, inv.currency, inv.exchange_rate, \
      inv.subtotal, inv.tax_amount, inv.total_amount, inv.total_amount_vnd, inv.status, \
+     {INVOICE_PAID} AS paid_amount, \
      inv.match_status, inv.notes, inv.submitted_at, inv.approved_at, inv.rejected_at, \
      inv.reject_reason, inv.posted_at, inv.cancelled_at, inv.cancel_reason, inv.created_at, \
-     inv.updated_at, t.line_count, COALESCE(t.gr_numbers, '{}') AS gr_numbers, \
+     inv.updated_at, t.line_count, COALESCE(t.gr_numbers, '{{}}') AS gr_numbers, \
      v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name, \
      v.is_active AS vendor_is_active, \
      cu.id AS created_by_id, cu.username AS created_by_username, cu.email AS created_by_email, \
@@ -120,7 +125,9 @@ const SELECT_INVOICE: &str = "SELECT inv.id, inv.invoice_number, inv.series, inv
           FROM vendor_invoice_lines x \
           JOIN goods_receipt_lines gl ON gl.id = x.gr_line_id \
           JOIN goods_receipts g ON g.id = gl.gr_id WHERE x.invoice_id = inv.id) AS gr_numbers \
-         FROM vendor_invoice_lines il WHERE il.invoice_id = inv.id) t";
+         FROM vendor_invoice_lines il WHERE il.invoice_id = inv.id) t"
+    )
+});
 
 const GR_LINE_COLUMNS: &str = "gl.id AS gr_line_id, gl.gr_id, g.gr_number, g.status AS gr_status, \
      gl.line_no AS gr_line_no, gl.invoice_qty AS gr_received_qty, \
@@ -287,6 +294,7 @@ struct InvoiceRow {
     tax_amount: Decimal,
     total_amount: Decimal,
     total_amount_vnd: Decimal,
+    paid_amount: Decimal,
     status: String,
     match_status: Option<String>,
     notes: Option<String>,
@@ -372,6 +380,7 @@ impl TryFrom<InvoiceRow> for VendorInvoiceRecord {
                 r.xml_uploaded_by_email,
             ),
         );
+        let status = InvoiceStatus::from_str(&r.status)?;
         Ok(VendorInvoiceRecord {
             id: r.id,
             invoice_number: r.invoice_number,
@@ -392,9 +401,11 @@ impl TryFrom<InvoiceRow> for VendorInvoiceRecord {
             tax_amount: r.tax_amount,
             total_amount: r.total_amount,
             total_amount_vnd: r.total_amount_vnd,
+            settlement: (status == InvoiceStatus::Posted)
+                .then(|| InvoiceSettlement::of(r.total_amount, r.paid_amount)),
             file,
             xml_file,
-            status: InvoiceStatus::from_str(&r.status)?,
+            status,
             match_status: r
                 .match_status
                 .as_deref()
@@ -697,6 +708,26 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &VendorInvoiceFilter) {
     if let Some(to) = f.date_to {
         cond.next(qb).push("inv.invoice_date <= ").push_bind(to);
     }
+    if let Some(payment_status) = f.payment_status {
+        cond.next(qb).push("inv.status = 'POSTED'");
+        let qb = cond.next(qb).push(INVOICE_PAID);
+        match payment_status {
+            InvoicePaymentStatus::Paid => qb.push(" >= inv.total_amount"),
+            InvoicePaymentStatus::Unpaid => qb.push(" = 0 AND inv.total_amount > 0"),
+            InvoicePaymentStatus::Partial => {
+                qb.push(" > 0 AND inv.total_amount > ").push(INVOICE_PAID)
+            }
+        };
+    }
+    if let Some(overdue) = f.overdue {
+        cond.next(qb)
+            .push("(inv.status = 'POSTED' AND inv.due_date IS NOT NULL AND inv.due_date < ")
+            .push(TODAY_VN)
+            .push(" AND inv.total_amount > ")
+            .push(INVOICE_PAID)
+            .push(") = ")
+            .push_bind(overdue);
+    }
 }
 
 fn invoice_order_by(f: &VendorInvoiceFilter) -> String {
@@ -723,7 +754,7 @@ async fn fetch_detail(
     conn: &mut PgConnection,
     id: Uuid,
 ) -> Result<Option<VendorInvoiceDetail>, RepoError> {
-    let mut qb = QueryBuilder::<Postgres>::new(SELECT_INVOICE);
+    let mut qb = QueryBuilder::<Postgres>::new(SELECT_INVOICE.as_str());
     qb.push(" WHERE inv.id = ").push_bind(id);
     let row: Option<InvoiceRow> = qb
         .build_query_as()
@@ -1358,7 +1389,7 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
             .await
             .map_err(map_sqlx_error)?;
 
-        let mut rows = QueryBuilder::<Postgres>::new(SELECT_INVOICE);
+        let mut rows = QueryBuilder::<Postgres>::new(SELECT_INVOICE.as_str());
         push_filters(&mut rows, filter);
         rows.push(invoice_order_by(filter))
             .push(" LIMIT ")
@@ -1850,6 +1881,19 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         };
         if locked.status != InvoiceStatus::Posted {
             return Ok(InvoiceWrite::WrongStatus(locked.status));
+        }
+        let payments: Vec<String> = sqlx::query_scalar(
+            "SELECT p.payment_number FROM vendor_payment_allocations a \
+             JOIN vendor_payments p ON p.id = a.payment_id \
+             WHERE a.invoice_id = $1 AND p.status IN ('PENDING_APPROVAL', 'POSTED') \
+             ORDER BY p.payment_number",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        if !payments.is_empty() {
+            return Ok(InvoiceWrite::HasPayments(payments));
         }
         lock_receipts(&mut tx, id).await?;
         type Row = (Uuid, Uuid, Decimal, Decimal, Decimal);
