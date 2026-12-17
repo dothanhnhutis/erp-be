@@ -39,10 +39,10 @@ use crate::{
             lot::{
                 download_reevaluation_file_handler, get_lot_handler, get_market_lot_handler,
                 hold_lot_handler, list_lots_handler, list_market_lots_handler,
-                lot_movements_handler, reevaluate_lot_handler, reject_lot_handler,
-                release_lot_handler, retest_lot_handler, set_lot_dates_handler,
-                set_lot_market_lot_code_handler, set_lot_retest_date_handler, trace_lot_handler,
-                update_lot_handler,
+                lot_movements_handler, recall_lot_handler, recall_market_lot_handler,
+                reevaluate_lot_handler, reject_lot_handler, release_lot_handler,
+                retest_lot_handler, set_lot_dates_handler, set_lot_market_lot_code_handler,
+                set_lot_retest_date_handler, trace_lot_handler, update_lot_handler,
             },
             opening::{
                 add_stock_opening_line_handler, cancel_stock_opening_handler,
@@ -145,6 +145,7 @@ where
             put(set_lot_market_lot_code_handler),
         )
         .route("/{id}/trace", get(trace_lot_handler))
+        .route("/{id}/recall", get(recall_lot_handler))
         .route("/{id}/movements", get(lot_movements_handler))
         .route(
             "/{id}/packages",
@@ -176,6 +177,7 @@ where
     Router::new()
         .route("/", get(list_market_lots_handler))
         .route("/{code}", get(get_market_lot_handler))
+        .route("/{code}/recall", get(recall_market_lot_handler))
 }
 
 pub fn create_label_routes<S>() -> Router<S>

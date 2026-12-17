@@ -263,6 +263,9 @@ impl Fx {
         let outcome = issues
             .create(
                 NewStockIssue {
+                    customer_id: None,
+                    sales_order_id: None,
+                    ship_address: None,
                     issue_type: IssueType::Sale,
                     production_order_id: None,
                     vendor_id: None,
@@ -272,6 +275,7 @@ impl Fx {
                     notes: None,
                     created_by: self.user,
                     lines: vec![NewIssueLine {
+                        sales_order_line_id: None,
                         item_id: self.eth,
                         lot_id: Some(lot),
                         storage_bin_id: None,

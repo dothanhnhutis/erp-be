@@ -301,11 +301,12 @@ pub enum MovementType {
     Adjustment,
     ProductionIn,
     ProductionReturn,
+    CustomerReturn,
     CostAdjustment,
 }
 
 impl MovementType {
-    pub const ALL: [MovementType; 11] = [
+    pub const ALL: [MovementType; 12] = [
         MovementType::Opening,
         MovementType::Receipt,
         MovementType::TransferOut,
@@ -316,6 +317,7 @@ impl MovementType {
         MovementType::Adjustment,
         MovementType::ProductionIn,
         MovementType::ProductionReturn,
+        MovementType::CustomerReturn,
         MovementType::CostAdjustment,
     ];
 
@@ -331,6 +333,7 @@ impl MovementType {
             MovementType::Adjustment => "ADJUSTMENT",
             MovementType::ProductionIn => "PRODUCTION_IN",
             MovementType::ProductionReturn => "PRODUCTION_RETURN",
+            MovementType::CustomerReturn => "CUSTOMER_RETURN",
             MovementType::CostAdjustment => "COST_ADJUSTMENT",
         }
     }
@@ -357,11 +360,12 @@ pub enum StockDocKind {
     Adjustment,
     ProductionReceipt,
     ProductionReturn,
+    CustomerReturn,
     VendorInvoice,
 }
 
 impl StockDocKind {
-    pub const ALL: [StockDocKind; 9] = [
+    pub const ALL: [StockDocKind; 10] = [
         StockDocKind::Opening,
         StockDocKind::GoodsReceipt,
         StockDocKind::Transfer,
@@ -370,6 +374,7 @@ impl StockDocKind {
         StockDocKind::Adjustment,
         StockDocKind::ProductionReceipt,
         StockDocKind::ProductionReturn,
+        StockDocKind::CustomerReturn,
         StockDocKind::VendorInvoice,
     ];
 
@@ -383,6 +388,7 @@ impl StockDocKind {
             StockDocKind::Adjustment => "ADJUSTMENT",
             StockDocKind::ProductionReceipt => "PRODUCTION_RECEIPT",
             StockDocKind::ProductionReturn => "PRODUCTION_RETURN",
+            StockDocKind::CustomerReturn => "CUSTOMER_RETURN",
             StockDocKind::VendorInvoice => "VENDOR_INVOICE",
         }
     }

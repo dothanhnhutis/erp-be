@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
+    customer::CustomerRef,
     item::ItemRef,
     production::ProductionOrderRecord,
     stock::{LotRecord, StockBinRef, StockDocRef},
@@ -68,6 +69,7 @@ pub struct TraceDistribution {
     pub issue_type: IssueType,
     pub issued_at: DateTime<Utc>,
     pub vendor: Option<VendorRef>,
+    pub customer: Option<CustomerRef>,
     pub counterparty: Option<String>,
     pub qty_base: Decimal,
 }

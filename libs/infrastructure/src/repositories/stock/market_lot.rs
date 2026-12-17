@@ -27,7 +27,7 @@ static SELECT_SUMMARIES: LazyLock<String> = LazyLock::new(|| {
         "SELECT l.market_lot_code, {ITEM_COLUMNS}, count(*) AS batch_count, \
          COALESCE(sum(p.qty_base), 0) AS produced_qty_base, \
          COALESCE(sum(s.qty_base), 0) AS on_hand_qty_base, \
-         COALESCE(sum(d.qty_base), 0) AS sold_qty_base, \
+         COALESCE(sum(d.qty_base), 0) - COALESCE(sum(r.qty_base), 0) AS sold_qty_base, \
          min(l.mfg_date) AS first_mfg_date, max(l.mfg_date) AS last_mfg_date \
          {MARKET_LOT_FROM} \
          LEFT JOIN LATERAL (SELECT sum(m.qty_base) AS qty_base FROM inventory_movements m \
@@ -37,7 +37,10 @@ static SELECT_SUMMARIES: LazyLock<String> = LazyLock::new(|| {
          LEFT JOIN LATERAL (SELECT -sum(m.qty_base) AS qty_base FROM inventory_movements m \
                             JOIN stock_issue_lines sil ON sil.id = m.issue_line_id \
                             JOIN stock_issues gi ON gi.id = sil.issue_id \
-                            WHERE m.lot_id = l.id AND gi.issue_type = 'SALE') d ON TRUE"
+                            WHERE m.lot_id = l.id AND gi.issue_type = 'SALE') d ON TRUE \
+         LEFT JOIN LATERAL (SELECT sum(m.qty_base) AS qty_base FROM inventory_movements m \
+                            WHERE m.lot_id = l.id AND m.movement_type = 'CUSTOMER_RETURN') r \
+              ON TRUE"
     )
 });
 
@@ -147,21 +150,29 @@ async fn summaries(
     rows.into_iter().map(MarketLotSummary::try_from).collect()
 }
 
+pub(crate) async fn roots(
+    conn: &mut PgConnection,
+    code: &str,
+    item_id: Option<Uuid>,
+) -> Result<Vec<Uuid>, RepoError> {
+    sqlx::query_scalar(
+        "SELECT id FROM lots WHERE market_lot_code = $1 \
+         AND ($2::uuid IS NULL OR item_id = $2) ORDER BY mfg_date, lot_code",
+    )
+    .bind(code)
+    .bind(item_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 pub(crate) async fn detail(
     pool: &PgPool,
     code: &str,
     item_id: Option<Uuid>,
 ) -> Result<Option<MarketLotDetail>, RepoError> {
     let mut tx = trace::begin_read_only(pool).await?;
-    let roots: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM lots WHERE market_lot_code = $1 \
-         AND ($2::uuid IS NULL OR item_id = $2) ORDER BY mfg_date, lot_code",
-    )
-    .bind(code)
-    .bind(item_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(map_sqlx_error)?;
+    let roots = roots(&mut tx, code, item_id).await?;
     if roots.is_empty() {
         return Ok(None);
     }

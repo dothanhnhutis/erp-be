@@ -1,5 +1,6 @@
 pub mod audit_log;
 pub mod bom;
+pub mod customer_return;
 pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;
@@ -9,6 +10,7 @@ pub mod notification;
 pub mod package;
 pub mod production;
 pub mod purchasing;
+pub mod sales;
 pub mod scheduled_job;
 pub mod stock;
 pub mod stock_adjustment;

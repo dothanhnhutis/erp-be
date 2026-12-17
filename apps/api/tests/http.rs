@@ -292,6 +292,9 @@ async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
         "/api/v1/audit-logs/tables",
         "/api/v1/stock/balances/export",
         "/api/v1/purchase-orders/export",
+        "/api/v1/customers",
+        "/api/v1/sales-orders",
+        "/api/v1/customer-returns",
     ] {
         let res = http.get(path, "").await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{path}");
@@ -604,5 +607,273 @@ async fn purchase_orders_are_exported_with_the_filters_of_the_list(pool: PgPool)
             .contains("thu hẹp bộ lọc"),
         "{}",
         too_many.body
+    );
+}
+
+async fn insert_id(pool: &PgPool, sql: &'static str, parent: Uuid) -> Uuid {
+    sqlx::query_scalar(sql)
+        .bind(parent)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn created(http: &Http, path: &str, cookie: &str, body: Value) -> Value {
+    let res = http.post(path, cookie, body).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{path}: {}", res.body);
+    res.body
+}
+
+async fn acted(http: &Http, path: &str, cookie: &str, body: Option<Value>) -> Value {
+    let res = http.send(Method::POST, path, cookie, body).await;
+    assert_eq!(res.status, StatusCode::OK, "{path}: {}", res.body);
+    res.body
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn selling_returning_and_recalling_over_http(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let kg: Uuid = sqlx::query_scalar("SELECT id FROM uoms WHERE code = 'KG'")
+        .fetch_one(&http.pool)
+        .await
+        .unwrap();
+    let item = insert_id(
+        &http.pool,
+        "INSERT INTO items (code, name, item_type, base_uom_id, is_lot_managed, requires_qc) \
+         VALUES ('SERUM', 'Serum', 'RAW_MATERIAL', $1, FALSE, FALSE) RETURNING id",
+        kg,
+    )
+    .await;
+    let location: Uuid =
+        sqlx::query_scalar("INSERT INTO locations (code, name) VALUES ('K1', 'K1') RETURNING id")
+            .fetch_one(&http.pool)
+            .await
+            .unwrap();
+    let zone = insert_id(
+        &http.pool,
+        "INSERT INTO warehouse_zones (location_id, code, name, zone_type) \
+         VALUES ($1, 'NL', 'NL', 'RAW_MATERIAL') RETURNING id",
+        location,
+    )
+    .await;
+    let shelf = insert_id(
+        &http.pool,
+        "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
+         VALUES ($1, 'A01', 'A01', 'PRESERVATION') RETURNING id",
+        zone,
+    )
+    .await;
+    let back = insert_id(
+        &http.pool,
+        "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
+         VALUES ($1, 'R01', 'R01', 'RETURNS') RETURNING id",
+        zone,
+    )
+    .await;
+
+    let sales = http
+        .signed_in(&[
+            codes::CUSTOMER_VIEW,
+            codes::CUSTOMER_CREATE,
+            codes::SALES_ORDER_VIEW,
+            codes::SALES_ORDER_CREATE,
+            codes::SALES_ORDER_UPDATE,
+            codes::SALES_ORDER_CONFIRM,
+        ])
+        .await;
+    let keeper = http
+        .signed_in(&[
+            codes::STOCK_VIEW,
+            codes::STOCK_OPENING_CREATE,
+            codes::STOCK_OPENING_POST,
+            codes::STOCK_ISSUE_VIEW,
+            codes::STOCK_ISSUE_CREATE,
+            codes::STOCK_ISSUE_POST,
+            codes::CUSTOMER_RETURN_VIEW,
+            codes::CUSTOMER_RETURN_CREATE,
+            codes::CUSTOMER_RETURN_UPDATE,
+            codes::CUSTOMER_RETURN_POST,
+        ])
+        .await;
+    let qc = http.signed_in(&[codes::LOT_QC, codes::STOCK_VIEW]).await;
+
+    let opening = created(
+        &http,
+        "/api/v1/stock-openings",
+        &keeper,
+        json!({ "lines": [{
+            "item_id": item, "storage_bin_id": shelf, "uom_id": kg,
+            "qty": "100", "unit_cost_vnd": "10000",
+        }] }),
+    )
+    .await;
+    let path = format!(
+        "/api/v1/stock-openings/{}/post",
+        opening["id"].as_str().unwrap()
+    );
+    acted(&http, &path, &keeper, None).await;
+
+    let customer_body = json!({ "code": "KH01", "name": "Khách 01", "phone": "0909" });
+    let refused = http
+        .post("/api/v1/customers", &keeper, customer_body.clone())
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let customer = created(&http, "/api/v1/customers", &sales, customer_body.clone()).await;
+    let duplicate = http.post("/api/v1/customers", &sales, customer_body).await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT);
+
+    let order = created(
+        &http,
+        "/api/v1/sales-orders",
+        &sales,
+        json!({
+            "customer_id": customer["id"],
+            "lines": [{
+                "item_id": item, "uom_id": kg, "ordered_qty": "10",
+                "unit_price": "50000", "vat_rate_pct": "10",
+            }],
+        }),
+    )
+    .await;
+    let order_path = format!("/api/v1/sales-orders/{}", order["id"].as_str().unwrap());
+    let edit = json!({ "revision": order["revision"], "notes": "giao buổi sáng" });
+    let saved = http
+        .send(Method::PATCH, &order_path, &sales, Some(edit.clone()))
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let confirm = format!("{order_path}/confirm");
+    for stale in [
+        http.send(Method::PATCH, &order_path, &sales, Some(edit))
+            .await,
+        http.post(&confirm, &sales, json!({ "revision": order["revision"] }))
+            .await,
+    ] {
+        assert_eq!(stale.status, StatusCode::CONFLICT);
+        assert_eq!(stale.body["code"], "STALE");
+    }
+    let confirmed = acted(
+        &http,
+        &confirm,
+        &sales,
+        Some(json!({ "revision": saved.body["revision"] })),
+    )
+    .await;
+    assert_eq!(confirmed["status"], "CONFIRMED");
+
+    let issue = created(
+        &http,
+        "/api/v1/stock-issues",
+        &keeper,
+        json!({
+            "issue_type": "SALE",
+            "sales_order_id": order["id"],
+            "lines": [{
+                "item_id": item, "qty": "10",
+                "sales_order_line_id": confirmed["lines"][0]["id"],
+            }],
+        }),
+    )
+    .await;
+    let issue_id = issue["id"].as_str().unwrap();
+    let posted = acted(
+        &http,
+        &format!("/api/v1/stock-issues/{issue_id}/post"),
+        &keeper,
+        None,
+    )
+    .await;
+    let lot = posted["lines"][0]["lot"]["id"].as_str().unwrap();
+    let delivered = http.get(&order_path, &sales).await;
+    assert_eq!(delivered.body["status"], "DELIVERED");
+
+    let returnable = http
+        .get(
+            &format!("/api/v1/customer-returns/returnable?issue_id={issue_id}"),
+            &keeper,
+        )
+        .await;
+    assert_eq!(returnable.status, StatusCode::OK, "{}", returnable.body);
+    let ret_body = |qty: &str, reason: &str| {
+        json!({
+            "issue_id": issue_id,
+            "reason": reason,
+            "lines": [{
+                "issue_line_id": posted["lines"][0]["id"], "storage_bin_id": back, "qty": qty,
+            }],
+        })
+    };
+    for (qty, reason) in [("11", "Móp hộp"), ("0", "Móp hộp"), ("1", "  ")] {
+        let res = http
+            .post("/api/v1/customer-returns", &keeper, ret_body(qty, reason))
+            .await;
+        assert!(res.status.is_client_error(), "{qty}: {}", res.body);
+        assert!(res.body["error"].is_string(), "{}", res.body);
+    }
+    let ret = created(
+        &http,
+        "/api/v1/customer-returns",
+        &keeper,
+        ret_body("4", "Móp hộp"),
+    )
+    .await;
+    let ret_path = format!("/api/v1/customer-returns/{}", ret["id"].as_str().unwrap());
+    let edited = http
+        .send(
+            Method::PATCH,
+            &ret_path,
+            &keeper,
+            Some(json!({ "revision": ret["revision"], "reason": "Móp hộp, rách tem" })),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    let post_path = format!("{ret_path}/post");
+    let stale = http
+        .post(&post_path, &keeper, json!({ "revision": ret["revision"] }))
+        .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(stale.body["code"], "STALE");
+    let ret = acted(
+        &http,
+        &post_path,
+        &keeper,
+        Some(json!({ "revision": edited.body["revision"] })),
+    )
+    .await;
+    assert_eq!(ret["qc_pending_count"], 1);
+
+    let decision = format!(
+        "{ret_path}/lines/{}/decision",
+        ret["lines"][0]["id"].as_str().unwrap()
+    );
+    let accept = json!({ "decision": "ACCEPTED" });
+    let refused = http.post(&decision, &keeper, accept.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let silent = http
+        .post(&decision, &qc, json!({ "decision": "REJECTED" }))
+        .await;
+    assert_eq!(
+        silent.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        silent.body
+    );
+    let accepted = acted(&http, &decision, &qc, Some(accept.clone())).await;
+    assert_eq!(accepted["lines"][0]["decision"], "ACCEPTED");
+    let again = http.post(&decision, &qc, accept).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+
+    let recall = http
+        .get(&format!("/api/v1/lots/{lot}/recall"), &keeper)
+        .await;
+    assert_eq!(recall.status, StatusCode::OK, "{}", recall.body);
+    let row = &recall.body["customers"][0];
+    assert_eq!(row["name"], "Khách 01");
+    assert_eq!(row["phone"], "0909");
+    assert_eq!(row["outstanding_qty_base"], "6");
+    assert_eq!(
+        http.get(&format!("/api/v1/lots/{lot}/recall"), &sales)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
     );
 }

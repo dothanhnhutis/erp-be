@@ -5,6 +5,7 @@ use domain::{
         lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection, TraceLimits},
         notification::{NotificationEntity, NotificationType},
         purchase_order::UserRef,
+        recall::LotRecall,
         stock::{
             LotBalance, LotDetail, LotRecord, LotStatus, LotStatusEvent, QcAction, StockDocKind,
             StockDocRef, VendorLotRef,
@@ -509,6 +510,18 @@ impl LotRepo for PgLotRepo {
         item_id: Option<Uuid>,
     ) -> Result<Option<MarketLotDetail>, RepoError> {
         super::market_lot::detail(&self.pool, code, item_id).await
+    }
+
+    async fn recall(&self, lot_id: Uuid) -> Result<Option<LotRecall>, RepoError> {
+        super::recall::of_lot(&self.pool, lot_id, TraceLimits::default()).await
+    }
+
+    async fn market_lot_recall(
+        &self,
+        code: &str,
+        item_id: Option<Uuid>,
+    ) -> Result<Option<LotRecall>, RepoError> {
+        super::recall::of_market_lot(&self.pool, code, item_id, TraceLimits::default()).await
     }
 
     async fn set_vendor_lot(

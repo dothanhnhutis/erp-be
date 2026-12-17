@@ -101,6 +101,12 @@ const SELECT_DRAFTS: &str = r#"
         WHERE status = 'DRAFT'
           AND issued_at < ($1::DATE + INTERVAL '1 month')::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh'
         UNION ALL
+        SELECT 'CUSTOMER_RETURN', id, return_number,
+               (returned_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE
+        FROM customer_returns
+        WHERE status = 'DRAFT'
+          AND returned_at < ($1::DATE + INTERVAL '1 month')::TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh'
+        UNION ALL
         SELECT 'ADJUSTMENT', id, adjustment_number,
                (adjusted_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE
         FROM stock_adjustments

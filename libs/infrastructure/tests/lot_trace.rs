@@ -10,6 +10,9 @@ use domain::{
     pagination::PageRequest,
     repositories::{
         bom::{BomContent, BomRepo, BomWrite, NewBom, NewBomLine, NewBomPhase},
+        customer_return::{
+            CustomerReturnRepo, NewCustomerReturn, NewCustomerReturnLine, ReturnWrite,
+        },
         goods_receipt::{GoodsReceiptRepo, GrLineTarget, GrWrite, NewGoodsReceipt, NewGrLine},
         production::{
             CompletionInput, MaterialUsage, NewProductionOrder, NewProductionReturn, NewReturnLine,
@@ -26,6 +29,7 @@ use domain::{
 use infrastructure::{
     repositories::{
         production::{bom::PgBomRepo, order::PgProductionOrderRepo},
+        sales::customer_return::PgCustomerReturnRepo,
         stock::{
             issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo,
             query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo,
@@ -39,6 +43,20 @@ use uuid::Uuid;
 
 fn dec(s: &str) -> Decimal {
     s.parse().unwrap()
+}
+
+async fn sale_customer(pool: &PgPool, issue_type: IssueType) -> Option<Uuid> {
+    if issue_type != IssueType::Sale {
+        return None;
+    }
+    let id = sqlx::query_scalar(
+        "INSERT INTO customers (code, name) VALUES ('KH01', 'Khách 01') \
+         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    Some(id)
 }
 
 struct Fx {
@@ -382,6 +400,7 @@ impl Fx {
 
     fn issue_line(item: Uuid, lot: Option<Uuid>, qty: &str) -> NewIssueLine {
         NewIssueLine {
+            sales_order_line_id: None,
             item_id: item,
             lot_id: lot,
             storage_bin_id: None,
@@ -406,6 +425,9 @@ impl Fx {
             .issues
             .create(
                 NewStockIssue {
+                    customer_id: sale_customer(&self.pool, issue_type).await,
+                    sales_order_id: None,
+                    ship_address: None,
                     issue_type,
                     production_order_id: order,
                     vendor_id: None,
@@ -496,6 +518,49 @@ impl Fx {
             damaged_qty_base: Some(Decimal::ZERO),
             notes: None,
         }]
+    }
+
+    async fn customer_return(&self, issue_id: Uuid, qty: &str) {
+        let repo = PgCustomerReturnRepo::new(self.pool.clone());
+        let actor = Self::actor(self.keeper);
+        let bin: Uuid = sqlx::query_scalar(
+            "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
+             SELECT id, 'FR', 'FR', 'RETURNS' FROM warehouse_zones WHERE code = 'F' RETURNING id",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        let issue = self.issues.find(issue_id).await.unwrap().unwrap();
+        let ReturnWrite::Done(d) = repo
+            .create(
+                NewCustomerReturn {
+                    issue_id,
+                    returned_at: None,
+                    reason: "Thu hồi".into(),
+                    notes: None,
+                    created_by: self.keeper,
+                    lines: vec![NewCustomerReturnLine {
+                        issue_line_id: issue.lines[0].id,
+                        storage_bin_id: bin,
+                        uom_id: None,
+                        qty: dec(qty),
+                        notes: None,
+                    }],
+                },
+                &actor,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("tạo phiếu khách trả");
+        };
+        let ReturnWrite::Done(_) = repo
+            .post(d.header.id, d.header.revision, self.keeper, &actor)
+            .await
+            .unwrap()
+        else {
+            panic!("ghi sổ phiếu khách trả");
+        };
     }
 
     async fn trace(&self, lot: Uuid, direction: TraceDirection) -> LotTrace {
@@ -880,6 +945,10 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         tp1_m.distributions[0].counterparty.as_deref(),
         Some("Đại lý A")
     );
+    assert_eq!(
+        tp1_m.distributions[0].customer.as_ref().unwrap().code,
+        "KH01"
+    );
     assert_eq!(tp1_m.balances[0].qty_base, dec("70"));
     let tp2_m = lot(t, tp2);
     assert!(tp2_m.distributions.is_empty());
@@ -947,4 +1016,108 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
     assert_eq!(card.totals.opening_qty, Decimal::ZERO);
     assert_eq!(card.totals.closing_qty, dec("70"));
     assert_eq!(card.entries.last().unwrap().balance_qty, dec("70"));
+
+    let shipped = fx
+        .posted_issue(
+            IssueType::Sale,
+            None,
+            None,
+            vec![Fx::issue_line(fx.fg, Some(tp2), "20")],
+            false,
+        )
+        .await;
+    sqlx::query("INSERT INTO customers (code, name, phone) VALUES ('KH02', 'An Bình', '0909')")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE stock_issues SET customer_id = (SELECT id FROM customers WHERE code = 'KH02') \
+         WHERE id = $1",
+    )
+    .bind(shipped)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    let old = fx
+        .posted_issue(
+            IssueType::Sale,
+            None,
+            Some("Tạp hoá Cũ"),
+            vec![Fx::issue_line(fx.semi, Some(btp), "1.5")],
+            false,
+        )
+        .await;
+    sqlx::query("UPDATE stock_issues SET customer_id = NULL WHERE id = $1")
+        .bind(old)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    fx.customer_return(sale, "30").await;
+
+    let recall = fx.lots.recall(n1).await.unwrap().unwrap();
+    assert!(!recall.truncated);
+    let mut reached: Vec<&str> = recall.lots.iter().map(|l| l.lot_code.as_str()).collect();
+    reached.sort_unstable();
+    assert_eq!(reached, ["BTP-1", "N1", "TP-1", "TP-2"]);
+    let rows: Vec<(Option<&str>, &str, Decimal, Decimal)> = recall
+        .customers
+        .iter()
+        .map(|c| {
+            (
+                c.name(),
+                c.item.code.as_str(),
+                c.issued_qty_base,
+                c.returned_qty_base,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some("An Bình"), "FG", dec("20"), Decimal::ZERO),
+            (Some("Tạp hoá Cũ"), "SEMI", dec("1.5"), Decimal::ZERO),
+            (Some("Khách 01"), "FG", dec("30"), dec("30")),
+        ]
+    );
+    let first = &recall.customers[0];
+    assert_eq!(
+        first.customer.as_ref().unwrap().phone.as_deref(),
+        Some("0909")
+    );
+    assert_eq!(first.deliveries.len(), 1);
+    assert_eq!(first.deliveries[0].issue.id, shipped);
+    assert_eq!(first.deliveries[0].lot_code, "TP-2");
+    assert!(recall.customers[1].customer.is_none());
+
+    let market = fx
+        .lots
+        .market_lot_recall("MKT-2612", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let names: Vec<Option<&str>> = market.customers.iter().map(|c| c.name()).collect();
+    assert_eq!(names, [Some("An Bình"), Some("Khách 01")]);
+    let summary = fx
+        .lots
+        .market_lots(&MarketLotFilter::default(), page)
+        .await
+        .unwrap();
+    assert_eq!(summary.items[0].sold_qty_base, dec("20"));
+    assert!(fx.lots.recall(Uuid::now_v7()).await.unwrap().is_none());
+    assert!(
+        fx.lots
+            .market_lot_recall("KHONG-CO", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fx.lots
+            .recall(c1)
+            .await
+            .unwrap()
+            .unwrap()
+            .customers
+            .is_empty()
+    );
 }

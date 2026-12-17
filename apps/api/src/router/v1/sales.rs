@@ -1,0 +1,115 @@
+use axum::{
+    Router,
+    extract::FromRef,
+    routing::{get, patch, post},
+};
+
+use crate::{
+    handler::sales::{
+        customer::{
+            add_customer_address_handler, create_customer_handler, delete_customer_address_handler,
+            delete_customer_handler, get_customer_handler, list_customer_addresses_handler,
+            list_customers_handler, update_customer_address_handler, update_customer_handler,
+        },
+        customer_return::{
+            add_customer_return_line_handler, cancel_customer_return_handler,
+            create_customer_return_handler, decide_customer_return_line_handler,
+            delete_customer_return_handler, delete_customer_return_line_handler,
+            get_customer_return_handler, list_customer_returns_handler,
+            post_customer_return_handler, returnable_lines_handler, update_customer_return_handler,
+            update_customer_return_line_handler,
+        },
+        sales_order::{
+            add_sales_order_line_handler, cancel_sales_order_handler, close_sales_order_handler,
+            confirm_sales_order_handler, create_sales_order_handler, delete_sales_order_handler,
+            delete_sales_order_line_handler, get_sales_order_handler, list_sales_orders_handler,
+            reopen_sales_order_handler, sales_order_availability_handler,
+            update_sales_order_handler, update_sales_order_line_handler,
+        },
+    },
+    state::AppState,
+};
+
+pub fn create_customer_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_customers_handler).post(create_customer_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_customer_handler)
+                .patch(update_customer_handler)
+                .delete(delete_customer_handler),
+        )
+        .route(
+            "/{id}/addresses",
+            get(list_customer_addresses_handler).post(add_customer_address_handler),
+        )
+        .route(
+            "/{id}/addresses/{address_id}",
+            patch(update_customer_address_handler).delete(delete_customer_address_handler),
+        )
+}
+
+pub fn create_sales_order_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_sales_orders_handler).post(create_sales_order_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_sales_order_handler)
+                .patch(update_sales_order_handler)
+                .delete(delete_sales_order_handler),
+        )
+        .route("/{id}/availability", get(sales_order_availability_handler))
+        .route("/{id}/lines", post(add_sales_order_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_sales_order_line_handler).delete(delete_sales_order_line_handler),
+        )
+        .route("/{id}/confirm", post(confirm_sales_order_handler))
+        .route("/{id}/cancel", post(cancel_sales_order_handler))
+        .route("/{id}/close", post(close_sales_order_handler))
+        .route("/{id}/reopen", post(reopen_sales_order_handler))
+}
+
+pub fn create_customer_return_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_customer_returns_handler).post(create_customer_return_handler),
+        )
+        .route("/returnable", get(returnable_lines_handler))
+        .route(
+            "/{id}",
+            get(get_customer_return_handler)
+                .patch(update_customer_return_handler)
+                .delete(delete_customer_return_handler),
+        )
+        .route("/{id}/lines", post(add_customer_return_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_customer_return_line_handler).delete(delete_customer_return_line_handler),
+        )
+        .route(
+            "/{id}/lines/{line_id}/decision",
+            post(decide_customer_return_line_handler),
+        )
+        .route("/{id}/post", post(post_customer_return_handler))
+        .route("/{id}/cancel", post(cancel_customer_return_handler))
+}

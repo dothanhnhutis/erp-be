@@ -34,6 +34,9 @@ use crate::{
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text},
         purchasing::purchase_order::{INVALID_QTY, TOO_MANY_LINES},
+        sales::sales_order::{
+            SO_CUSTOMER_INACTIVE, SO_CUSTOMER_NOT_FOUND, SO_NOT_FOUND, so_status_label,
+        },
         user_service::NOTHING_TO_UPDATE,
     },
 };
@@ -48,6 +51,11 @@ pub const ORDER_NOT_FOUND: &str = "Không tìm thấy lệnh sản xuất của 
 pub const RETURN_TARGET_REQUIRED: &str =
     "Trả hàng nhà cung cấp phải chọn nhà cung cấp hoặc ghi bên nhận";
 pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
+pub const SALE_CUSTOMER_REQUIRED: &str = "Phiếu xuất bán phải chọn khách hàng hoặc đơn bán hàng";
+pub const SALE_FIELDS_NOT_ALLOWED: &str =
+    "Chỉ phiếu xuất bán mới có khách hàng, đơn bán hàng và địa chỉ giao";
+pub const SALES_ORDER_CUSTOMER_MISMATCH: &str =
+    "Khách hàng của phiếu phải là khách hàng của đơn bán";
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã ghi sổ hãy huỷ";
 pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của phiếu nháp";
 pub const MAX_SUGGESTION_LINES: usize = 100;
@@ -126,6 +134,14 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
         NotWeighed => "chưa nhập số cân thực tế".into(),
         VerifierIsWeigher => "người xác nhận cân phải khác người cân".into(),
         WeighNotAllowed => "chỉ phiếu xuất sản xuất mới cân / xác nhận cân".into(),
+        SalesLineRequired => "phiếu giao theo đơn bán, phải chọn dòng của đơn".into(),
+        SalesLineNotFound => "dòng đơn bán không thuộc đơn của phiếu".into(),
+        SalesLineItemMismatch => "dòng đơn bán là hàng khác".into(),
+        SalesLineNotAllowed => "phiếu không gắn đơn bán nên không chọn được dòng đơn bán".into(),
+        OverDelivery { remaining } => format!(
+            "giao vượt số còn lại của đơn bán (còn phải giao {} theo đơn vị chính)",
+            remaining.normalize()
+        ),
     }
 }
 
@@ -170,6 +186,27 @@ fn map_write<T>(written: IssueWrite<T>, op: Op) -> Result<T, AppError> {
              xuất nguyên vật liệu được",
             crate::services::production::order::status_label(status)
         ))),
+        IssueWrite::SaleFieldsNotAllowed => {
+            Err(AppError::Validation(SALE_FIELDS_NOT_ALLOWED.into()))
+        }
+        IssueWrite::CustomerRequired => Err(AppError::Validation(SALE_CUSTOMER_REQUIRED.into())),
+        IssueWrite::CustomerNotFound => Err(AppError::Validation(SO_CUSTOMER_NOT_FOUND.into())),
+        IssueWrite::CustomerInactive => Err(AppError::Conflict(SO_CUSTOMER_INACTIVE.into())),
+        IssueWrite::SalesOrderNotFound => Err(AppError::Validation(SO_NOT_FOUND.into())),
+        IssueWrite::SalesOrderNotOpen(status) => Err(AppError::Conflict(format!(
+            "Đơn bán đang ở trạng thái {}: chỉ đơn đã xác nhận hoặc đã giao một phần mới giao hàng được",
+            so_status_label(status)
+        ))),
+        IssueWrite::SalesOrderCustomerMismatch => {
+            Err(AppError::Validation(SALES_ORDER_CUSTOMER_MISMATCH.into()))
+        }
+        IssueWrite::SalesOrderClosed(number) => Err(AppError::Conflict(format!(
+            "Đơn bán {number} đã đóng; hãy mở lại đơn trước khi huỷ phiếu xuất"
+        ))),
+        IssueWrite::HasCustomerReturns(numbers) => Err(AppError::Conflict(format!(
+            "Còn phiếu khách trả hàng của phiếu này: {}. Huỷ hoặc xoá các phiếu đó trước",
+            numbers.join(", ")
+        ))),
     }
 }
 
@@ -199,6 +236,7 @@ fn new_line(req: IssueLineRequest) -> Result<NewIssueLine, AppError> {
         uom_id: req.uom_id,
         qty: qty(req.qty)?,
         material_id: req.material_id,
+        sales_order_line_id: req.sales_order_line_id,
         notes: req.notes.as_deref().and_then(normalize_optional_text),
     })
 }
@@ -262,10 +300,24 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         {
             return Err(AppError::Validation(RETURN_TARGET_REQUIRED.into()));
         }
+        let ship_address = req
+            .ship_address
+            .as_deref()
+            .and_then(normalize_optional_text);
+        let has_buyer = req.customer_id.is_some() || req.sales_order_id.is_some();
+        if req.issue_type == IssueType::Sale && !has_buyer {
+            return Err(AppError::Validation(SALE_CUSTOMER_REQUIRED.into()));
+        }
+        if req.issue_type != IssueType::Sale && (has_buyer || ship_address.is_some()) {
+            return Err(AppError::Validation(SALE_FIELDS_NOT_ALLOWED.into()));
+        }
         let issue = NewStockIssue {
             issue_type: req.issue_type,
             production_order_id: req.production_order_id,
             vendor_id: req.vendor_id,
+            customer_id: req.customer_id,
+            sales_order_id: req.sales_order_id,
+            ship_address,
             counterparty,
             issued_at: req.issued_at.map(check_issued_at).transpose()?,
             reason: req.reason.as_deref().and_then(normalize_optional_text),
@@ -298,6 +350,8 @@ impl<R: StockIssueRepo> StockIssueService<R> {
     ) -> Result<StockIssueDetailResponse, AppError> {
         let patch = StockIssuePatch {
             vendor_id: req.vendor_id,
+            customer_id: req.customer_id,
+            ship_address: req.ship_address.as_deref().map(normalize_optional_text),
             counterparty: req.counterparty.as_deref().map(normalize_optional_text),
             issued_at: req.issued_at.map(check_issued_at).transpose()?,
             reason: req.reason.as_deref().map(normalize_optional_text),
@@ -527,9 +581,14 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(outcomes
             .into_iter()
             .enumerate()
-            .map(|(i, o)| match o {
-                Ok(o) => PickSuggestionResponse::found(i + 1, o),
-                Err(r) => PickSuggestionResponse::rejected(i + 1, rejection_reason(&r)),
+            .map(|(i, o)| {
+                let so_line = lines[i].sales_order_line_id;
+                match o {
+                    Ok(o) => PickSuggestionResponse::found(i + 1, so_line, o),
+                    Err(r) => {
+                        PickSuggestionResponse::rejected(i + 1, so_line, rejection_reason(&r))
+                    }
+                }
             })
             .collect())
     }
@@ -575,6 +634,15 @@ mod tests {
                 IssueWrite::BinsCounting(b) => IssueWrite::BinsCounting(b),
                 IssueWrite::OrderNotFound => IssueWrite::OrderNotFound,
                 IssueWrite::OrderNotOpen(s) => IssueWrite::OrderNotOpen(s),
+                IssueWrite::SaleFieldsNotAllowed => IssueWrite::SaleFieldsNotAllowed,
+                IssueWrite::CustomerRequired => IssueWrite::CustomerRequired,
+                IssueWrite::CustomerNotFound => IssueWrite::CustomerNotFound,
+                IssueWrite::CustomerInactive => IssueWrite::CustomerInactive,
+                IssueWrite::SalesOrderNotFound => IssueWrite::SalesOrderNotFound,
+                IssueWrite::SalesOrderNotOpen(s) => IssueWrite::SalesOrderNotOpen(s),
+                IssueWrite::SalesOrderCustomerMismatch => IssueWrite::SalesOrderCustomerMismatch,
+                IssueWrite::SalesOrderClosed(n) => IssueWrite::SalesOrderClosed(n),
+                IssueWrite::HasCustomerReturns(n) => IssueWrite::HasCustomerReturns(n),
             }
         }
     }
@@ -746,12 +814,26 @@ mod tests {
                 RETURN_TARGET_REQUIRED,
             ),
             (
-                json!({"issue_type": "SALE", "issued_at": Utc::now() + Duration::hours(1)}),
+                json!({"issue_type": "SALE", "customer_id": Uuid::now_v7(),
+                    "issued_at": Utc::now() + Duration::hours(1)}),
                 ISSUED_AT_IN_FUTURE,
             ),
             (
-                json!({"issue_type": "SALE", "lines": [line(json!({"qty": "0.0001"}))]}),
+                json!({"issue_type": "SALE", "sales_order_id": Uuid::now_v7(),
+                    "lines": [line(json!({"qty": "0.0001"}))]}),
                 INVALID_QTY,
+            ),
+            (
+                json!({"issue_type": "SALE", "counterparty": "Khách lẻ"}),
+                SALE_CUSTOMER_REQUIRED,
+            ),
+            (
+                json!({"issue_type": "SCRAP", "customer_id": Uuid::now_v7()}),
+                SALE_FIELDS_NOT_ALLOWED,
+            ),
+            (
+                json!({"issue_type": "QC_SAMPLE", "ship_address": "12 Lê Lợi"}),
+                SALE_FIELDS_NOT_ALLOWED,
             ),
         ] {
             let err = svc
@@ -824,6 +906,21 @@ mod tests {
             m.starts_with("Lệnh sản xuất đang ở trạng thái đã hoàn thành"),
             "{m}"
         );
+
+        let svc = with(IssueWrite::LinesRejected(vec![(
+            2,
+            IssueLineRejection::OverDelivery {
+                remaining: "7.500".parse().unwrap(),
+            },
+        )]));
+        let m = validation(svc.post(grant(), &actor, id).await.unwrap_err());
+        assert!(
+            m.starts_with("Dòng 2: giao vượt") && m.contains("7.5 "),
+            "{m}"
+        );
+        let svc = with(IssueWrite::HasCustomerReturns(vec!["CR2612-0001".into()]));
+        let m = conflict(svc.post(grant(), &actor, id).await.unwrap_err());
+        assert!(m.contains("CR2612-0001"), "{m}");
 
         let short = StockShortfall {
             item_code: "GLY".into(),

@@ -11,6 +11,7 @@ pub mod password_reset_service;
 pub mod production;
 pub mod purchasing;
 pub mod role_service;
+pub mod sales;
 pub mod scheduled_job;
 pub mod session_service;
 pub mod stock;

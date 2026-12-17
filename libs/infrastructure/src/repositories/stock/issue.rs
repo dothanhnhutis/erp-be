@@ -5,6 +5,7 @@ use domain::{
         item::ItemRef,
         production::{ProductionOrderRef, ProductionOrderStatus, ProductionType},
         purchase_order::UserRef,
+        sales_order::SoStatus,
         stock::{LotStatus, LotSummary, StockDocStatus},
         stock_issue::{
             IssueType, PickPlan, PickedLot, PieceQty, StockIssueDetail, StockIssueLineRecord,
@@ -45,9 +46,16 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
-    repositories::catalog::{
-        count,
-        item::{ResolvedUnit, UnitRejection, resolve_unit},
+    repositories::{
+        catalog::{
+            count,
+            item::{ResolvedUnit, UnitRejection, resolve_unit},
+        },
+        sales::{
+            CustomerCols,
+            sales_order::{add_delivered, customer_active, lock_order, share_order},
+            sales_order_ref,
+        },
     },
 };
 
@@ -71,6 +79,8 @@ const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
      (SELECT count(*) FROM stock_issue_lines x WHERE x.issue_id = gi.id) AS line_count, \
      v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name, \
      v.is_active AS vendor_is_active, \
+     c.id AS customer_id, c.code AS customer_code, c.name AS customer_name, \
+     c.is_active AS customer_is_active, so.id AS so_id, so.so_number, gi.ship_address, \
      cu.id AS created_by_id, cu.username AS created_by_username, cu.email AS created_by_email, \
      pu.id AS posted_by_id, pu.username AS posted_by_username, pu.email AS posted_by_email, \
      xu.id AS cancelled_by_id, xu.username AS cancelled_by_username, \
@@ -78,6 +88,8 @@ const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
      FROM stock_issues gi \
      JOIN users cu ON cu.id = gi.created_by \
      LEFT JOIN vendors v ON v.id = gi.vendor_id \
+     LEFT JOIN customers c ON c.id = gi.customer_id \
+     LEFT JOIN sales_orders so ON so.id = gi.sales_order_id \
      LEFT JOIN production_orders po ON po.id = gi.production_order_id \
      LEFT JOIN users pu ON pu.id = gi.posted_by \
      LEFT JOIN users xu ON xu.id = gi.cancelled_by";
@@ -87,6 +99,7 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
         "SELECT gil.id, gil.issue_id, gil.line_no, gil.uom_id, gil.uom_code, gil.uom_name, \
          gil.conversion_factor, gil.qty, gil.qty_base, gil.planned_qty, gil.notes, \
          gil.created_at, gil.updated_at, gil.production_order_material_id AS material_id, \
+         gil.sales_order_line_id, \
          gil.verified_at, vu.id AS verified_by_id, vu.username AS verified_by_username, \
          vu.email AS verified_by_email, gil.weighed_at, wu.id AS weighed_by_id, \
          wu.username AS weighed_by_username, wu.email AS weighed_by_email, \
@@ -109,8 +122,9 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
 const INSERT_LINE: &str = r#"
     INSERT INTO stock_issue_lines
         (issue_id, line_no, item_id, lot_id, storage_bin_id, uom_id, uom_code, uom_name,
-         conversion_factor, qty, notes, production_order_material_id, planned_qty)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $10)
+         conversion_factor, qty, notes, production_order_material_id, planned_qty,
+         sales_order_line_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $10, $13)
 "#;
 
 const UPDATE_LINE: &str = r#"
@@ -204,6 +218,11 @@ struct IssueRow {
     vendor_code: Option<String>,
     vendor_name: Option<String>,
     vendor_is_active: Option<bool>,
+    #[sqlx(flatten)]
+    customer: CustomerCols,
+    so_id: Option<Uuid>,
+    so_number: Option<String>,
+    ship_address: Option<String>,
     created_by_id: Uuid,
     created_by_username: Option<String>,
     created_by_email: String,
@@ -236,6 +255,9 @@ impl TryFrom<IssueRow> for StockIssueRecord {
                 r.vendor_name,
                 r.vendor_is_active,
             ),
+            customer: r.customer.into_ref(),
+            sales_order: sales_order_ref(r.so_id, r.so_number),
+            ship_address: r.ship_address,
             counterparty: r.counterparty,
             issued_at: r.issued_at,
             reason: r.reason,
@@ -278,6 +300,7 @@ struct LineRow {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     material_id: Option<Uuid>,
+    sales_order_line_id: Option<Uuid>,
     verified_at: Option<DateTime<Utc>>,
     verified_by_id: Option<Uuid>,
     verified_by_username: Option<String>,
@@ -312,6 +335,7 @@ impl TryFrom<LineRow> for StockIssueLineRecord {
             qty_base: r.qty_base,
             planned_qty: r.planned_qty,
             material_id: r.material_id,
+            sales_order_line_id: r.sales_order_line_id,
             weighed_by: user_ref(r.weighed_by_id, r.weighed_by_username, r.weighed_by_email),
             weighed_at: r.weighed_at,
             verified_by: user_ref(
@@ -338,6 +362,9 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &StockIssueFilter) {
                 "po.order_number",
                 "po.batch_no",
                 "gi.counterparty",
+                "c.code",
+                "c.name",
+                "so.so_number",
                 "gi.reason",
                 "gi.notes",
             ],
@@ -359,6 +386,14 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &StockIssueFilter) {
         cond.next(qb)
             .push("gi.production_order_id = ")
             .push_bind(order_id);
+    }
+    if let Some(customer_id) = f.customer_id {
+        cond.next(qb)
+            .push("gi.customer_id = ")
+            .push_bind(customer_id);
+    }
+    if let Some(so_id) = f.sales_order_id {
+        cond.next(qb).push("gi.sales_order_id = ").push_bind(so_id);
     }
     if let Some(item_id) = f.item_id {
         cond.next(qb)
@@ -456,26 +491,40 @@ struct LockedIssue {
     issue_type: IssueType,
     at: DateTime<Utc>,
     order_id: Option<Uuid>,
+    customer_id: Option<Uuid>,
+    sales_order_id: Option<Uuid>,
 }
 
-type LockedIssueRow = (String, String, String, DateTime<Utc>, Option<Uuid>);
+#[derive(sqlx::FromRow)]
+struct LockedIssueRow {
+    status: String,
+    issue_number: String,
+    issue_type: String,
+    issued_at: DateTime<Utc>,
+    production_order_id: Option<Uuid>,
+    customer_id: Option<Uuid>,
+    sales_order_id: Option<Uuid>,
+}
 
 async fn lock_issue(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedIssue>, RepoError> {
     let row: Option<LockedIssueRow> = sqlx::query_as(
-        "SELECT status, issue_number, issue_type, issued_at, production_order_id \
+        "SELECT status, issue_number, issue_type, issued_at, production_order_id, customer_id, \
+         sales_order_id \
          FROM stock_issues WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
-    row.map(|(status, number, issue_type, at, order_id)| {
+    row.map(|r| {
         Ok(LockedIssue {
-            status: StockDocStatus::from_str(&status)?,
-            number,
-            issue_type: IssueType::from_str(&issue_type)?,
-            at,
-            order_id,
+            status: StockDocStatus::from_str(&r.status)?,
+            number: r.issue_number,
+            issue_type: IssueType::from_str(&r.issue_type)?,
+            at: r.issued_at,
+            order_id: r.production_order_id,
+            customer_id: r.customer_id,
+            sales_order_id: r.sales_order_id,
         })
     })
     .transpose()
@@ -533,6 +582,139 @@ async fn open_order(
     })
 }
 
+struct SalesLine {
+    id: Uuid,
+    item_id: Uuid,
+    remaining: Decimal,
+}
+
+struct SalesCtx {
+    id: Uuid,
+    customer_id: Uuid,
+    ship_address: Option<String>,
+    lines: Vec<SalesLine>,
+}
+
+async fn open_sales_order(
+    conn: &mut PgConnection,
+    id: Uuid,
+    lock: bool,
+) -> Result<Result<SalesCtx, IssueWrite<()>>, RepoError> {
+    let order = if lock {
+        lock_order(conn, id).await?
+    } else {
+        share_order(conn, id).await?
+    };
+    let order = match order {
+        None => return Ok(Err(IssueWrite::SalesOrderNotFound)),
+        Some(o) if !o.status.is_open() => {
+            return Ok(Err(IssueWrite::SalesOrderNotOpen(o.status)));
+        }
+        Some(o) => o,
+    };
+    let ship_address: Option<String> =
+        sqlx::query_scalar("SELECT ship_address FROM sales_orders WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+    let lines: Vec<(Uuid, Uuid, Decimal)> = sqlx::query_as(
+        "SELECT id, item_id, ordered_qty_base - delivered_qty_base FROM sales_order_lines \
+         WHERE so_id = $1 ORDER BY line_no",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(Ok(SalesCtx {
+        id,
+        customer_id: order.customer_id,
+        ship_address,
+        lines: lines
+            .into_iter()
+            .map(|(id, item_id, remaining)| SalesLine {
+                id,
+                item_id,
+                remaining,
+            })
+            .collect(),
+    }))
+}
+
+async fn check_customer(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<IssueWrite<()>>, RepoError> {
+    Ok(match customer_active(conn, id).await? {
+        None => Some(IssueWrite::CustomerNotFound),
+        Some(false) => Some(IssueWrite::CustomerInactive),
+        Some(true) => None,
+    })
+}
+
+fn resolve_sales_line(
+    sales: Option<&SalesCtx>,
+    line: &NewIssueLine,
+) -> Result<Option<Uuid>, IssueLineRejection> {
+    match (sales, line.sales_order_line_id) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(IssueLineRejection::SalesLineNotAllowed),
+        (Some(_), None) => Err(IssueLineRejection::SalesLineRequired),
+        (Some(order), Some(id)) => match order.lines.iter().find(|l| l.id == id) {
+            None => Err(IssueLineRejection::SalesLineNotFound),
+            Some(l) if l.item_id != line.item_id => Err(IssueLineRejection::SalesLineItemMismatch),
+            Some(_) => Ok(Some(id)),
+        },
+    }
+}
+
+fn delivered_by_line(lines: &[PostLine]) -> Vec<(Uuid, Decimal)> {
+    let mut totals: Vec<(Uuid, Decimal)> = Vec::new();
+    for l in lines {
+        let Some(id) = l.sales_order_line_id else {
+            continue;
+        };
+        match totals.iter_mut().find(|(x, _)| *x == id) {
+            Some((_, qty)) => *qty += l.qty_base,
+            None => totals.push((id, l.qty_base)),
+        }
+    }
+    totals
+}
+
+fn check_delivery(order: &SalesCtx, lines: &[PostLine]) -> Vec<(i32, IssueLineRejection)> {
+    let totals: HashMap<Uuid, Decimal> = delivered_by_line(lines).into_iter().collect();
+    lines
+        .iter()
+        .filter_map(|l| {
+            let Some(id) = l.sales_order_line_id else {
+                return Some((l.line_no, IssueLineRejection::SalesLineRequired));
+            };
+            match order.lines.iter().find(|x| x.id == id) {
+                None => Some((l.line_no, IssueLineRejection::SalesLineNotFound)),
+                Some(x) if totals[&id] > x.remaining => Some((
+                    l.line_no,
+                    IssueLineRejection::OverDelivery {
+                        remaining: x.remaining.max(Decimal::ZERO).normalize(),
+                    },
+                )),
+                Some(_) => None,
+            }
+        })
+        .collect()
+}
+
+async fn open_returns(conn: &mut PgConnection, issue_id: Uuid) -> Result<Vec<String>, RepoError> {
+    sqlx::query_scalar(
+        "SELECT return_number FROM customer_returns \
+         WHERE issue_id = $1 AND status <> 'CANCELLED' ORDER BY return_number",
+    )
+    .bind(issue_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 fn resolve_material(
     order: Option<&OrderCtx>,
     line: &NewIssueLine,
@@ -584,6 +766,15 @@ fn retype<T>(w: IssueWrite<()>) -> IssueWrite<T> {
         IssueWrite::BinsCounting(b) => IssueWrite::BinsCounting(b),
         IssueWrite::OrderNotFound => IssueWrite::OrderNotFound,
         IssueWrite::OrderNotOpen(s) => IssueWrite::OrderNotOpen(s),
+        IssueWrite::SaleFieldsNotAllowed => IssueWrite::SaleFieldsNotAllowed,
+        IssueWrite::CustomerRequired => IssueWrite::CustomerRequired,
+        IssueWrite::CustomerNotFound => IssueWrite::CustomerNotFound,
+        IssueWrite::CustomerInactive => IssueWrite::CustomerInactive,
+        IssueWrite::SalesOrderNotFound => IssueWrite::SalesOrderNotFound,
+        IssueWrite::SalesOrderNotOpen(s) => IssueWrite::SalesOrderNotOpen(s),
+        IssueWrite::SalesOrderCustomerMismatch => IssueWrite::SalesOrderCustomerMismatch,
+        IssueWrite::SalesOrderClosed(n) => IssueWrite::SalesOrderClosed(n),
+        IssueWrite::HasCustomerReturns(n) => IssueWrite::HasCustomerReturns(n),
     }
 }
 
@@ -773,6 +964,7 @@ struct LineToInsert {
     qty: Decimal,
     qty_base: Decimal,
     material_id: Option<Uuid>,
+    sales_order_line_id: Option<Uuid>,
 }
 
 fn piece_unit(planned: &Planned, qty: PieceQty) -> (Uuid, &ResolvedUnit, Decimal) {
@@ -789,6 +981,7 @@ fn piece_unit(planned: &Planned, qty: PieceQty) -> (Uuid, &ResolvedUnit, Decimal
 fn lines_to_insert(
     planned: &Planned,
     material_id: Option<Uuid>,
+    sales_order_line_id: Option<Uuid>,
 ) -> Result<Vec<LineToInsert>, IssueLineRejection> {
     if planned.plan.short_base > Decimal::ZERO {
         return Err(IssueLineRejection::NotEnoughStock {
@@ -816,6 +1009,7 @@ fn lines_to_insert(
                 qty,
                 qty_base: p.qty_base,
                 material_id,
+                sales_order_line_id,
             }
         })
         .collect())
@@ -826,6 +1020,7 @@ async fn plan_lines(
     conn: &mut PgConnection,
     issue_type: IssueType,
     order: Option<&OrderCtx>,
+    sales: Option<&SalesCtx>,
     at: DateTime<Utc>,
     lines: &[NewIssueLine],
     mut used: Used,
@@ -842,6 +1037,13 @@ async fn plan_lines(
                 continue;
             }
         };
+        let so_line_id = match resolve_sales_line(sales, line) {
+            Ok(l) => l,
+            Err(r) => {
+                rejected.push((no, r));
+                continue;
+            }
+        };
         let order_id = order.map(|o| o.id);
         let planned = match plan_line(conn, issue_type, order_id, at, line, &used, true).await? {
             Ok(p) => p,
@@ -850,7 +1052,7 @@ async fn plan_lines(
                 continue;
             }
         };
-        match lines_to_insert(&planned, material_id) {
+        match lines_to_insert(&planned, material_id, so_line_id) {
             Ok(rows) => {
                 for row in rows {
                     *used.entry((row.lot_id, row.bin_id)).or_default() += row.qty_base;
@@ -902,6 +1104,7 @@ async fn insert_lines(
             .bind(r.qty)
             .bind(notes.as_deref())
             .bind(r.material_id)
+            .bind(r.sales_order_line_id)
             .execute(&mut *conn)
             .await
             .map_err(map_sqlx_error)?;
@@ -917,6 +1120,7 @@ struct PostLine {
     storage_bin_id: Uuid,
     qty_base: Decimal,
     material_id: Option<Uuid>,
+    sales_order_line_id: Option<Uuid>,
     weighed: bool,
     verified: bool,
 }
@@ -1061,7 +1265,9 @@ impl StockIssueRepo for PgStockIssueRepo {
     ) -> Result<Paged<StockIssueRecord>, RepoError> {
         let mut total = QueryBuilder::<Postgres>::new(
             "SELECT count(*) FROM stock_issues gi \
-             LEFT JOIN production_orders po ON po.id = gi.production_order_id",
+             LEFT JOIN production_orders po ON po.id = gi.production_order_id \
+             LEFT JOIN customers c ON c.id = gi.customer_id \
+             LEFT JOIN sales_orders so ON so.id = gi.sales_order_id",
         );
         push_filters(&mut total, filter);
         let total: i64 = total
@@ -1116,10 +1322,35 @@ impl StockIssueRepo for PgStockIssueRepo {
                 Err(w) => return Ok(retype(w)),
             },
         };
+        let sales = match issue.sales_order_id {
+            None => None,
+            Some(so_id) => match open_sales_order(&mut tx, so_id, false).await? {
+                Ok(o) => Some(o),
+                Err(w) => return Ok(retype(w)),
+            },
+        };
+        let customer_id = match (&sales, issue.customer_id) {
+            (Some(o), Some(c)) if o.customer_id != c => {
+                return Ok(IssueWrite::SalesOrderCustomerMismatch);
+            }
+            (Some(o), _) => Some(o.customer_id),
+            (None, Some(c)) => {
+                if let Some(w) = check_customer(&mut tx, c).await? {
+                    return Ok(retype(w));
+                }
+                Some(c)
+            }
+            (None, None) => None,
+        };
+        let ship_address = issue
+            .ship_address
+            .as_deref()
+            .or_else(|| sales.as_ref().and_then(|o| o.ship_address.as_deref()));
         let rows = match plan_lines(
             &mut tx,
             issue.issue_type,
             order.as_ref(),
+            sales.as_ref(),
             at,
             &issue.lines,
             Used::new(),
@@ -1136,8 +1367,9 @@ impl StockIssueRepo for PgStockIssueRepo {
             .map_err(map_sqlx_error)?;
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO stock_issues (issue_number, issue_type, production_order_id, vendor_id, \
-             counterparty, issued_at, reason, notes, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+             counterparty, issued_at, reason, notes, created_by, customer_id, sales_order_id, \
+             ship_address) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
         )
         .bind(&number)
         .bind(issue.issue_type.as_str())
@@ -1148,6 +1380,9 @@ impl StockIssueRepo for PgStockIssueRepo {
         .bind(issue.reason.as_deref())
         .bind(issue.notes.as_deref())
         .bind(issue.created_by)
+        .bind(customer_id)
+        .bind(issue.sales_order_id)
+        .bind(ship_address)
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
@@ -1165,15 +1400,31 @@ impl StockIssueRepo for PgStockIssueRepo {
         actor: &str,
     ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        if let Err(w) = lock_draft(&mut tx, id).await? {
-            return Ok(retype(w));
+        let locked = match lock_draft(&mut tx, id).await? {
+            Ok(locked) => locked,
+            Err(w) => return Ok(retype(w)),
+        };
+        if patch.touches_sale_fields() && locked.issue_type != IssueType::Sale {
+            return Ok(IssueWrite::SaleFieldsNotAllowed);
+        }
+        if let Some(customer_id) = patch.customer_id
+            && locked.customer_id != Some(customer_id)
+        {
+            if locked.sales_order_id.is_some() {
+                return Ok(IssueWrite::SalesOrderCustomerMismatch);
+            }
+            if let Some(w) = check_customer(&mut tx, customer_id).await? {
+                return Ok(retype(w));
+            }
         }
         sqlx::query(
             "UPDATE stock_issues SET issued_at = COALESCE($2, issued_at), \
              vendor_id = CASE WHEN $3 THEN $4 ELSE vendor_id END, \
              counterparty = CASE WHEN $5 THEN $6 ELSE counterparty END, \
              reason = CASE WHEN $7 THEN $8 ELSE reason END, \
-             notes = CASE WHEN $9 THEN $10 ELSE notes END WHERE id = $1",
+             notes = CASE WHEN $9 THEN $10 ELSE notes END, \
+             customer_id = COALESCE($11, customer_id), \
+             ship_address = CASE WHEN $12 THEN $13 ELSE ship_address END WHERE id = $1",
         )
         .bind(id)
         .bind(patch.issued_at)
@@ -1185,6 +1436,9 @@ impl StockIssueRepo for PgStockIssueRepo {
         .bind(patch.reason.as_ref().and_then(|v| v.as_deref()))
         .bind(patch.notes.is_some())
         .bind(patch.notes.as_ref().and_then(|v| v.as_deref()))
+        .bind(patch.customer_id)
+        .bind(patch.ship_address.is_some())
+        .bind(patch.ship_address.as_ref().and_then(|v| v.as_deref()))
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
@@ -1238,11 +1492,19 @@ impl StockIssueRepo for PgStockIssueRepo {
                 Err(w) => return Ok(retype(w)),
             },
         };
+        let sales = match locked.sales_order_id {
+            None => None,
+            Some(so_id) => match open_sales_order(&mut tx, so_id, false).await? {
+                Ok(o) => Some(o),
+                Err(w) => return Ok(retype(w)),
+            },
+        };
         let used = used_by_issue(&mut tx, issue_id).await?;
         let rows = match plan_lines(
             &mut tx,
             locked.issue_type,
             order.as_ref(),
+            sales.as_ref(),
             locked.at,
             &lines,
             used,
@@ -1364,9 +1626,20 @@ impl StockIssueRepo for PgStockIssueRepo {
                 Err(w) => return Ok(retype(w)),
             },
         };
+        if locked.issue_type == IssueType::Sale && locked.customer_id.is_none() {
+            return Ok(IssueWrite::CustomerRequired);
+        }
+        let sales = match locked.sales_order_id {
+            None => None,
+            Some(so_id) => match open_sales_order(&mut tx, so_id, true).await? {
+                Ok(o) => Some(o),
+                Err(w) => return Ok(retype(w)),
+            },
+        };
         let lines: Vec<PostLine> = sqlx::query_as(
             "SELECT id, line_no, lot_id, storage_bin_id, qty_base, \
-             production_order_material_id AS material_id, weighed_by IS NOT NULL AS weighed, \
+             production_order_material_id AS material_id, sales_order_line_id, \
+             weighed_by IS NOT NULL AS weighed, \
              verified_by IS NOT NULL AS verified \
              FROM stock_issue_lines WHERE issue_id = $1 ORDER BY line_no",
         )
@@ -1388,6 +1661,9 @@ impl StockIssueRepo for PgStockIssueRepo {
                     rejected.push((l.line_no, IssueLineRejection::NotVerified));
                 }
             }
+        }
+        if let Some(sales) = &sales {
+            rejected.extend(check_delivery(sales, &lines));
         }
         rejected.extend(check_post_lines(&mut tx, &locked, &lines).await?);
         if !rejected.is_empty() {
@@ -1420,6 +1696,9 @@ impl StockIssueRepo for PgStockIssueRepo {
             })
             .collect();
         post_movements(&mut tx, SOURCE, locked.at, user_id, &moves).await?;
+        if let Some(sales) = &sales {
+            add_delivered(&mut tx, sales.id, &delivered_by_line(&lines)).await?;
+        }
         sqlx::query(
             "UPDATE stock_issues SET status = 'POSTED', posted_by = $2, posted_at = now() \
              WHERE id = $1",
@@ -1463,11 +1742,40 @@ impl StockIssueRepo for PgStockIssueRepo {
         {
             return Ok(retype(w));
         }
+        let returns = open_returns(&mut tx, id).await?;
+        if !returns.is_empty() {
+            return Ok(IssueWrite::HasCustomerReturns(returns));
+        }
+        if let Some(so_id) = locked.sales_order_id {
+            let order = lock_order(&mut tx, so_id)
+                .await?
+                .ok_or(RepoError::NotFound)?;
+            if order.status == SoStatus::Closed {
+                let number = sqlx::query_scalar("SELECT so_number FROM sales_orders WHERE id = $1")
+                    .bind(so_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                return Ok(IssueWrite::SalesOrderClosed(number));
+            }
+        }
         let notes = format!("Huỷ phiếu {}", locked.number);
         match reverse_source(&mut tx, SOURCE, id, user_id, &notes).await? {
             Reversal::Done(_) => {}
             Reversal::BinsCounting(bins) => return Ok(IssueWrite::BinsCounting(bins)),
             Reversal::Shortfall(short) => return Ok(IssueWrite::Shortfall(short)),
+        }
+        if let Some(so_id) = locked.sales_order_id {
+            let delivered: Vec<(Uuid, Decimal)> = sqlx::query_as(
+                "SELECT sales_order_line_id, -sum(qty_base) FROM stock_issue_lines \
+                 WHERE issue_id = $1 AND sales_order_line_id IS NOT NULL \
+                 GROUP BY sales_order_line_id",
+            )
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+            add_delivered(&mut tx, so_id, &delivered).await?;
         }
         sqlx::query(
             "UPDATE stock_issues SET status = 'CANCELLED', cancelled_by = $2, \

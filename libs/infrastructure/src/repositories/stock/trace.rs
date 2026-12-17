@@ -7,8 +7,8 @@ use std::{
 use domain::{
     entities::{
         lot_trace::{
-            LotTrace, ReceiptOrigin, TraceBalance, TraceDirection, TraceDistribution, TraceLimits,
-            TraceLink, TraceLot, TracePoRef, TraceWalk,
+            LotTrace, ReceiptOrigin, TraceBalance, TraceDirection, TraceDistribution, TraceGraph,
+            TraceLimits, TraceLink, TraceLot, TracePoRef, TraceWalk,
         },
         stock::{StockDocKind, StockDocRef},
         stock_issue::IssueType,
@@ -25,7 +25,13 @@ use sqlx::{
 };
 
 use super::{BIN_COLUMNS, BinCols, lot::fetch_lots, vendor_ref};
-use crate::{persistence::error::map_sqlx_error, repositories::production::order::fetch_records};
+use crate::{
+    persistence::error::map_sqlx_error,
+    repositories::{
+        production::order::fetch_records,
+        sales::{CUSTOMER_COLUMNS, CustomerCols},
+    },
+};
 
 const FORWARD_LINKS: &str = r#"
     WITH c AS (
@@ -91,19 +97,25 @@ const RECEIPT_ORIGINS: &str = r#"
     WHERE grl.lot_id = ANY($1)
 "#;
 
-const DISTRIBUTIONS: &str = r#"
+static DISTRIBUTIONS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"
     SELECT m.lot_id, gi.id AS issue_id, gi.issue_number, gi.issue_type, gi.issued_at,
            gi.counterparty, v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name,
-           v.is_active AS vendor_is_active, -sum(m.qty_base) AS qty_base
+           v.is_active AS vendor_is_active, {CUSTOMER_COLUMNS},
+           -sum(m.qty_base) AS qty_base
     FROM inventory_movements m
     JOIN stock_issue_lines sil ON sil.id = m.issue_line_id
     JOIN stock_issues gi ON gi.id = sil.issue_id
     LEFT JOIN vendors v ON v.id = gi.vendor_id
+    LEFT JOIN customers c ON c.id = gi.customer_id
     WHERE m.lot_id = ANY($1) AND gi.issue_type <> 'PRODUCTION'
-    GROUP BY m.lot_id, gi.id, v.id
+    GROUP BY m.lot_id, gi.id, v.id, c.id
     HAVING sum(m.qty_base) < 0
     ORDER BY gi.issued_at, gi.issue_number
-"#;
+"#
+    )
+});
 
 static BALANCES: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -152,6 +164,8 @@ struct DistributionRow {
     vendor_code: Option<String>,
     vendor_name: Option<String>,
     vendor_is_active: Option<bool>,
+    #[sqlx(flatten)]
+    customer: CustomerCols,
     qty_base: Decimal,
 }
 
@@ -227,7 +241,7 @@ async fn distributions(
     conn: &mut PgConnection,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<TraceDistribution>>, RepoError> {
-    let rows: Vec<DistributionRow> = sqlx::query_as(DISTRIBUTIONS)
+    let rows: Vec<DistributionRow> = sqlx::query_as(DISTRIBUTIONS.as_str())
         .bind(ids)
         .fetch_all(&mut *conn)
         .await
@@ -249,6 +263,7 @@ async fn distributions(
                 r.vendor_name,
                 r.vendor_is_active,
             ),
+            customer: r.customer.into_ref(),
             counterparty: r.counterparty,
             qty_base: r.qty_base.normalize(),
         });
@@ -287,6 +302,14 @@ pub(crate) async fn begin_read_only(
     Ok(tx)
 }
 
+pub(crate) async fn lot_exists(conn: &mut PgConnection, lot_id: Uuid) -> Result<bool, RepoError> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM lots WHERE id = $1)")
+        .bind(lot_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)
+}
+
 pub(crate) async fn trace(
     pool: &PgPool,
     lot_id: Uuid,
@@ -294,17 +317,26 @@ pub(crate) async fn trace(
     limits: TraceLimits,
 ) -> Result<Option<LotTrace>, RepoError> {
     let mut tx = begin_read_only(pool).await?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM lots WHERE id = $1)")
-        .bind(lot_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(map_sqlx_error)?;
-    if !exists {
+    if !lot_exists(&mut tx, lot_id).await? {
         return Ok(None);
     }
     let trace = walk(&mut tx, vec![lot_id], direction, limits, false).await?;
     tx.commit().await.map_err(map_sqlx_error)?;
     Ok(Some(trace))
+}
+
+pub(crate) async fn reachable(
+    conn: &mut PgConnection,
+    roots: Vec<Uuid>,
+    direction: TraceDirection,
+    limits: TraceLimits,
+) -> Result<TraceGraph, RepoError> {
+    let mut walk = TraceWalk::with_roots(roots, direction, limits);
+    while !walk.frontier().is_empty() {
+        let rows = links(conn, direction, walk.frontier()).await?;
+        walk.absorb(rows);
+    }
+    Ok(walk.finish())
 }
 
 pub(crate) async fn walk(
@@ -315,12 +347,7 @@ pub(crate) async fn walk(
     root_outflows: bool,
 ) -> Result<LotTrace, RepoError> {
     let root_ids = roots.clone();
-    let mut walk = TraceWalk::with_roots(roots, direction, limits);
-    while !walk.frontier().is_empty() {
-        let rows = links(conn, direction, walk.frontier()).await?;
-        walk.absorb(rows);
-    }
-    let graph = walk.finish();
+    let graph = reachable(conn, roots, direction, limits).await?;
 
     let ids: Vec<Uuid> = graph.lots.iter().map(|(id, _)| *id).collect();
     let mut records: HashMap<Uuid, _> = fetch_lots(conn, &ids)

@@ -17,6 +17,10 @@ use application::services::{
         vendor_invoice::{LotCostService, VendorInvoiceService},
     },
     role_service::RoleService,
+    sales::{
+        customer::CustomerService, customer_return::CustomerReturnService,
+        sales_order::SalesOrderService,
+    },
     session_service::SessionService,
     stock::{
         adjustment::StockAdjustmentService,
@@ -58,6 +62,10 @@ use infrastructure::{
             vendor_invoice::PgVendorInvoiceRepo,
         },
         role_repo::PgRoleRepo,
+        sales::{
+            customer::PgCustomerRepo, customer_return::PgCustomerReturnRepo,
+            sales_order::PgSalesOrderRepo,
+        },
         session_repo::PgSessionRepo,
         stock::{
             adjustment::PgStockAdjustmentRepo, alert::PgStockAlertRepo, count::PgStockCountRepo,
@@ -107,6 +115,9 @@ pub struct AppState {
     pub item_file_service: Arc<ItemFileService<PgItemFileRepo, S3Storage>>,
     pub vendor_service: Arc<VendorService<PgVendorRepo>>,
     pub purchase_order_service: Arc<PurchaseOrderService<PgPurchaseOrderRepo>>,
+    pub customer_service: Arc<CustomerService<PgCustomerRepo>>,
+    pub sales_order_service: Arc<SalesOrderService<PgSalesOrderRepo>>,
+    pub customer_return_service: Arc<CustomerReturnService<PgCustomerReturnRepo>>,
     pub vendor_invoice_service: Arc<VendorInvoiceService<PgVendorInvoiceRepo, S3Storage>>,
     pub lot_cost_service: Arc<LotCostService<PgLotCostRepo>>,
     pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
@@ -221,6 +232,13 @@ impl AppState {
         let purchase_order_service = Arc::new(PurchaseOrderService::new(PgPurchaseOrderRepo::new(
             pg_pool.clone(),
         )));
+        let customer_service = Arc::new(CustomerService::new(PgCustomerRepo::new(pg_pool.clone())));
+        let sales_order_service = Arc::new(SalesOrderService::new(PgSalesOrderRepo::new(
+            pg_pool.clone(),
+        )));
+        let customer_return_service = Arc::new(CustomerReturnService::new(
+            PgCustomerReturnRepo::new(pg_pool.clone()),
+        ));
         let stock_query_service = Arc::new(StockQueryService::new(PgStockQueryRepo::new(
             pg_pool.clone(),
         )));
@@ -301,6 +319,9 @@ impl AppState {
             item_file_service,
             vendor_service,
             purchase_order_service,
+            customer_service,
+            sales_order_service,
+            customer_return_service,
             vendor_invoice_service,
             lot_cost_service,
             stock_query_service,

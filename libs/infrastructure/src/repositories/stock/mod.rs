@@ -11,6 +11,7 @@ pub mod opening;
 pub mod package;
 pub mod period;
 pub mod query;
+pub(crate) mod recall;
 pub mod receipt;
 pub(crate) mod trace;
 pub mod transfer;

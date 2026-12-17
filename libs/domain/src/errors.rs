@@ -27,6 +27,9 @@ pub enum DomainError {
     #[error("Trạng thái phiếu mua hàng không hợp lệ: {0}")]
     InvalidPoStatus(String),
 
+    #[error("Trạng thái đơn bán hàng không hợp lệ: {0}")]
+    InvalidSoStatus(String),
+
     #[error("Loại tiền tệ không hợp lệ: {0}")]
     InvalidCurrency(String),
 
@@ -110,6 +113,9 @@ pub enum DomainError {
 
     #[error("Hành động trong nhật ký không hợp lệ: {0}")]
     InvalidAuditAction(String),
+
+    #[error("Kết luận hàng trả không hợp lệ: {0}")]
+    InvalidReturnDecision(String),
 
     #[error("Password token không hợp lệ: {0}")]
     InvalidPasswordTokenType(String),
