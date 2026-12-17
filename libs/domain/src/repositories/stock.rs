@@ -172,6 +172,7 @@ pub struct NewVendorLot {
     pub item_id: Uuid,
     pub vendor_id: Option<Uuid>,
     pub vendor_lot_code: String,
+    pub coa_name: Option<String>,
     pub manufacturer: Option<String>,
     pub mfg: Option<PartialDate>,
     pub expiry: Option<PartialDate>,
@@ -181,6 +182,7 @@ pub struct NewVendorLot {
 #[derive(Debug, Clone, Default)]
 pub struct VendorLotPatch {
     pub vendor_lot_code: Option<String>,
+    pub coa_name: Option<Option<String>>,
     pub manufacturer: Option<Option<String>>,
     pub mfg: Option<Option<PartialDate>>,
     pub expiry: Option<Option<PartialDate>>,
@@ -190,6 +192,7 @@ pub struct VendorLotPatch {
 impl VendorLotPatch {
     pub fn is_empty(&self) -> bool {
         self.vendor_lot_code.is_none()
+            && self.coa_name.is_none()
             && self.manufacturer.is_none()
             && self.mfg.is_none()
             && self.expiry.is_none()
@@ -423,6 +426,12 @@ pub trait VendorLotRepo: Send + Sync {
         &self,
         id: Uuid,
     ) -> impl Future<Output = Result<Option<VendorLotRecord>, RepoError>> + Send;
+
+    fn suggest_coa_name(
+        &self,
+        item_id: Uuid,
+        vendor_id: Option<Uuid>,
+    ) -> impl Future<Output = Result<Option<String>, RepoError>> + Send;
 
     fn create(
         &self,

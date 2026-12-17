@@ -44,6 +44,11 @@ use crate::{
                 retest_lot_handler, set_lot_dates_handler, set_lot_market_lot_code_handler,
                 set_lot_retest_date_handler, trace_lot_handler, update_lot_handler,
             },
+            material_receipt::{
+                get_report_signers_handler, material_receipts_docx_handler,
+                material_receipts_handler, material_receipts_xlsx_handler,
+                save_report_signers_handler,
+            },
             opening::{
                 add_stock_opening_line_handler, cancel_stock_opening_handler,
                 create_stock_opening_handler, delete_stock_opening_handler,
@@ -82,7 +87,7 @@ use crate::{
             vendor_lot::{
                 create_vendor_lot_handler, delete_vendor_lot_handler, download_coa_handler,
                 get_vendor_lot_handler, list_vendor_lots_handler, remove_coa_handler,
-                update_vendor_lot_handler, upload_coa_handler,
+                suggest_coa_name_handler, update_vendor_lot_handler, upload_coa_handler,
             },
         },
         upload::MULTIPART_OVERHEAD,
@@ -199,6 +204,7 @@ where
             "/",
             get(list_vendor_lots_handler).post(create_vendor_lot_handler),
         )
+        .route("/coa-name-suggestion", get(suggest_coa_name_handler))
         .route(
             "/{id}",
             get(get_vendor_lot_handler)
@@ -212,6 +218,21 @@ where
                 .layer(upload_limit)
                 .get(download_coa_handler)
                 .delete(remove_coa_handler),
+        )
+}
+
+pub fn create_material_receipt_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route("/", get(material_receipts_handler))
+        .route("/docx", get(material_receipts_docx_handler))
+        .route("/xlsx", get(material_receipts_xlsx_handler))
+        .route(
+            "/signers",
+            get(get_report_signers_handler).put(save_report_signers_handler),
         )
 }
 

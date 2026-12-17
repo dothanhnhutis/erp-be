@@ -1,5 +1,7 @@
 use application::{
-    dto::stock::{CreateVendorLotRequest, UpdateVendorLotRequest, VendorLotListQuery},
+    dto::stock::{
+        CoaNameSuggestionQuery, CreateVendorLotRequest, UpdateVendorLotRequest, VendorLotListQuery,
+    },
     errors::AppError,
     media::coa::MAX_COA_BYTES,
     services::stock::vendor_lot::COA_TOO_LARGE,
@@ -39,6 +41,19 @@ pub async fn get_vendor_lot_handler(
     ValidPath(id): ValidPath<Uuid>,
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(state.vendor_lot_service.get(granted, id).await?))
+}
+
+pub async fn suggest_coa_name_handler(
+    State(state): State<AppState>,
+    Require(granted): Require<StockView>,
+    ValidQuery(query): ValidQuery<CoaNameSuggestionQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .vendor_lot_service
+            .suggest_coa_name(granted, query)
+            .await?,
+    ))
 }
 
 pub async fn create_vendor_lot_handler(

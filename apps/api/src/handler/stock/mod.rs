@@ -3,6 +3,7 @@ pub mod alert;
 pub mod count;
 pub mod issue;
 pub mod lot;
+pub mod material_receipt;
 pub mod opening;
 pub mod package;
 pub mod period;

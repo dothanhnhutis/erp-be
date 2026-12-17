@@ -1,5 +1,5 @@
 use std::{
-    io::Cursor,
+    io::{Cursor, Read},
     net::{Ipv6Addr, SocketAddr},
 };
 
@@ -20,6 +20,7 @@ use sqlx::PgPool;
 use tokio::sync::watch;
 use tower::ServiceExt;
 use uuid::Uuid;
+use zip::ZipArchive;
 
 const PASSWORD: &str = "Mat-khau-thu@1";
 
@@ -298,6 +299,11 @@ async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
         "/api/v1/customers",
         "/api/v1/sales-orders",
         "/api/v1/customer-returns",
+        "/api/v1/reports/material-receipts?month=2026-11",
+        "/api/v1/reports/material-receipts/docx?month=2026-11",
+        "/api/v1/reports/material-receipts/xlsx?month=2026-11",
+        "/api/v1/reports/material-receipts/signers",
+        "/api/v1/vendor-lots/coa-name-suggestion",
     ] {
         let res = http.get(path, "").await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{path}");
@@ -1054,4 +1060,246 @@ async fn paying_a_vendor_over_http(pool: PgPool) {
         )
         .await;
     assert_eq!(cancelled.body["status"], "CANCELLED", "{}", cancelled.body);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn reporting_received_materials_over_http(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let keeper = http
+        .signed_in(&[
+            codes::GOODS_RECEIPT_VIEW,
+            codes::GOODS_RECEIPT_CREATE,
+            codes::GOODS_RECEIPT_POST,
+            codes::STOCK_VIEW,
+            codes::LOT_UPDATE,
+        ])
+        .await;
+    let reader = http.signed_in(&[codes::GOODS_RECEIPT_VIEW]).await;
+    let kg: Uuid = sqlx::query_scalar("SELECT id FROM uoms WHERE code = 'KG'")
+        .fetch_one(&http.pool)
+        .await
+        .unwrap();
+    let item = insert_id(
+        &http.pool,
+        "INSERT INTO items (code, name, item_type, base_uom_id, is_lot_managed, requires_qc, \
+         is_stock_tracked) VALUES ('GLY', 'Glycerin', 'RAW_MATERIAL', $1, TRUE, TRUE, TRUE) \
+         RETURNING id",
+        kg,
+    )
+    .await;
+    let vendor: Uuid = sqlx::query_scalar(
+        "INSERT INTO vendors (code, name) VALUES ('V1', 'Jebsen & Jessen VN') RETURNING id",
+    )
+    .fetch_one(&http.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO vendor_items (vendor_id, item_id) VALUES ($1, $2)")
+        .bind(vendor)
+        .bind(item)
+        .execute(&http.pool)
+        .await
+        .unwrap();
+    let location: Uuid =
+        sqlx::query_scalar("INSERT INTO locations (code, name) VALUES ('K1', 'K1') RETURNING id")
+            .fetch_one(&http.pool)
+            .await
+            .unwrap();
+    let zone = insert_id(
+        &http.pool,
+        "INSERT INTO warehouse_zones (location_id, code, name, zone_type) \
+         VALUES ($1, 'NL', 'NL', 'RAW_MATERIAL') RETURNING id",
+        location,
+    )
+    .await;
+    let bin = insert_id(
+        &http.pool,
+        "INSERT INTO storage_bins (zone_id, code, name, bin_type) \
+         VALUES ($1, 'TT', 'TT', 'TEMPORARY') RETURNING id",
+        zone,
+    )
+    .await;
+
+    let report = "/api/v1/reports/material-receipts";
+    let month = format!("{report}?month=2026-11");
+    let empty = http.get(&month, &reader).await;
+    assert_eq!(empty.status, StatusCode::OK, "{}", empty.body);
+    assert_eq!(empty.body["rows"], json!([]));
+    for kind in ["docx", "xlsx"] {
+        let res = http
+            .get(&format!("{report}/{kind}?month=2026-11"), &reader)
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let message = res.body["error"].as_str().unwrap();
+        assert!(message.contains("11/2026"), "{message}");
+    }
+    for bad in ["", "?month=2026-13", "?month=2026-11&q=1"] {
+        let res = http.get(&format!("{report}{bad}"), &reader).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{bad}: {}", res.body);
+    }
+
+    let receive = async |coa_name: Value| {
+        let draft = created(
+            &http,
+            "/api/v1/goods-receipts",
+            &keeper,
+            json!({
+                "source_type": "DIRECT", "vendor_id": vendor,
+                "received_at": "2026-11-02T03:00:00Z",
+                "invoice_no": "HD-1", "invoice_date": "2026-11-02",
+                "lines": [{
+                    "item_id": item, "uom_id": kg, "received_qty": "190.5",
+                    "storage_bin_id": bin, "unit_cost": "1000",
+                    "new_vendor_lot": {
+                        "vendor_lot_code": "13600429", "coa_name": coa_name,
+                        "manufacturer": "Giga <Fine>", "expiry_date": "2031-03",
+                    },
+                }],
+            }),
+        )
+        .await;
+        let path = format!(
+            "/api/v1/goods-receipts/{}/post",
+            draft["id"].as_str().unwrap()
+        );
+        acted(&http, &path, &keeper, None).await
+    };
+    let receipt = receive(json!("  Ziga White  ")).await;
+    receive(json!("Tên khác")).await;
+
+    let found = http.get(&month, &reader).await;
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(found.body["month"], "2026-11");
+    let rows = found.body["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r["name"] == "Ziga White"));
+    let row = &rows[0];
+    let lot_id = row["vendor_lot_id"].as_str().unwrap().to_owned();
+    assert_eq!(row["line_no"], 1);
+    assert_eq!(row["receipt"]["id"], receipt["id"]);
+    assert_eq!(row["receipt"]["gr_number"], receipt["gr_number"]);
+    assert_eq!(row["received_on"], "2026-11-02");
+    assert_eq!(row["name_source"], "COA");
+    assert_eq!(row["item"]["code"], "GLY");
+    assert!(row["lot"]["lot_code"].is_string());
+    assert_eq!(row["vendor_name"], "Jebsen & Jessen VN");
+    assert_eq!(row["manufacturer"], "Giga <Fine>");
+    assert_eq!(row["uom_code"], "KG");
+    assert_eq!(row["vendor_lot_code"], "13600429");
+    assert_eq!(row["expiry_date"], "2031-03");
+    assert_eq!(row["qty"], "190.5");
+    assert_eq!(row["qc_result"], Value::Null);
+
+    let signers = format!("{report}/signers");
+    let blank = json!([
+        { "position": 1, "title": "Kế Toán", "name": "" },
+        { "position": 2, "title": "Bộ Phận Kho", "name": "" },
+        { "position": 3, "title": "P.Chất lượng", "name": "" },
+        { "position": 4, "title": "Giám Đốc", "name": "" },
+    ]);
+    assert_eq!(found.body["signers"], blank);
+    assert_eq!(
+        http.get(&signers, &reader).await.body,
+        json!({ "signers": blank, "updated_by": null, "updated_at": null })
+    );
+    let names = json!({ "names": ["Nguyễn Văn A", "", "  Lê   C ", "Phạm D"] });
+    let put = async |cookie: &str, body: Value| {
+        http.send(Method::PUT, &signers, cookie, Some(body)).await
+    };
+    assert_eq!(
+        put(&reader, names.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    for bad in [
+        json!({ "names": ["A", "B", "C"] }),
+        json!({ "names": ["A", "B", "C", "D", "E"] }),
+        json!({ "names": ["A", "B", "C", "D".repeat(101)] }),
+    ] {
+        assert_eq!(
+            put(&keeper, bad).await.status,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let saved = put(&keeper, names).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(
+        saved.body["signers"],
+        json!([
+            { "position": 1, "title": "Kế Toán", "name": "Nguyễn Văn A" },
+            { "position": 2, "title": "Bộ Phận Kho", "name": "" },
+            { "position": 3, "title": "P.Chất lượng", "name": "Lê C" },
+            { "position": 4, "title": "Giám Đốc", "name": "Phạm D" },
+        ])
+    );
+    assert!(saved.body["updated_by"]["id"].is_string() && saved.body["updated_at"].is_string());
+    assert_eq!(http.get(&signers, &reader).await.body, saved.body);
+
+    let word = http
+        .get(&format!("{report}/docx?month=2026-11"), &reader)
+        .await;
+    assert_eq!(word.status, StatusCode::OK, "{}", word.body);
+    assert_eq!(
+        word.header(header::CONTENT_TYPE),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    let disposition = word.header(header::CONTENT_DISPOSITION);
+    assert!(
+        disposition.starts_with("attachment")
+            && disposition.contains("bang-kiem-nhap-nguyen-lieu_2026-11.docx"),
+        "{disposition}"
+    );
+    let mut document = String::new();
+    ZipArchive::new(Cursor::new(&word.bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut document)
+        .unwrap();
+    for text in [
+        "Ziga White",
+        "Jebsen &amp; Jessen VN",
+        "Giga &lt;Fine&gt;",
+        "03/2031",
+        "190,5",
+        "11/2026",
+        "Nguyễn Văn A",
+        "P.Chất lượng",
+    ] {
+        assert!(document.contains(text), "{text}");
+    }
+    let path = format!("{report}/xlsx?month=2026-11");
+    let file = exported(&http, &path, &reader).await;
+    let sheet = "Kiểm nhập nguyên liệu";
+    assert_eq!(
+        sheet_column(&file, sheet, "Tên nguyên liệu"),
+        ["Ziga White"; 2]
+    );
+    assert_eq!(sheet_column(&file, sheet, "Số lượng"), ["190.5"; 2]);
+
+    let suggest =
+        format!("/api/v1/vendor-lots/coa-name-suggestion?item_id={item}&vendor_id={vendor}");
+    assert_eq!(
+        http.get(&suggest, &reader).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        http.get(&suggest, &keeper).await.body,
+        json!({ "coa_name": "Ziga White" })
+    );
+    let lot = format!("/api/v1/vendor-lots/{lot_id}");
+    let patch = async |body: Value| {
+        let res = http.send(Method::PATCH, &lot, &keeper, Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        res.body["coa_name"].clone()
+    };
+    assert_eq!(patch(json!({ "notes": "x" })).await, "Ziga White");
+    assert_eq!(patch(json!({ "coa_name": "Ziga VC" })).await, "Ziga VC");
+    assert_eq!(patch(json!({ "coa_name": "" })).await, Value::Null);
+    assert_eq!(http.get(&lot, &keeper).await.body["coa_name"], Value::Null);
+    assert_eq!(
+        http.get(&suggest, &keeper).await.body,
+        json!({ "coa_name": null })
+    );
+    let found = http.get(&month, &reader).await;
+    assert_eq!(found.body["rows"][0]["name"], "Glycerin");
+    assert_eq!(found.body["rows"][0]["name_source"], "ITEM");
 }

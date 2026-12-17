@@ -163,6 +163,12 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         ID,
         number!("vendor_lot_code"),
     ),
+    table(
+        "report_signers",
+        "Người ký báo cáo",
+        &["report", "position"],
+        &[LabelPart::Prefixed("vị trí ", "position")],
+    ),
     table("customers", "Khách hàng", ID, CODE_NAME),
     table(
         "customer_addresses",
@@ -470,6 +476,7 @@ mod tests {
             "customer_return_lines",
             "vendor_payments",
             "vendor_payment_allocations",
+            "report_signers",
         ] {
             assert!(audit_table(name).is_some(), "{name}");
         }

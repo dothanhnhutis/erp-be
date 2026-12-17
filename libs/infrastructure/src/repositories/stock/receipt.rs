@@ -1034,7 +1034,8 @@ fn unit_rejection(r: UnitRejection) -> GrLineRejection {
 }
 
 const FIND_VENDOR_LOT: &str = r#"
-    SELECT id, manufacturer, mfg_date, mfg_date_precision, expiry_date, expiry_date_precision
+    SELECT id, manufacturer, mfg_date, mfg_date_precision, expiry_date, expiry_date_precision,
+           coa_name
     FROM vendor_lots
     WHERE item_id = $1 AND vendor_id IS NOT DISTINCT FROM $2 AND vendor_lot_code = $3
 "#;
@@ -1046,6 +1047,7 @@ type VendorLotRow = (
     Option<NaiveDate>,
     Option<String>,
     Option<NaiveDate>,
+    Option<String>,
     Option<String>,
 );
 
@@ -1074,19 +1076,28 @@ async fn resolve_vendor_lot(
             .await
             .map_err(map_sqlx_error)?;
         if let Some(row) = existing {
-            return Ok(if matches(&row)? {
-                Ok(row.0)
-            } else {
-                Err(GrLineRejection::VendorLotConflict)
-            });
+            if !matches(&row)? {
+                return Ok(Err(GrLineRejection::VendorLotConflict));
+            }
+            if row.6.is_none() && lot.coa_name.is_some() {
+                sqlx::query(
+                    "UPDATE vendor_lots SET coa_name = $2 WHERE id = $1 AND coa_name IS NULL",
+                )
+                .bind(row.0)
+                .bind(&lot.coa_name)
+                .execute(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+            }
+            return Ok(Ok(row.0));
         }
         if attempt == 1 {
             break;
         }
         let created: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO vendor_lots (item_id, vendor_id, vendor_lot_code, manufacturer, \
-             mfg_date, mfg_date_precision, expiry_date, expiry_date_precision) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             mfg_date, mfg_date_precision, expiry_date, expiry_date_precision, coa_name) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT ON CONSTRAINT uq_vendor_lots_item_vendor_code DO NOTHING RETURNING id",
         )
         .bind(item_id)
@@ -1097,6 +1108,7 @@ async fn resolve_vendor_lot(
         .bind(lot.mfg.map(|d| d.precision().as_str()))
         .bind(lot.expiry.map(|d| d.date()))
         .bind(lot.expiry.map(|d| d.precision().as_str()))
+        .bind(&lot.coa_name)
         .fetch_optional(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;

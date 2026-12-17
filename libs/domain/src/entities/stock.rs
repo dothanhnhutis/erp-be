@@ -472,6 +472,7 @@ pub struct VendorLotRecord {
     pub item: ItemRef,
     pub vendor: Option<VendorRef>,
     pub vendor_lot_code: String,
+    pub coa_name: Option<String>,
     pub manufacturer: Option<String>,
     pub mfg: Option<PartialDate>,
     pub expiry: Option<PartialDate>,

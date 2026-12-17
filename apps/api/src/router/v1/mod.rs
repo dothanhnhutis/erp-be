@@ -49,6 +49,10 @@ where
         .nest("/sales-orders", sales::create_sales_order_routes())
         .nest("/customer-returns", sales::create_customer_return_routes())
         .nest("/stock", stock::create_stock_routes())
+        .nest(
+            "/reports/material-receipts",
+            stock::create_material_receipt_routes(),
+        )
         .nest("/lots", stock::create_lot_routes(state.clone()))
         .nest(
             "/vendor-lots",

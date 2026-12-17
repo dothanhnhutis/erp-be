@@ -50,7 +50,7 @@ const VENDOR_LOT_FROM: &str = "FROM vendor_lots vl \
 
 static SELECT_VENDOR_LOTS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT vl.id, vl.vendor_lot_code, vl.manufacturer, vl.mfg_date, vl.mfg_date_precision, \
+        "SELECT vl.id, vl.vendor_lot_code, vl.coa_name, vl.manufacturer, vl.mfg_date, vl.mfg_date_precision, \
          vl.expiry_date, vl.expiry_date_precision, vl.notes, vl.created_at, vl.updated_at, \
          COALESCE(vl.expiry_date <= {TODAY_VN}, FALSE) AS is_expired, \
          (SELECT count(*) FROM lots x WHERE x.vendor_lot_id = vl.id) AS lot_count, \
@@ -78,14 +78,28 @@ const UPDATE_VENDOR_LOT: &str = r#"
         mfg_date_precision = CASE WHEN $5::BOOLEAN THEN $7::VARCHAR ELSE mfg_date_precision END,
         expiry_date = CASE WHEN $8::BOOLEAN THEN $9::DATE ELSE expiry_date END,
         expiry_date_precision = CASE WHEN $8::BOOLEAN THEN $10::VARCHAR ELSE expiry_date_precision END,
-        notes = CASE WHEN $11::BOOLEAN THEN $12::TEXT ELSE notes END
+        notes = CASE WHEN $11::BOOLEAN THEN $12::TEXT ELSE notes END,
+        coa_name = CASE WHEN $13::BOOLEAN THEN $14::VARCHAR ELSE coa_name END
     WHERE id = $1
+"#;
+
+const SUGGEST_COA_NAME: &str = r#"
+    SELECT COALESCE(
+        (
+            SELECT coa_name FROM vendor_lots
+            WHERE item_id = $1 AND vendor_id IS NOT DISTINCT FROM $2 AND coa_name IS NOT NULL
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+        ),
+        (SELECT vendor_item_name FROM vendor_items WHERE item_id = $1 AND vendor_id = $2)
+    )
 "#;
 
 #[derive(sqlx::FromRow)]
 struct VendorLotRow {
     id: Uuid,
     vendor_lot_code: String,
+    coa_name: Option<String>,
     manufacturer: Option<String>,
     mfg_date: Option<NaiveDate>,
     mfg_date_precision: Option<String>,
@@ -159,6 +173,7 @@ impl TryFrom<VendorLotRow> for VendorLotRecord {
                 r.vendor_is_active,
             ),
             vendor_lot_code: r.vendor_lot_code,
+            coa_name: r.coa_name,
             manufacturer: r.manufacturer,
             mfg: partial_date(r.mfg_date, r.mfg_date_precision.as_deref())?,
             expiry: partial_date(r.expiry_date, r.expiry_date_precision.as_deref())?,
@@ -178,7 +193,13 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &VendorLotFilter) {
         push_contains_any(
             &mut cond,
             qb,
-            &["vl.vendor_lot_code", "vl.manufacturer", "i.code", "i.name"],
+            &[
+                "vl.vendor_lot_code",
+                "vl.coa_name",
+                "vl.manufacturer",
+                "i.code",
+                "i.name",
+            ],
             q,
         );
     }
@@ -329,6 +350,19 @@ impl VendorLotRepo for PgVendorLotRepo {
         fetch(&mut conn, id).await
     }
 
+    async fn suggest_coa_name(
+        &self,
+        item_id: Uuid,
+        vendor_id: Option<Uuid>,
+    ) -> Result<Option<String>, RepoError> {
+        sqlx::query_scalar(SUGGEST_COA_NAME)
+            .bind(item_id)
+            .bind(vendor_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_error)
+    }
+
     async fn create(
         &self,
         lot: NewVendorLot,
@@ -374,8 +408,8 @@ impl VendorLotRepo for PgVendorLotRepo {
 
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO vendor_lots (item_id, vendor_id, vendor_lot_code, manufacturer, \
-             mfg_date, mfg_date_precision, expiry_date, expiry_date_precision, notes) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+             mfg_date, mfg_date_precision, expiry_date, expiry_date_precision, notes, coa_name) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
         )
         .bind(lot.item_id)
         .bind(lot.vendor_id)
@@ -386,6 +420,7 @@ impl VendorLotRepo for PgVendorLotRepo {
         .bind(lot.expiry.map(|d| d.date()))
         .bind(lot.expiry.map(|d| d.precision().as_str()))
         .bind(&lot.notes)
+        .bind(&lot.coa_name)
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
@@ -414,6 +449,7 @@ impl VendorLotRepo for PgVendorLotRepo {
         let (mfg_set, mfg) = change(patch.mfg);
         let (expiry_set, expiry) = change(patch.expiry);
         let (notes_set, notes) = change(patch.notes);
+        let (coa_name_set, coa_name) = change(patch.coa_name);
         sqlx::query(UPDATE_VENDOR_LOT)
             .bind(id)
             .bind(&patch.vendor_lot_code)
@@ -427,6 +463,8 @@ impl VendorLotRepo for PgVendorLotRepo {
             .bind(expiry.map(|d| d.precision().as_str()))
             .bind(notes_set)
             .bind(&notes)
+            .bind(coa_name_set)
+            .bind(&coa_name)
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;

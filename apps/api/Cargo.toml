@@ -38,3 +38,4 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 tower.workspace = true
 calamine.workspace = true
+zip.workspace = true

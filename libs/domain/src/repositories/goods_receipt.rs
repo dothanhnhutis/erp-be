@@ -58,6 +58,7 @@ pub struct GoodsReceiptFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewReceiptVendorLot {
     pub vendor_lot_code: String,
+    pub coa_name: Option<String>,
     pub manufacturer: Option<String>,
     pub mfg: Option<PartialDate>,
     pub expiry: Option<PartialDate>,

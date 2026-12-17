@@ -7,6 +7,7 @@ pub mod lot;
 pub mod lot_cost;
 pub mod lot_reevaluation;
 pub(crate) mod market_lot;
+pub mod material_receipt;
 pub mod opening;
 pub mod package;
 pub mod period;

@@ -31,6 +31,7 @@ use application::services::{
         issue::StockIssueService,
         lot::LotService,
         lot_reevaluation::LotReevaluationService,
+        material_receipt::MaterialReceiptService,
         opening::StockOpeningService,
         package::PackageService,
         period::InventoryPeriodService,
@@ -72,8 +73,9 @@ use infrastructure::{
         stock::{
             adjustment::PgStockAdjustmentRepo, alert::PgStockAlertRepo, count::PgStockCountRepo,
             issue::PgStockIssueRepo, lot::PgLotRepo, lot_cost::PgLotCostRepo,
-            opening::PgStockOpeningRepo, package::PgPackageRepo, period::PgInventoryPeriodRepo,
-            query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
+            material_receipt::PgMaterialReceiptRepo, opening::PgStockOpeningRepo,
+            package::PgPackageRepo, period::PgInventoryPeriodRepo, query::PgStockQueryRepo,
+            receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
             vendor_lot::PgVendorLotRepo,
         },
         user_repo::PgUserRepo,
@@ -139,6 +141,7 @@ pub struct AppState {
     pub bom_service: Arc<BomService<PgBomRepo>>,
     pub production_order_service: Arc<ProductionOrderService<PgProductionOrderRepo>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
+    pub material_receipt_service: Arc<MaterialReceiptService<PgMaterialReceiptRepo>>,
     pub audit_log_service: Arc<AuditLogService<PgAuditLogRepo>>,
     pub notification_service: Arc<NotificationSvc>,
     pub notification_hub: NotificationHub,
@@ -299,6 +302,9 @@ impl AppState {
             PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
             S3Storage::new(&config.storage),
         ));
+        let material_receipt_service = Arc::new(MaterialReceiptService::new(
+            PgMaterialReceiptRepo::new(pg_pool.clone()),
+        ));
         let audit_log_service =
             Arc::new(AuditLogService::new(PgAuditLogRepo::new(pg_pool.clone())));
         let notification_service = Arc::new(NotificationService::new(
@@ -349,6 +355,7 @@ impl AppState {
             bom_service,
             production_order_service,
             goods_receipt_service,
+            material_receipt_service,
             audit_log_service,
             notification_service,
             notification_hub,

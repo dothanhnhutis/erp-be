@@ -466,6 +466,7 @@ impl Fx {
             item_id: item,
             vendor_id: vendor,
             vendor_lot_code: code.into(),
+            coa_name: None,
             manufacturer: None,
             mfg: None,
             expiry: None,
@@ -928,6 +929,59 @@ async fn lots_show_stock_source_and_guard_vendor_lot_changes(pool: PgPool) {
         .await,
         1
     );
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn coa_name_is_saved_cleared_and_suggested(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let repo = PgVendorLotRepo::new(fx.pool.clone());
+    let create = async |vendor, code: &str, coa_name: Option<&str>| {
+        let lot = NewVendorLot {
+            coa_name: coa_name.map(Into::into),
+            ..fx.vendor_lot(fx.gly, vendor, code)
+        };
+        done(repo.create(lot, "test").await.unwrap())
+    };
+    let suggest = async |vendor| repo.suggest_coa_name(fx.gly, vendor).await.unwrap();
+
+    assert_eq!(suggest(Some(fx.v1)).await, None);
+    sqlx::query(
+        "UPDATE vendor_items SET vendor_item_name = 'Tên NCC gọi' \
+         WHERE vendor_id = $1 AND item_id = $2",
+    )
+    .bind(fx.v1)
+    .bind(fx.gly)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(suggest(Some(fx.v1)).await.as_deref(), Some("Tên NCC gọi"));
+
+    let old = create(Some(fx.v1), "T-1", Some("Glycerine USP")).await;
+    assert_eq!(old.coa_name.as_deref(), Some("Glycerine USP"));
+    let latest = create(Some(fx.v1), "T-2", Some("Glycerine 99%")).await;
+    create(Some(fx.v1), "T-3", None).await;
+    assert_eq!(suggest(Some(fx.v1)).await.as_deref(), Some("Glycerine 99%"));
+    assert_eq!(suggest(None).await, None);
+    create(None, "T-4", Some("Glycerine không rõ NCC")).await;
+    assert_eq!(
+        suggest(None).await.as_deref(),
+        Some("Glycerine không rõ NCC")
+    );
+
+    let patch = async |coa_name| {
+        let patch = VendorLotPatch {
+            coa_name,
+            ..Default::default()
+        };
+        done(repo.update(latest.id, patch, "test").await.unwrap()).coa_name
+    };
+    assert_eq!(patch(None).await.as_deref(), Some("Glycerine 99%"));
+    assert_eq!(
+        patch(Some(Some("Glycerine 99,5%".into()))).await.as_deref(),
+        Some("Glycerine 99,5%")
+    );
+    assert_eq!(patch(Some(None)).await, None);
+    assert_eq!(suggest(Some(fx.v1)).await.as_deref(), Some("Glycerine USP"));
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]

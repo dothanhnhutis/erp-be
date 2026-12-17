@@ -308,11 +308,25 @@ pub struct MarketLotCodeRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+pub struct CoaNameSuggestionQuery {
+    pub item_id: Uuid,
+    pub vendor_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CoaNameSuggestionResponse {
+    pub coa_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateVendorLotRequest {
     pub item_id: Uuid,
     pub vendor_id: Option<Uuid>,
     #[validate(length(max = 100, message = "Số lô NCC tối đa 100 ký tự"))]
     pub vendor_lot_code: String,
+    #[validate(length(max = 255, message = "Tên trên COA tối đa 255 ký tự"))]
+    pub coa_name: Option<String>,
     #[validate(length(max = 255, message = "Tên nhà sản xuất tối đa 255 ký tự"))]
     pub manufacturer: Option<String>,
     pub mfg_date: Option<PartialDate>,
@@ -326,6 +340,8 @@ pub struct CreateVendorLotRequest {
 pub struct UpdateVendorLotRequest {
     #[validate(length(max = 100, message = "Số lô NCC tối đa 100 ký tự"))]
     pub vendor_lot_code: Option<String>,
+    #[validate(length(max = 255, message = "Tên trên COA tối đa 255 ký tự"))]
+    pub coa_name: Option<String>,
     #[validate(length(max = 255, message = "Tên nhà sản xuất tối đa 255 ký tự"))]
     pub manufacturer: Option<String>,
     #[serde(default, deserialize_with = "nullable")]
@@ -801,6 +817,7 @@ pub struct VendorLotResponse {
     pub item: ItemRefResponse,
     pub vendor: Option<VendorRefResponse>,
     pub vendor_lot_code: String,
+    pub coa_name: Option<String>,
     pub manufacturer: Option<String>,
     pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
@@ -821,6 +838,7 @@ impl From<VendorLotRecord> for VendorLotResponse {
             item: v.item.into(),
             vendor: v.vendor.map(Into::into),
             vendor_lot_code: v.vendor_lot_code,
+            coa_name: v.coa_name,
             manufacturer: v.manufacturer,
             mfg_date: v.mfg,
             expiry_date: v.expiry,

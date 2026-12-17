@@ -9,6 +9,7 @@ pub mod item;
 pub mod item_file;
 pub mod lot_cost;
 pub mod lot_trace;
+pub mod material_receipt;
 pub mod notification;
 pub mod package;
 pub mod password_token;

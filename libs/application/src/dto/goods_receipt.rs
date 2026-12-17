@@ -75,6 +75,8 @@ impl GoodsReceiptListQuery {
 pub struct NewVendorLotRequest {
     #[validate(length(max = 100, message = "Số lô NCC tối đa 100 ký tự"))]
     pub vendor_lot_code: String,
+    #[validate(length(max = 255, message = "Tên trên COA tối đa 255 ký tự"))]
+    pub coa_name: Option<String>,
     #[validate(length(max = 255, message = "Tên nhà sản xuất tối đa 255 ký tự"))]
     pub manufacturer: Option<String>,
     pub mfg_date: Option<PartialDate>,

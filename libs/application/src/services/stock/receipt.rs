@@ -319,6 +319,7 @@ fn new_vendor_lot(req: NewVendorLotRequest) -> Result<NewReceiptVendorLot, AppEr
             VENDOR_LOT_CODE_MAX_CHARS,
             VENDOR_LOT_CODE_REQUIRED,
         )?,
+        coa_name: req.coa_name.as_deref().and_then(normalize_optional_text),
         manufacturer: req
             .manufacturer
             .as_deref()

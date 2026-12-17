@@ -542,6 +542,7 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
                 invoice_qty: Some(dec("60")),
                 vendor_lot: Some(Some(VendorLotInput::New(NewReceiptVendorLot {
                     vendor_lot_code: "NCC-01".into(),
+                    coa_name: None,
                     manufacturer: None,
                     mfg: None,
                     expiry: Some(expiry),
@@ -876,6 +877,7 @@ async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
         let mut l = fx.direct(fx.gly, fx.kg, "1", fx.tt, "1");
         l.vendor_lot = Some(VendorLotInput::New(NewReceiptVendorLot {
             vendor_lot_code: code.into(),
+            coa_name: None,
             manufacturer: manufacturer.map(Into::into),
             mfg: None,
             expiry: expiry.map(|e| PartialDate::parse(e).unwrap()),
@@ -930,6 +932,51 @@ async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
         rejected(fx.create(direct(vec![wrong_item])).await),
         [(1, GrLineRejection::VendorLotNotFound)]
     );
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn coa_name_on_a_line_only_fills_a_vendor_lot_without_one(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let receive = async |code: &str, coa_name: Option<&str>| {
+        let mut line = fx.direct(fx.gly, fx.kg, "1", fx.tt, "1");
+        line.vendor_lot = Some(VendorLotInput::New(NewReceiptVendorLot {
+            vendor_lot_code: code.into(),
+            coa_name: coa_name.map(Into::into),
+            manufacturer: None,
+            mfg: None,
+            expiry: None,
+        }));
+        let d = fx
+            .draft(NewGoodsReceipt {
+                lines: vec![line],
+                ..fx.header(GrSourceType::Direct, Some(fx.v1))
+            })
+            .await;
+        let lot = d.lines[0].vendor_lot.as_ref().unwrap().id;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT coa_name FROM vendor_lots WHERE id = $1")
+                .bind(lot)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        (lot, stored)
+    };
+
+    let (lot, name) = receive("B-1", None).await;
+    assert_eq!(name, None);
+    assert_eq!(
+        receive("B-1", Some("Glycerine USP")).await,
+        (lot, Some("Glycerine USP".into()))
+    );
+    for later in [Some("Glycerin khác"), None] {
+        assert_eq!(
+            receive("B-1", later).await,
+            (lot, Some("Glycerine USP".into()))
+        );
+    }
+    let (other, name) = receive("B-2", Some("Glycerine 99%")).await;
+    assert_ne!(other, lot);
+    assert_eq!(name.as_deref(), Some("Glycerine 99%"));
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]

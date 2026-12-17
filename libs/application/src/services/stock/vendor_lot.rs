@@ -15,8 +15,9 @@ use crate::{
         item_file::DocumentDownloadResponse,
         pagination::Page,
         stock::{
-            CreateVendorLotRequest, UpdateVendorLotRequest, VENDOR_LOT_CODE_MAX_CHARS,
-            VendorLotListQuery, VendorLotResponse,
+            CoaNameSuggestionQuery, CoaNameSuggestionResponse, CreateVendorLotRequest,
+            UpdateVendorLotRequest, VENDOR_LOT_CODE_MAX_CHARS, VendorLotListQuery,
+            VendorLotResponse,
         },
     },
     errors::AppError,
@@ -89,6 +90,19 @@ where
             .ok_or_else(|| AppError::NotFound(VENDOR_LOT_NOT_FOUND.into()))
     }
 
+    pub async fn suggest_coa_name(
+        &self,
+        _granted: Granted<StockView>,
+        query: CoaNameSuggestionQuery,
+    ) -> Result<CoaNameSuggestionResponse, AppError> {
+        Ok(CoaNameSuggestionResponse {
+            coa_name: self
+                .repo
+                .suggest_coa_name(query.item_id, query.vendor_id)
+                .await?,
+        })
+    }
+
     pub async fn create(
         &self,
         _granted: Granted<LotUpdate>,
@@ -108,6 +122,7 @@ where
                 VENDOR_LOT_CODE_MAX_CHARS,
                 VENDOR_LOT_CODE_REQUIRED,
             )?,
+            coa_name: req.coa_name.as_deref().and_then(normalize_optional_text),
             manufacturer: req
                 .manufacturer
                 .as_deref()
@@ -135,6 +150,7 @@ where
                 .as_deref()
                 .map(|c| normalize_name(c, VENDOR_LOT_CODE_MAX_CHARS, VENDOR_LOT_CODE_REQUIRED))
                 .transpose()?,
+            coa_name: req.coa_name.as_deref().map(normalize_optional_text),
             manufacturer: req.manufacturer.as_deref().map(normalize_optional_text),
             mfg: req.mfg_date,
             expiry: req.expiry_date,
