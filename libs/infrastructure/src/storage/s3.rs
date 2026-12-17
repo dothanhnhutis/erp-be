@@ -168,6 +168,23 @@ impl ObjectStorage for S3Storage {
         Ok(())
     }
 
+    async fn get_private(&self, key: &str) -> Result<Vec<u8>, StorageError> {
+        let object = self
+            .client
+            .get_object()
+            .bucket(&self.private_bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|e| storage_error("đọc file", e))?;
+        let body = object
+            .body
+            .collect()
+            .await
+            .map_err(|e| storage_error("đọc nội dung file", e))?;
+        Ok(body.to_vec())
+    }
+
     async fn delete_private(&self, keys: &[String]) -> Result<(), StorageError> {
         self.delete_objects(&self.private_bucket, keys).await
     }

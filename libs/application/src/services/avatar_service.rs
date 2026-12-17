@@ -194,6 +194,9 @@ mod tests {
         ) -> Result<(), StorageError> {
             unreachable!("avatar không dùng bucket private")
         }
+        async fn get_private(&self, _: &str) -> Result<Vec<u8>, StorageError> {
+            unreachable!()
+        }
         async fn delete_private(&self, _: &[String]) -> Result<(), StorageError> {
             unreachable!("avatar không dùng bucket private")
         }

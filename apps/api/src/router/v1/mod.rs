@@ -77,7 +77,7 @@ where
         .nest("/boms", production::create_bom_routes())
         .nest(
             "/production-orders",
-            production::create_production_order_routes(),
+            production::create_production_order_routes(state.clone()),
         )
         .nest("/audit-logs", audit_log::create_audit_log_routes())
         .nest("/notifications", notification::create_notification_routes())

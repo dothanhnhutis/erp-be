@@ -92,6 +92,15 @@ pub mod policy {
         }],
     };
 
+    pub static DOSSIER_DOWNLOAD: RoutePolicy = RoutePolicy {
+        name: "dossier_download",
+        rules: &[Rule {
+            scope: User,
+            limit: 30,
+            window_secs: 60 * 60,
+        }],
+    };
+
     pub static INVOICE_FILE_UPLOAD: RoutePolicy = RoutePolicy {
         name: "invoice_file_upload",
         rules: &[Rule {

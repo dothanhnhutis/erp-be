@@ -55,12 +55,7 @@ const FORWARD_LINKS: &str = r#"
     ORDER BY c.lot_id, c.order_id
 "#;
 
-const BACKWARD_LINKS: &str = r#"
-    WITH o AS (
-        SELECT l.id AS output_lot_id, l.production_order_id AS order_id
-        FROM lots l
-        WHERE l.id = ANY($1) AND l.production_order_id IS NOT NULL
-    ),
+pub(crate) const CONSUMED_BY_ORDERS: &str = r#"
     c AS (
         SELECT m.lot_id, gi.production_order_id AS order_id, m.qty_base
         FROM stock_issues gi
@@ -74,13 +69,26 @@ const BACKWARD_LINKS: &str = r#"
         JOIN inventory_movements m ON m.production_return_line_id = rl.id
         WHERE rt.production_order_id IN (SELECT order_id FROM o)
     )
+"#;
+
+static BACKWARD_LINKS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"
+    WITH o AS (
+        SELECT l.id AS output_lot_id, l.production_order_id AS order_id
+        FROM lots l
+        WHERE l.id = ANY($1) AND l.production_order_id IS NOT NULL
+    ),
+    {CONSUMED_BY_ORDERS}
     SELECT c.lot_id AS input_lot_id, c.order_id, o.output_lot_id,
            -sum(c.qty_base) AS qty_base
     FROM c JOIN o ON o.order_id = c.order_id
     GROUP BY c.lot_id, c.order_id, o.output_lot_id
     HAVING sum(c.qty_base) < 0
     ORDER BY o.output_lot_id, c.order_id, c.lot_id
-"#;
+"#
+    )
+});
 
 const LOT_ORDERS: &str = "SELECT id, production_order_id FROM lots WHERE id = ANY($1) AND production_order_id IS NOT NULL";
 
@@ -185,7 +193,7 @@ async fn links(
 ) -> Result<Vec<TraceLink>, RepoError> {
     let sql = match direction {
         TraceDirection::Forward => FORWARD_LINKS,
-        TraceDirection::Backward => BACKWARD_LINKS,
+        TraceDirection::Backward => BACKWARD_LINKS.as_str(),
     };
     let rows: Vec<LinkRow> = sqlx::query_as(sql)
         .bind(frontier)

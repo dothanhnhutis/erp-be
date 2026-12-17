@@ -983,6 +983,9 @@ mod tests {
             self.put.lock().unwrap().push(key.to_owned());
             Ok(())
         }
+        async fn get_private(&self, _: &str) -> Result<Vec<u8>, StorageError> {
+            unreachable!()
+        }
         async fn delete_private(&self, keys: &[String]) -> Result<(), StorageError> {
             self.deleted.lock().unwrap().extend(keys.iter().cloned());
             Ok(())
