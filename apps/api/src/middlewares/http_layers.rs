@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use application::excel::XLSX_MIME;
+use application::{excel::XLSX_MIME, services::production::dossier::ZIP_MIME};
 use axum::http::{HeaderName, HeaderValue, Method, header};
 use tower_http::{
     compression::{
@@ -54,12 +54,15 @@ pub fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     )
 }
 
-pub fn compression_layer()
--> CompressionLayer<And<And<DefaultPredicate, SizeAbove>, NotForContentType>> {
+type LargeEnough = And<DefaultPredicate, SizeAbove>;
+type NotPacked = And<And<LargeEnough, NotForContentType>, NotForContentType>;
+
+pub fn compression_layer() -> CompressionLayer<NotPacked> {
     CompressionLayer::new().compress_when(
         DefaultPredicate::new()
             .and(SizeAbove::new(MIN_COMPRESS_BYTES))
-            .and(NotForContentType::const_new(XLSX_MIME)),
+            .and(NotForContentType::const_new(XLSX_MIME))
+            .and(NotForContentType::const_new(ZIP_MIME)),
     )
 }
 

@@ -3,6 +3,7 @@ pub mod cached_session;
 pub mod currency;
 pub mod customer;
 pub mod customer_return;
+pub mod dossier;
 pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;

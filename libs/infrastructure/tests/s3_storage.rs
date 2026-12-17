@@ -56,6 +56,9 @@ async fn private_object_is_read_through_presigned_url_with_overridden_headers() 
         .await
         .unwrap();
 
+    assert_eq!(storage.get_private(&key).await.unwrap(), body);
+    assert!(storage.get_private("test/khong-co.pdf").await.is_err());
+
     let disposition =
         "inline; filename=\"MSDS.pdf\"; filename*=UTF-8''MSDS%20N%C6%B0%E1%BB%9Bc.pdf";
     let before = chrono::Utc::now();

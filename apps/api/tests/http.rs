@@ -9,6 +9,7 @@ use axum::{
     body::{Body, to_bytes},
     extract::connect_info::MockConnectInfo,
     http::{HeaderMap, Method, Request, StatusCode, header},
+    routing::get,
 };
 use calamine::{Data, Reader, Xlsx};
 use domain::permissions::codes;
@@ -59,8 +60,9 @@ struct Http {
     _stop: watch::Sender<bool>,
 }
 
-fn config() -> AppConfig {
+fn config(storage: &str) -> AppConfig {
     let redis = std::env::var("REDIS_URL").expect("cần REDIS_URL để chạy test HTTP");
+    let storage = storage.to_owned();
     AppConfig::from_lookup(&move |key| {
         let value = match key {
             "ACCESS_TOKEN_NAME" => "access_token",
@@ -68,7 +70,7 @@ fn config() -> AppConfig {
             "REFRESH_TOKEN_TTL_SECS" | "MAX_REFRESH_TOKEN_TTL_SECS" => "86400",
             "JWT_SECRET" => "khoa-chi-dung-trong-test-http-0123456789",
             "SESSION_CACHE_TTL_SECS" | "SESSION_DB_SYNC_SECS" => "60",
-            "STORAGE_ENDPOINT" | "STORAGE_PUBLIC_BASE_URL" => "http://localhost:9",
+            "STORAGE_ENDPOINT" | "STORAGE_PUBLIC_BASE_URL" => return Some(storage.clone()),
             "STORAGE_ACCESS_KEY_ID" | "STORAGE_SECRET_ACCESS_KEY" => "test",
             "STORAGE_PUBLIC_BUCKET" => "erp-public",
             "DATABASE_URL" => "postgres://khong-dung",
@@ -86,9 +88,13 @@ fn unique_peer() -> SocketAddr {
 
 impl Http {
     async fn new(pool: PgPool) -> Self {
+        Self::with_storage(pool, "http://localhost:9").await
+    }
+
+    async fn with_storage(pool: PgPool, storage: &str) -> Self {
         sync_system(&pool).await.unwrap();
         let (stop, rx) = watch::channel(false);
-        let state = AppState::with_pool(&config(), pool.clone(), rx).await;
+        let state = AppState::with_pool(&config(storage), pool.clone(), rx).await;
         let app = create_routes(state.clone())
             .with_state(state)
             .layer(MockConnectInfo(unique_peer()));
@@ -1302,4 +1308,185 @@ async fn reporting_received_materials_over_http(pool: PgPool) {
     let found = http.get(&month, &reader).await;
     assert_eq!(found.body["rows"][0]["name"], "Glycerin");
     assert_eq!(found.body["rows"][0]["name_source"], "ITEM");
+}
+
+async fn object_store() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/erp-private/hoa-don.pdf", get(async || "%PDF hoá đơn"))
+        .route("/erp-private/coa.pdf", get(async || "%PDF coa"));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}")
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn batch_dossier_is_downloaded_as_one_zip(pool: PgPool) {
+    let http = Http::with_storage(pool, &object_store().await).await;
+    http.user(&[]).await;
+    let order = Uuid::now_v7();
+    let mut tx = http.pool.begin().await.unwrap();
+    for statement in [
+        "SET LOCAL session_replication_role = replica",
+        "CREATE TEMP TABLE ref ON COMMIT DROP AS SELECT u.id AS usr, k.id AS kg, \
+             uuidv7() AS raw, uuidv7() AS semi, uuidv7() AS bom, uuidv7() AS vl, uuidv7() AS lot, \
+             uuidv7() AS gr, uuidv7() AS issue, uuidv7() AS line, uuidv7() AS bin \
+         FROM (SELECT id FROM users LIMIT 1) u, uoms k WHERE k.code = 'KG'",
+        "INSERT INTO items (id, code, name, item_type, base_uom_id) \
+         SELECT raw, 'NIA', 'Niacinamide', 'RAW_MATERIAL', kg FROM ref \
+         UNION ALL SELECT semi, 'BTP', 'Nền serum', 'SEMI_FINISHED', kg FROM ref",
+        "INSERT INTO files (original_name, mime_type, destination, file_name, path, size, \
+             uploaded_by) \
+         SELECT n, 'application/pdf', '', n, n, 8, usr \
+         FROM ref, unnest(ARRAY['coa.pdf', 'hoa-don.pdf', 'mat.pdf']) n",
+        "INSERT INTO vendor_lots (id, item_id, vendor_lot_code, coa_file_id) \
+         SELECT vl, raw, 'L-01', (SELECT id FROM files WHERE path = 'coa.pdf') FROM ref",
+        "INSERT INTO lots (id, lot_code, item_id, vendor_lot_id, unit_cost_vnd, received_at) \
+         SELECT lot, 'LOT1', raw, vl, 0, now() FROM ref",
+        "INSERT INTO goods_receipts (id, gr_number, source_type, seller_name, invoice_no, \
+             invoice_date, invoice_file_id, received_by, status, posted_at, posted_by) \
+         SELECT gr, 'GR2612-0001', 'DIRECT', 'Đại Dương Xanh', '0012', '2026-12-01', \
+                (SELECT id FROM files WHERE path = 'hoa-don.pdf'), usr, 'POSTED', now(), usr \
+         FROM ref",
+        "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, uom_name, \
+             conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id) \
+         SELECT gr, 1, raw, kg, 'KG', 'Kg', 1, 10, 10, bin, lot FROM ref",
+        "INSERT INTO boms (id, item_id, production_type, version, output_qty, uom_id, uom_code, \
+             uom_name, conversion_factor, effective_from, created_by) \
+         SELECT bom, semi, 'COMPOUNDING', 1, 1, kg, 'KG', 'Kg', 1, '2026-12-01', usr FROM ref",
+        "INSERT INTO production_orders (order_number, production_type, item_id, bom_id, \
+             batch_no, planned_qty, uom_id, uom_code, uom_name, conversion_factor, \
+             planned_start, planned_end, created_by) \
+         SELECT 'MO1', 'COMPOUNDING', semi, bom, 'ME-01', 1, kg, 'KG', 'Kg', 1, '2026-12-01', \
+                '2026-12-02', usr FROM ref",
+        "INSERT INTO stock_issues (id, issue_number, issue_type, production_order_id, status, \
+             posted_at, posted_by, created_by) \
+         SELECT issue, 'GI1', 'PRODUCTION', (SELECT id FROM production_orders), 'POSTED', \
+                now(), usr, usr FROM ref",
+        "INSERT INTO stock_issue_lines (id, issue_id, line_no, item_id, lot_id, storage_bin_id, \
+             uom_id, uom_code, uom_name, conversion_factor, qty, planned_qty) \
+         SELECT line, issue, 1, raw, lot, bin, kg, 'KG', 'Kg', 1, 2.5, 2.5 FROM ref",
+        "INSERT INTO inventory_movements (movement_type, item_id, lot_id, storage_bin_id, \
+             qty_base, unit_cost_vnd, value_vnd, issue_line_id, created_by) \
+         SELECT 'ISSUE', raw, lot, bin, -2.5, 0, 0, line, usr FROM ref",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::query("UPDATE production_orders SET id = $1")
+        .bind(order)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stock_issues SET production_order_id = $1")
+        .bind(order)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let path = format!("/api/v1/production-orders/{order}/dossier");
+    let zip_path = format!("{path}/download");
+    let maker = http.signed_in(&[codes::PRODUCTION_ORDER_VIEW]).await;
+    let viewer = http
+        .signed_in(&[codes::PRODUCTION_ORDER_VIEW, codes::STOCK_VIEW])
+        .await;
+    let buyer = http
+        .signed_in(&[
+            codes::PRODUCTION_ORDER_VIEW,
+            codes::STOCK_VIEW,
+            codes::GOODS_RECEIPT_VIEW,
+            codes::VENDOR_INVOICE_VIEW,
+        ])
+        .await;
+    let half = http
+        .signed_in(&[
+            codes::PRODUCTION_ORDER_VIEW,
+            codes::STOCK_VIEW,
+            codes::GOODS_RECEIPT_VIEW,
+        ])
+        .await;
+    assert_eq!(http.get(&path, "").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(http.get(&path, &maker).await.status, StatusCode::FORBIDDEN);
+    for cookie in [&viewer, &half] {
+        let refused = http.get(&zip_path, cookie).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    }
+
+    let shown = http.get(&path, &viewer).await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+    assert_eq!(shown.body["order"]["batch_no"], "ME-01");
+    assert_eq!(shown.body["file_count"], 2);
+    assert_eq!(shown.body["total_bytes"], 16);
+    assert_eq!(shown.body["missing_count"], 0);
+    let material = &shown.body["batches"][0]["materials"][0];
+    assert_eq!(material["qty_base"], "2.5");
+    assert_eq!(material["base_uom_code"], "KG");
+    assert_eq!(material["receipt"]["gr_number"], "GR2612-0001");
+    assert_eq!(material["vendor_lot"]["vendor_lot_code"], "L-01");
+    assert_eq!(material["produced_by_order_id"], Value::Null);
+    assert_eq!(
+        material["coa"],
+        json!({ "original_name": "coa.pdf", "size_bytes": 8 })
+    );
+    assert_eq!(material["invoices"][0]["source"], "GOODS_RECEIPT");
+    assert_eq!(material["invoices"][0]["number"], "0012");
+    assert_eq!(material["missing"], json!([]));
+
+    let file = http.get(&zip_path, &buyer).await;
+    assert_eq!(file.status, StatusCode::OK, "{}", file.body);
+    assert_eq!(file.header(header::CONTENT_TYPE), "application/zip");
+    assert_eq!(file.header(header::CACHE_CONTROL), "no-store");
+    assert_eq!(
+        file.header(header::CONTENT_LENGTH),
+        file.bytes.len().to_string()
+    );
+    let disposition = file.header(header::CONTENT_DISPOSITION);
+    assert!(
+        disposition.starts_with("attachment") && disposition.contains("ho-so-me_ME-01.zip"),
+        "{disposition}"
+    );
+    let mut archive = zip::ZipArchive::new(Cursor::new(file.bytes)).unwrap();
+    for (name, content) in [
+        ("01_ME-01_BTP/COA/NIA_L-01.pdf", "%PDF coa"),
+        (
+            "01_ME-01_BTP/Hoa-don/Dai-Duong-Xanh_0012.pdf",
+            "%PDF hoá đơn",
+        ),
+    ] {
+        let mut text = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, content, "{name}");
+    }
+    assert_eq!(archive.len(), 2);
+
+    let missing = format!("/api/v1/production-orders/{}/dossier", Uuid::now_v7());
+    assert_eq!(
+        http.get(&missing, &viewer).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    sqlx::query(
+        "UPDATE vendor_lots SET coa_file_id = (SELECT id FROM files WHERE path = 'mat.pdf')",
+    )
+    .execute(&http.pool)
+    .await
+    .unwrap();
+    let lost = http.get(&zip_path, &buyer).await;
+    assert_eq!(lost.status, StatusCode::CONFLICT, "{}", lost.body);
+    assert!(lost.body["error"].as_str().unwrap().contains("mat.pdf"));
+
+    sqlx::query("UPDATE vendor_lots SET coa_file_id = NULL")
+        .execute(&http.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE goods_receipts SET invoice_file_id = NULL")
+        .execute(&http.pool)
+        .await
+        .unwrap();
+    let empty = http.get(&zip_path, &buyer).await;
+    assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY);
 }

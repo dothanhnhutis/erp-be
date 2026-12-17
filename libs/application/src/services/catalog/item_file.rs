@@ -455,6 +455,9 @@ mod tests {
                 .push((key.to_owned(), content_type, body.len()));
             Ok(())
         }
+        async fn get_private(&self, _: &str) -> Result<Vec<u8>, StorageError> {
+            unreachable!()
+        }
         async fn delete_private(&self, keys: &[String]) -> Result<(), StorageError> {
             self.deleted_private
                 .lock()

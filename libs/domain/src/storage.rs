@@ -33,6 +33,8 @@ pub trait ObjectStorage: Send + Sync {
         content_type: &'static str,
     ) -> impl Future<Output = Result<(), StorageError>> + Send;
 
+    fn get_private(&self, key: &str) -> impl Future<Output = Result<Vec<u8>, StorageError>> + Send;
+
     fn delete_private(
         &self,
         keys: &[String],

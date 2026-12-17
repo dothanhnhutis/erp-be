@@ -10,7 +10,7 @@ use application::services::{
     catalog::{item::ItemService, item_file::ItemFileService, uom::UomService},
     notification::NotificationService,
     password_reset_service::PasswordResetService,
-    production::{bom::BomService, order::ProductionOrderService},
+    production::{bom::BomService, dossier::DossierService, order::ProductionOrderService},
     purchasing::{
         payable::PayableService,
         purchase_order::PurchaseOrderService,
@@ -59,7 +59,7 @@ use infrastructure::{
         catalog::{item::PgItemRepo, item_file::PgItemFileRepo, uom::PgUomRepo},
         notification::PgNotificationRepo,
         password_token_repo::PgPasswordTokenRepo,
-        production::{bom::PgBomRepo, order::PgProductionOrderRepo},
+        production::{bom::PgBomRepo, dossier::PgDossierRepo, order::PgProductionOrderRepo},
         purchasing::{
             payable::PgPayableRepo, purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
             vendor_invoice::PgVendorInvoiceRepo, vendor_payment::PgVendorPaymentRepo,
@@ -140,6 +140,7 @@ pub struct AppState {
     pub stock_alert_service: Arc<StockAlertService<PgStockAlertRepo>>,
     pub bom_service: Arc<BomService<PgBomRepo>>,
     pub production_order_service: Arc<ProductionOrderService<PgProductionOrderRepo>>,
+    pub dossier_service: Arc<DossierService<PgDossierRepo, S3Storage>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
     pub material_receipt_service: Arc<MaterialReceiptService<PgMaterialReceiptRepo>>,
     pub audit_log_service: Arc<AuditLogService<PgAuditLogRepo>>,
@@ -298,6 +299,10 @@ impl AppState {
         )));
         let payable_service = Arc::new(PayableService::new(PgPayableRepo::new(pg_pool.clone())));
         let lot_cost_service = Arc::new(LotCostService::new(PgLotCostRepo::new(pg_pool.clone())));
+        let dossier_service = Arc::new(DossierService::new(
+            PgDossierRepo::new(pg_pool.clone()),
+            S3Storage::new(&config.storage),
+        ));
         let goods_receipt_service = Arc::new(GoodsReceiptService::new(
             PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
             S3Storage::new(&config.storage),
@@ -354,6 +359,7 @@ impl AppState {
             stock_alert_service,
             bom_service,
             production_order_service,
+            dossier_service,
             goods_receipt_service,
             material_receipt_service,
             audit_log_service,

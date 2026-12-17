@@ -1,6 +1,7 @@
 use axum::{
     Router,
     extract::FromRef,
+    middleware::from_fn_with_state,
     routing::{delete, get, post, put},
 };
 
@@ -11,6 +12,7 @@ use crate::{
             get_bom_handler, list_boms_handler, obsolete_bom_handler, reject_bom_handler,
             replace_bom_content_handler, submit_bom_handler, update_bom_handler,
         },
+        dossier::{download_dossier_handler, get_dossier_handler},
         order::{
             cancel_production_order_handler, cancel_production_return_handler,
             complete_production_order_handler, create_production_order_handler,
@@ -21,6 +23,7 @@ use crate::{
             unreserve_production_order_handler, update_production_order_handler,
         },
     },
+    middlewares::route_limit::{RouteLimit, policy, route_limit},
     state::AppState,
 };
 
@@ -45,11 +48,15 @@ where
         .route("/{id}/copy", post(copy_bom_handler))
 }
 
-pub fn create_production_order_routes<S>() -> Router<S>
+pub fn create_production_order_routes<S>(state: AppState) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AppState: FromRef<S>,
 {
+    let download_limit = from_fn_with_state(
+        RouteLimit::new(state, &policy::DOSSIER_DOWNLOAD),
+        route_limit,
+    );
     Router::new()
         .route(
             "/",
@@ -62,6 +69,11 @@ where
                 .delete(delete_production_order_handler),
         )
         .route("/{id}/materials", get(production_order_materials_handler))
+        .route("/{id}/dossier", get(get_dossier_handler))
+        .route(
+            "/{id}/dossier/download",
+            get(download_dossier_handler).layer(download_limit),
+        )
         .route("/{id}/release", post(release_production_order_handler))
         .route("/{id}/reservations", post(reserve_production_order_handler))
         .route(
