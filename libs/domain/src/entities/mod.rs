@@ -1,3 +1,4 @@
+pub mod audit_log;
 pub mod cached_session;
 pub mod currency;
 pub mod goods_receipt;

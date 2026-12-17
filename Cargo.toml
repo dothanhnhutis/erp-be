@@ -73,6 +73,9 @@ lettre = { version = "0.11.23", default-features = false, features = [
     "builder",
 ] }
 
+rust_xlsxwriter = { version = "0.106.0", features = ["chrono"] }
+calamine = { version = "0.40.0", features = ["chrono"] }
+
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 
 aws-config = { version = "1.13.1", features = ["behavior-version-latest"] }

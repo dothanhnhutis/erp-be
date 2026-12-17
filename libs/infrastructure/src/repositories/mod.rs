@@ -1,3 +1,4 @@
+pub mod audit_log;
 pub mod avatar_repo;
 pub mod catalog;
 pub mod notification;

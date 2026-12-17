@@ -4,6 +4,7 @@ use application::media::PublicUrls;
 use application::services::{
     account_service::AccountService,
     activation_service::ActivationService,
+    audit_log::AuditLogService,
     auth_service::{AuthService, AuthServiceInit},
     avatar_service::AvatarService,
     catalog::{item::ItemService, item_file::ItemFileService, uom::UomService},
@@ -46,6 +47,7 @@ use infrastructure::{
     messaging::notification_bus::{RedisNotificationPublisher, spawn_subscriber},
     postgres::pool::create_db_pool,
     repositories::{
+        audit_log::PgAuditLogRepo,
         avatar_repo::PgAvatarRepo,
         catalog::{item::PgItemRepo, item_file::PgItemFileRepo, uom::PgUomRepo},
         notification::PgNotificationRepo,
@@ -122,6 +124,7 @@ pub struct AppState {
     pub bom_service: Arc<BomService<PgBomRepo>>,
     pub production_order_service: Arc<ProductionOrderService<PgProductionOrderRepo>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
+    pub audit_log_service: Arc<AuditLogService<PgAuditLogRepo>>,
     pub notification_service: Arc<NotificationSvc>,
     pub notification_hub: NotificationHub,
     pub shutdown: watch::Receiver<bool>,
@@ -270,6 +273,8 @@ impl AppState {
             PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
             S3Storage::new(&config.storage),
         ));
+        let audit_log_service =
+            Arc::new(AuditLogService::new(PgAuditLogRepo::new(pg_pool.clone())));
         let notification_service = Arc::new(NotificationService::new(
             PgNotificationRepo::new(pg_pool.clone()),
             RedisNotificationPublisher::new(redis_conn.clone()),
@@ -313,6 +318,7 @@ impl AppState {
             bom_service,
             production_order_service,
             goods_receipt_service,
+            audit_log_service,
             notification_service,
             notification_hub,
             shutdown,

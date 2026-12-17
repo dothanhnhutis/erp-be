@@ -108,6 +108,9 @@ pub enum DomainError {
     #[error("Cách / kết quả đánh giá lại lô không hợp lệ: {0}")]
     InvalidReevaluation(String),
 
+    #[error("Hành động trong nhật ký không hợp lệ: {0}")]
+    InvalidAuditAction(String),
+
     #[error("Password token không hợp lệ: {0}")]
     InvalidPasswordTokenType(String),
 

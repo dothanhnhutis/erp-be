@@ -12,9 +12,10 @@ use crate::{
             add_purchase_order_line_handler, cancel_purchase_order_handler,
             close_purchase_order_handler, confirm_purchase_order_handler,
             create_purchase_order_handler, delete_purchase_order_handler,
-            delete_purchase_order_line_handler, get_purchase_order_handler,
-            list_purchase_orders_handler, reopen_purchase_order_handler,
-            update_purchase_order_handler, update_purchase_order_line_handler,
+            delete_purchase_order_line_handler, export_purchase_orders_handler,
+            get_purchase_order_handler, list_purchase_orders_handler,
+            reopen_purchase_order_handler, update_purchase_order_handler,
+            update_purchase_order_line_handler,
         },
         vendor::{
             create_vendor_handler, delete_vendor_handler, delete_vendor_item_handler,
@@ -69,6 +70,7 @@ where
             "/",
             get(list_purchase_orders_handler).post(create_purchase_order_handler),
         )
+        .route("/export", get(export_purchase_orders_handler))
         .route(
             "/{id}",
             get(get_purchase_order_handler)

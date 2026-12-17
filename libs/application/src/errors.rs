@@ -167,6 +167,7 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidMatchStatus(m)
             | DomainError::InvalidInvoiceLineType(m)
             | DomainError::InvalidReevaluation(m)
+            | DomainError::InvalidAuditAction(m)
             | DomainError::InvalidPasswordTokenType(m)
             | DomainError::RevokedPasswordToken(m) => AppError::Validation(m),
             DomainError::Conflict(m) => AppError::Conflict(m),

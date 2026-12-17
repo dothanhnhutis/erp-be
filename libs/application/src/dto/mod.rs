@@ -1,4 +1,5 @@
 pub mod account;
+pub mod audit_log;
 pub mod auth;
 pub mod avatar;
 pub mod goods_receipt;

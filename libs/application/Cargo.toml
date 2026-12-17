@@ -25,3 +25,7 @@ rust_decimal.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 image.workspace = true
+rust_xlsxwriter.workspace = true
+
+[dev-dependencies]
+calamine.workspace = true

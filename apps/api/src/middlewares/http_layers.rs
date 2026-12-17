@@ -1,10 +1,11 @@
 use std::time::Duration;
 
+use application::excel::XLSX_MIME;
 use axum::http::{HeaderName, HeaderValue, Method, header};
 use tower_http::{
     compression::{
         CompressionLayer,
-        predicate::{And, DefaultPredicate, Predicate, SizeAbove},
+        predicate::{And, DefaultPredicate, NotForContentType, Predicate, SizeAbove},
     },
     cors::{AllowOrigin, CorsLayer},
 };
@@ -47,14 +48,19 @@ pub fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
                 REMAINING_HEADER,
                 RESET_HEADER,
                 header::RETRY_AFTER,
+                header::CONTENT_DISPOSITION,
             ])
             .max_age(PREFLIGHT_MAX_AGE),
     )
 }
 
-pub fn compression_layer() -> CompressionLayer<And<DefaultPredicate, SizeAbove>> {
-    CompressionLayer::new()
-        .compress_when(DefaultPredicate::new().and(SizeAbove::new(MIN_COMPRESS_BYTES)))
+pub fn compression_layer()
+-> CompressionLayer<And<And<DefaultPredicate, SizeAbove>, NotForContentType>> {
+    CompressionLayer::new().compress_when(
+        DefaultPredicate::new()
+            .and(SizeAbove::new(MIN_COMPRESS_BYTES))
+            .and(NotForContentType::const_new(XLSX_MIME)),
+    )
 }
 
 #[cfg(test)]
@@ -81,6 +87,10 @@ mod tests {
             .route(
                 "/small",
                 get(|| async { Json(json!({ "data": "a".repeat(150) })) }),
+            )
+            .route(
+                "/excel",
+                get(|| async { ([(header::CONTENT_TYPE, XLSX_MIME)], vec![0u8; 4096]) }),
             )
             .layer(compression_layer());
         router.layer(cors_layer(&[WEB.to_owned()]).unwrap())
@@ -163,6 +173,7 @@ mod tests {
             "x-ratelimit-remaining",
             "x-ratelimit-reset",
             "retry-after",
+            "content-disposition",
         ] {
             assert!(exposed.contains(h), "{exposed}");
         }
@@ -175,6 +186,13 @@ mod tests {
             assert_eq!(header(&res, "content-encoding"), Some(enc));
             assert!(header(&res, "vary").unwrap().contains("accept-encoding"));
         }
+    }
+
+    #[tokio::test]
+    async fn excel_files_are_already_compressed() {
+        let res = send(get_with("/excel", &[(header::ACCEPT_ENCODING, "gzip")])).await;
+        assert_eq!(header(&res, "content-type"), Some(XLSX_MIME));
+        assert_eq!(header(&res, "content-encoding"), None);
     }
 
     #[tokio::test]

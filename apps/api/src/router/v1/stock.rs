@@ -60,8 +60,9 @@ use crate::{
                 list_inventory_periods_handler, reopen_inventory_period_handler,
             },
             query::{
-                list_balances_handler, list_movements_handler, stock_card_handler,
-                stock_summary_handler,
+                export_balances_handler, export_movements_handler, export_stock_card_handler,
+                export_stock_summary_handler, list_balances_handler, list_movements_handler,
+                stock_card_handler, stock_summary_handler,
             },
             receipt::{
                 add_goods_receipt_line_handler, cancel_goods_receipt_handler,
@@ -97,9 +98,16 @@ where
 {
     Router::new()
         .route("/balances", get(list_balances_handler))
+        .route("/balances/export", get(export_balances_handler))
         .route("/movements", get(list_movements_handler))
+        .route("/movements/export", get(export_movements_handler))
         .route("/items/{item_id}/card", get(stock_card_handler))
+        .route(
+            "/items/{item_id}/card/export",
+            get(export_stock_card_handler),
+        )
         .route("/summary", get(stock_summary_handler))
+        .route("/summary/export", get(export_stock_summary_handler))
         .route("/pick-suggestions", post(pick_suggestions_handler))
         .route("/alerts/expiring", get(expiring_alerts_handler))
         .route("/alerts/retest-due", get(retest_due_alerts_handler))

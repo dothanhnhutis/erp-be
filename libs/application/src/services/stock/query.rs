@@ -4,7 +4,7 @@ use domain::{
 };
 use uuid::Uuid;
 
-use super::{LOT_NOT_FOUND, check_date_range, today_vn};
+use super::{LOT_NOT_FOUND, check_date_range, export, today_vn};
 use crate::{
     authz::Granted,
     dto::{
@@ -16,6 +16,7 @@ use crate::{
         },
     },
     errors::AppError,
+    excel::{ALL_ROWS, COUNT_ONLY, Export, ExportFile, check_row_limit, export_list},
     services::catalog::item::ITEM_NOT_FOUND,
 };
 
@@ -42,6 +43,18 @@ impl<R: StockQueryRepo> StockQueryService<R> {
         ))
     }
 
+    pub async fn export_balances(
+        &self,
+        _granted: Granted<StockView>,
+        query: BalanceListQuery,
+    ) -> Result<ExportFile, AppError> {
+        let (filter, _) = query.into_filter();
+        export_list("ton-kho", "Tồn kho", export::balance_columns(), |page| {
+            self.repo.balances(&filter, page)
+        })
+        .await
+    }
+
     pub async fn movements(
         &self,
         _granted: Granted<StockView>,
@@ -55,6 +68,19 @@ impl<R: StockQueryRepo> StockQueryService<R> {
             page,
             result.total,
         ))
+    }
+
+    pub async fn export_movements(
+        &self,
+        _granted: Granted<StockView>,
+        query: MovementListQuery,
+    ) -> Result<ExportFile, AppError> {
+        check_date_range(query.from, query.to)?;
+        let (filter, _) = query.into_filter();
+        export_list("so-kho", "Sổ kho", export::movement_columns(), |page| {
+            self.repo.movements(&filter, page)
+        })
+        .await
     }
 
     pub async fn stock_card(
@@ -77,6 +103,34 @@ impl<R: StockQueryRepo> StockQueryService<R> {
             .await?
             .ok_or_else(|| AppError::NotFound(ITEM_NOT_FOUND.into()))?;
         Ok(StockCardResponse::new(card, params.from, params.to, page))
+    }
+
+    pub async fn export_stock_card(
+        &self,
+        _granted: Granted<StockView>,
+        item_id: Uuid,
+        params: StockCardParams,
+    ) -> Result<ExportFile, AppError> {
+        check_date_range(Some(params.from), Some(params.to))?;
+        let query = StockCardQuery {
+            item_id,
+            from: params.from,
+            to: params.to,
+            scope: params.scope(),
+        };
+        let export = Export::begin("the-kho").await?;
+        let load = async |page| {
+            let card = self
+                .repo
+                .stock_card(query, page)
+                .await?
+                .ok_or_else(|| AppError::NotFound(ITEM_NOT_FOUND.into()))?;
+            check_row_limit(card.entry_count)?;
+            Ok::<_, AppError>(card)
+        };
+        load(COUNT_ONLY).await?;
+        let card = StockCardResponse::new(load(ALL_ROWS).await?, params.from, params.to, ALL_ROWS);
+        export.finish(export::stock_card_sheets(card)).await
     }
 
     pub async fn lot_movements(
@@ -122,5 +176,20 @@ impl<R: StockQueryRepo> StockQueryService<R> {
             page,
             result.total,
         ))
+    }
+    pub async fn export_summary(
+        &self,
+        _granted: Granted<StockView>,
+        query: StockSummaryQuery,
+    ) -> Result<ExportFile, AppError> {
+        check_date_range(Some(query.from), Some(query.to))?;
+        let (filter, _) = query.into_filter();
+        export_list(
+            "nhap-xuat-ton",
+            "Nhập – xuất – tồn",
+            export::summary_columns(),
+            |page| self.repo.summary(&filter, page),
+        )
+        .await
     }
 }

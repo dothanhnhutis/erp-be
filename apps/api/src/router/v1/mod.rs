@@ -1,3 +1,4 @@
+mod audit_log;
 mod auth;
 mod item;
 mod notification;
@@ -69,6 +70,7 @@ where
             "/production-orders",
             production::create_production_order_routes(),
         )
+        .nest("/audit-logs", audit_log::create_audit_log_routes())
         .nest("/notifications", notification::create_notification_routes())
         .nest("/auth", auth::create_private_routes())
         .route_layer(from_fn_with_state(state, auth_middleware::require_auth));

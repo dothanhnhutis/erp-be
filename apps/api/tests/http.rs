@@ -1,4 +1,7 @@
-use std::net::{Ipv6Addr, SocketAddr};
+use std::{
+    io::Cursor,
+    net::{Ipv6Addr, SocketAddr},
+};
 
 use application::security::password::hash_password;
 use axum::{
@@ -7,6 +10,7 @@ use axum::{
     extract::connect_info::MockConnectInfo,
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
+use calamine::{Data, Reader, Xlsx};
 use domain::permissions::codes;
 use erp_api::{router::create_routes, state::AppState};
 use infrastructure::seed::system::sync_system;
@@ -23,9 +27,14 @@ struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     body: Value,
+    bytes: Vec<u8>,
 }
 
 impl Reply {
+    fn header(&self, name: header::HeaderName) -> &str {
+        self.headers[name].to_str().unwrap()
+    }
+
     fn cookies(&self) -> Vec<String> {
         self.headers
             .get_all(header::SET_COOKIE)
@@ -150,6 +159,7 @@ impl Http {
             status: parts.status,
             headers: parts.headers,
             body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            bytes: bytes.to_vec(),
         }
     }
 
@@ -278,6 +288,10 @@ async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
         "/api/v1/boms",
         "/api/v1/vendor-invoices",
         "/api/v1/notifications",
+        "/api/v1/audit-logs",
+        "/api/v1/audit-logs/tables",
+        "/api/v1/stock/balances/export",
+        "/api/v1/purchase-orders/export",
     ] {
         let res = http.get(path, "").await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{path}");
@@ -399,4 +413,196 @@ async fn saving_over_a_newer_formula_is_409_stale(pool: PgPool) {
         .send(Method::PATCH, &path, &cookie, Some(json!({ "notes": "x" })))
         .await;
     assert_eq!(missing.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn audit_log_shows_who_changed_what(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let clerk = http
+        .signed_in(&[codes::VENDOR_CREATE, codes::VENDOR_UPDATE])
+        .await;
+    let created = http
+        .post(
+            "/api/v1/vendors",
+            &clerk,
+            json!({ "code": "NCC01", "name": "Nhà cung cấp 1" }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let vendor = created.body["id"].as_str().unwrap().to_owned();
+
+    for path in ["/api/v1/audit-logs", "/api/v1/audit-logs/tables"] {
+        assert_eq!(
+            http.get(path, &clerk).await.status,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+
+    let auditor = http.signed_in(&[codes::AUDIT_LOG_VIEW]).await;
+    let list = http
+        .get(
+            &format!("/api/v1/audit-logs?table_name=vendors&record_id={vendor}"),
+            &auditor,
+        )
+        .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(list.body["next_cursor"], Value::Null);
+    let entry = &list.body["items"][0];
+    assert_eq!(entry["table_label"], "Nhà cung cấp");
+    assert_eq!(entry["record_label"], "NCC01 · Nhà cung cấp 1");
+    assert_eq!(entry["action"], "INSERT");
+    assert_eq!(entry["is_system"], false);
+    assert!(entry["changed_by"]["email"].is_string());
+
+    let detail = http
+        .get(
+            &format!(
+                "/api/v1/audit-logs/{}?changed_at={}",
+                entry["id"].as_str().unwrap(),
+                entry["changed_at"].as_str().unwrap()
+            ),
+            &auditor,
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["old_data"], Value::Null);
+    assert_eq!(detail.body["new_data"]["code"], "NCC01");
+
+    let first = http.get("/api/v1/audit-logs?limit=1", &auditor).await;
+    let cursor = first.body["next_cursor"].as_str().unwrap();
+    let second = http
+        .get(
+            &format!("/api/v1/audit-logs?limit=1&cursor={cursor}"),
+            &auditor,
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    assert_ne!(first.body["items"][0]["id"], second.body["items"][0]["id"]);
+
+    for (query, status) in [
+        ("limit=101", StatusCode::UNPROCESSABLE_ENTITY),
+        ("cursor=khong-phai-con-tro", StatusCode::BAD_REQUEST),
+        ("changed_by=ai-do", StatusCode::BAD_REQUEST),
+        (
+            "from=2020-01-01&to=2026-12-01",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "from=2026-12-02&to=2026-12-01",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let res = http
+            .get(&format!("/api/v1/audit-logs?{query}"), &auditor)
+            .await;
+        assert_eq!(res.status, status, "{query}");
+    }
+
+    let secrets = http
+        .get(
+            "/api/v1/audit-logs?table_name=users&action=INSERT",
+            &auditor,
+        )
+        .await;
+    let user = &secrets.body["items"][0];
+    let shown = http
+        .get(
+            &format!(
+                "/api/v1/audit-logs/{}?changed_at={}",
+                user["id"].as_str().unwrap(),
+                user["changed_at"].as_str().unwrap()
+            ),
+            &auditor,
+        )
+        .await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+    assert!(!shown.body.to_string().contains("$argon2"));
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn purchase_orders_are_exported_with_the_filters_of_the_list(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let nobody = http.signed_in(&[]).await;
+    let buyer = http.signed_in(&[codes::PURCHASE_ORDER_VIEW]).await;
+    for path in [
+        "/api/v1/purchase-orders/export",
+        "/api/v1/stock/balances/export",
+        "/api/v1/stock/movements/export",
+        "/api/v1/stock/summary/export?from=2026-12-01&to=2026-12-17",
+    ] {
+        assert_eq!(
+            http.get(path, &nobody).await.status,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+
+    let vendor: Uuid =
+        sqlx::query_scalar("INSERT INTO vendors (code, name) VALUES ('V1', '=1+1') RETURNING id")
+            .fetch_one(&http.pool)
+            .await
+            .unwrap();
+    let insert_orders = async |prefix: &str, count: i32| {
+        let mut tx = http.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO purchase_orders (po_number, vendor_id, order_date, created_by) \
+             SELECT $1 || lpad(n::TEXT, 6, '0'), $2, '2026-12-17', \
+                    (SELECT id FROM users LIMIT 1) \
+             FROM generate_series(1, $3) n",
+        )
+        .bind(prefix)
+        .bind(vendor)
+        .bind(count)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    };
+    insert_orders("A", 3).await;
+    insert_orders("B", 2).await;
+
+    let file = http
+        .get("/api/v1/purchase-orders/export?q=A0&page=2", &buyer)
+        .await;
+    assert_eq!(file.status, StatusCode::OK, "{}", file.body);
+    assert_eq!(
+        file.header(header::CONTENT_TYPE),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    let disposition = file.header(header::CONTENT_DISPOSITION);
+    assert!(
+        disposition.starts_with("attachment") && disposition.contains("don-mua-hang_"),
+        "{disposition}"
+    );
+    let mut book: Xlsx<_> = Xlsx::new(Cursor::new(file.bytes)).unwrap();
+    let sheet = book.worksheet_range("Đơn mua hàng").unwrap();
+    assert_eq!(sheet.height(), 4);
+    let mut numbers: Vec<String> = (1..4)
+        .map(|row| sheet.get_value((row, 0)).unwrap().to_string())
+        .collect();
+    numbers.sort();
+    assert_eq!(numbers, ["A000001", "A000002", "A000003"]);
+    assert_eq!(
+        sheet.get_value((1, 3)),
+        Some(&Data::String("=1+1".to_owned()))
+    );
+
+    insert_orders("C", 50_001).await;
+    let too_many = http
+        .get("/api/v1/purchase-orders/export?q=C0", &buyer)
+        .await;
+    assert_eq!(too_many.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        too_many.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("thu hẹp bộ lọc"),
+        "{}",
+        too_many.body
+    );
 }

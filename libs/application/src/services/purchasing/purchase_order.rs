@@ -12,6 +12,7 @@ use domain::{
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use super::export::purchase_order_columns;
 use crate::{
     authz::{Actor, Granted},
     dto::{
@@ -24,6 +25,7 @@ use crate::{
         },
     },
     errors::{AppError, EXPECTED_DATE_BEFORE_ORDER, VND_RATE_MUST_BE_ONE},
+    excel::{ExportFile, export_list},
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text, ten_pow},
         user_service::NOTHING_TO_UPDATE,
@@ -250,6 +252,21 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
             page,
             paged.total,
         ))
+    }
+
+    pub async fn export(
+        &self,
+        _granted: Granted<PurchaseOrderView>,
+        query: PurchaseOrderListQuery,
+    ) -> Result<ExportFile, AppError> {
+        let (filter, _) = query.into_filter();
+        export_list(
+            "don-mua-hang",
+            "Đơn mua hàng",
+            purchase_order_columns(),
+            |page| self.repo.list(&filter, page),
+        )
+        .await
     }
 
     pub async fn get(

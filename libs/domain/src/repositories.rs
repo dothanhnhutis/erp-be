@@ -1,3 +1,4 @@
+pub mod audit_log;
 pub mod bom;
 pub mod goods_receipt;
 pub mod inventory_period;

@@ -1,5 +1,6 @@
 pub mod account_service;
 pub mod activation_service;
+pub mod audit_log;
 pub mod auth_service;
 pub mod avatar_service;
 pub mod catalog;
