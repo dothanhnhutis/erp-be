@@ -37,6 +37,11 @@ where
             purchasing::create_vendor_invoice_routes(state.clone()),
         )
         .nest(
+            "/vendor-payments",
+            purchasing::create_vendor_payment_routes(),
+        )
+        .nest("/payables", purchasing::create_payable_routes())
+        .nest(
             "/cost-adjustments",
             purchasing::create_cost_adjustment_routes(),
         )

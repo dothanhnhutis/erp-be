@@ -12,9 +12,11 @@ use application::services::{
     password_reset_service::PasswordResetService,
     production::{bom::BomService, order::ProductionOrderService},
     purchasing::{
+        payable::PayableService,
         purchase_order::PurchaseOrderService,
         vendor::VendorService,
         vendor_invoice::{LotCostService, VendorInvoiceService},
+        vendor_payment::VendorPaymentService,
     },
     role_service::RoleService,
     sales::{
@@ -58,8 +60,8 @@ use infrastructure::{
         password_token_repo::PgPasswordTokenRepo,
         production::{bom::PgBomRepo, order::PgProductionOrderRepo},
         purchasing::{
-            purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
-            vendor_invoice::PgVendorInvoiceRepo,
+            payable::PgPayableRepo, purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
+            vendor_invoice::PgVendorInvoiceRepo, vendor_payment::PgVendorPaymentRepo,
         },
         role_repo::PgRoleRepo,
         sales::{
@@ -119,6 +121,8 @@ pub struct AppState {
     pub sales_order_service: Arc<SalesOrderService<PgSalesOrderRepo>>,
     pub customer_return_service: Arc<CustomerReturnService<PgCustomerReturnRepo>>,
     pub vendor_invoice_service: Arc<VendorInvoiceService<PgVendorInvoiceRepo, S3Storage>>,
+    pub vendor_payment_service: Arc<VendorPaymentService<PgVendorPaymentRepo>>,
+    pub payable_service: Arc<PayableService<PgPayableRepo>>,
     pub lot_cost_service: Arc<LotCostService<PgLotCostRepo>>,
     pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
     pub lot_service: Arc<LotService<PgLotRepo>>,
@@ -286,6 +290,10 @@ impl AppState {
             ),
             S3Storage::new(&config.storage),
         ));
+        let vendor_payment_service = Arc::new(VendorPaymentService::new(PgVendorPaymentRepo::new(
+            pg_pool.clone(),
+        )));
+        let payable_service = Arc::new(PayableService::new(PgPayableRepo::new(pg_pool.clone())));
         let lot_cost_service = Arc::new(LotCostService::new(PgLotCostRepo::new(pg_pool.clone())));
         let goods_receipt_service = Arc::new(GoodsReceiptService::new(
             PgGoodsReceiptRepo::new(pg_pool.clone(), config.gr_over_receipt_pct),
@@ -323,6 +331,8 @@ impl AppState {
             sales_order_service,
             customer_return_service,
             vendor_invoice_service,
+            vendor_payment_service,
+            payable_service,
             lot_cost_service,
             stock_query_service,
             lot_service,

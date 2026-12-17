@@ -47,6 +47,7 @@ pub fn movement_type(t: MovementType) -> &'static str {
         MovementType::Adjustment => "Điều chỉnh",
         MovementType::ProductionIn => "Nhập sản xuất",
         MovementType::ProductionReturn => "Trả vật tư",
+        MovementType::CustomerReturn => "Khách trả hàng",
         MovementType::CostAdjustment => "Điều chỉnh giá vốn",
     }
 }
@@ -61,6 +62,7 @@ pub fn stock_doc_kind(k: StockDocKind) -> &'static str {
         StockDocKind::Adjustment => "Điều chỉnh tồn",
         StockDocKind::ProductionReceipt => "Nhập thành phẩm",
         StockDocKind::ProductionReturn => "Trả vật tư",
+        StockDocKind::CustomerReturn => "Khách trả hàng",
         StockDocKind::VendorInvoice => "Hoá đơn NCC",
     }
 }

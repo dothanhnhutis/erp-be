@@ -34,6 +34,14 @@ use crate::{
             update_vendor_invoice_handler, update_vendor_invoice_line_handler,
             upload_vendor_invoice_file_handler, upload_vendor_invoice_xml_handler,
         },
+        vendor_payment::{
+            add_payment_allocations_handler, approve_vendor_payment_handler,
+            cancel_vendor_payment_handler, create_vendor_payment_handler,
+            delete_vendor_payment_handler, get_vendor_payment_handler, invoice_payments_handler,
+            list_vendor_payments_handler, payable_invoices_handler, payable_summary_handler,
+            reject_vendor_payment_handler, replace_payment_allocations_handler,
+            submit_vendor_payment_handler, update_vendor_payment_handler,
+        },
     },
     handler::upload::MULTIPART_OVERHEAD,
     middlewares::route_limit::{RouteLimit, policy, route_limit},
@@ -111,6 +119,7 @@ where
                 .delete(delete_vendor_invoice_handler),
         )
         .route("/{id}/match", get(match_vendor_invoice_handler))
+        .route("/{id}/payments", get(invoice_payments_handler))
         .route("/{id}/lines", post(add_vendor_invoice_line_handler))
         .route(
             "/{id}/lines/{line_id}",
@@ -136,6 +145,42 @@ where
                 .get(download_vendor_invoice_xml_handler)
                 .delete(remove_vendor_invoice_xml_handler),
         )
+}
+
+pub fn create_vendor_payment_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_vendor_payments_handler).post(create_vendor_payment_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_vendor_payment_handler)
+                .patch(update_vendor_payment_handler)
+                .delete(delete_vendor_payment_handler),
+        )
+        .route(
+            "/{id}/allocations",
+            put(replace_payment_allocations_handler).post(add_payment_allocations_handler),
+        )
+        .route("/{id}/submit", post(submit_vendor_payment_handler))
+        .route("/{id}/approve", post(approve_vendor_payment_handler))
+        .route("/{id}/reject", post(reject_vendor_payment_handler))
+        .route("/{id}/cancel", post(cancel_vendor_payment_handler))
+}
+
+pub fn create_payable_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route("/summary", get(payable_summary_handler))
+        .route("/invoices", get(payable_invoices_handler))
 }
 
 pub fn create_cost_adjustment_routes<S>() -> Router<S>

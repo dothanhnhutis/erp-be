@@ -5,6 +5,7 @@ use domain::{
         lot_cost::{
             CostConsumption, CostInvoiceRef, LotCostAdjustmentDetail, LotCostAdjustmentRecord,
         },
+        payable::InvoicePaymentStatus,
         stock::{MovementType, StockDocStatus},
         stock_issue::IssueType,
         vendor_invoice::{
@@ -51,6 +52,8 @@ pub struct VendorInvoiceListQuery {
     pub item_id: Option<Uuid>,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
+    pub payment_status: Option<InvoicePaymentStatus>,
+    pub overdue: Option<bool>,
     pub sort: Option<SortParam<VendorInvoiceSort>>,
 }
 
@@ -74,6 +77,8 @@ impl VendorInvoiceListQuery {
                 item_id: self.item_id,
                 date_from: self.date_from,
                 date_to: self.date_to,
+                payment_status: self.payment_status,
+                overdue: self.overdue,
                 sort,
             },
             page_request(self.page, self.page_size),
@@ -225,6 +230,9 @@ pub struct VendorInvoiceResponse {
     pub tax_amount: Decimal,
     pub total_amount: Decimal,
     pub total_amount_vnd: Decimal,
+    pub paid_amount: Option<Decimal>,
+    pub outstanding_amount: Option<Decimal>,
+    pub payment_status: Option<InvoicePaymentStatus>,
     pub invoice_file: Option<CoaResponse>,
     pub xml_file: Option<CoaResponse>,
     pub status: InvoiceStatus,
@@ -273,6 +281,9 @@ impl From<VendorInvoiceRecord> for VendorInvoiceResponse {
             tax_amount: r.tax_amount.normalize(),
             total_amount: r.total_amount.normalize(),
             total_amount_vnd: r.total_amount_vnd.normalize(),
+            paid_amount: r.settlement.map(|s| s.paid_amount.normalize()),
+            outstanding_amount: r.settlement.map(|s| s.outstanding_amount.normalize()),
+            payment_status: r.settlement.map(|s| s.payment_status),
             invoice_file: r.file.map(Into::into),
             xml_file: r.xml_file.map(Into::into),
             status: r.status,

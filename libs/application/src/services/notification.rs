@@ -3,15 +3,17 @@ use std::collections::HashSet;
 use domain::{
     entities::{
         notification::{NotificationEntity, NotificationEvent, NotificationType, Severity},
+        payable::{DUE_SOON_DAYS, DueDigest, DueGroup, PayableInvoice},
         stock::{DatePrecision, PartialDate},
         stock_alert::AlertDigest,
+        vendor_payment::PaymentMethod,
         warehouse::BinType,
     },
     outbox::{CreateNotificationJob, RecallNotificationsJob},
     repositories::notification::{
         NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
-        NotificationPublisher, NotificationRepo, OrderSummary, PendingEmails, PendingLot,
-        RetestLot,
+        NotificationPublisher, NotificationRepo, OrderSummary, PaymentPendingFacts, PendingEmails,
+        PendingLot, RetestLot,
     },
 };
 use serde_json::json;
@@ -60,6 +62,8 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::Bom => "công thức",
         NotificationEntity::ProductionOrder => "lệnh sản xuất",
         NotificationEntity::VendorInvoice => "hoá đơn NCC",
+        NotificationEntity::VendorPayment => "phiếu chi NCC",
+        NotificationEntity::Payable => "công nợ NCC",
     }
 }
 
@@ -220,6 +224,92 @@ fn alert_digest(d: &AlertDigest) -> (String, String) {
         "hàng",
     );
     (title, body)
+}
+
+fn due_digest(d: &DueDigest) -> (String, String) {
+    let parts: Vec<String> = [
+        (d.overdue.count, "quá hạn"),
+        (d.due_soon.count, "sắp đến hạn"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} hoá đơn {what}"))
+    .collect();
+    let title = format!(
+        "Công nợ NCC {}: {}",
+        d.date.format("%d/%m/%Y"),
+        parts.join(", ")
+    );
+    let totals = |g: &DueGroup| {
+        g.totals
+            .iter()
+            .map(|(currency, sum)| format!("{} {}", sum.normalize(), currency.as_str()))
+            .collect::<Vec<_>>()
+            .join(" và ")
+    };
+    let line = |i: &PayableInvoice| {
+        let due = i
+            .due_date
+            .map(|due| {
+                let days = (due - d.date).num_days() as i32;
+                format!("hạn {} ({})", due.format("%d/%m/%Y"), days_left_vn(days))
+            })
+            .unwrap_or_default();
+        format!(
+            "- {} · {} – {}: {due}, còn nợ {} {}",
+            i.invoice_number,
+            i.vendor.code,
+            i.vendor.name,
+            i.outstanding_amount.normalize(),
+            i.currency.as_str()
+        )
+    };
+    let mut body = String::new();
+    for (header, group) in [
+        ("Quá hạn".to_owned(), &d.overdue),
+        (format!("Đến hạn trong {DUE_SOON_DAYS} ngày"), &d.due_soon),
+    ] {
+        digest_group(
+            &mut body,
+            format!(
+                "{header} ({} hoá đơn, còn nợ {}):",
+                group.count,
+                totals(group)
+            ),
+            group.invoices.iter().map(line).collect(),
+            group.count,
+            "hoá đơn",
+        );
+    }
+    (title, body)
+}
+
+fn payment_pending(f: &PaymentPendingFacts) -> (String, String) {
+    let currency = f.currency.as_str();
+    let method = match f.method {
+        PaymentMethod::Cash => "tiền mặt",
+        PaymentMethod::BankTransfer => "chuyển khoản",
+    };
+    let mut body = format!(
+        "NCC: {} – {}\nSố tiền: {} {currency} ({method}), ngày chi {}\nPhân bổ: ",
+        f.vendor_code,
+        f.vendor_name,
+        f.amount.normalize(),
+        f.payment_date.format("%d/%m/%Y"),
+    );
+    let advance = (f.amount - f.allocated_amount).normalize();
+    body.push_str(&match (f.invoice_count, advance.is_zero()) {
+        (0, _) => "chưa vào hoá đơn nào (trả trước)".to_owned(),
+        (n, true) => format!("đủ vào {n} hoá đơn"),
+        (n, false) => format!(
+            "{} {currency} vào {n} hoá đơn, trả trước {advance} {currency}",
+            f.allocated_amount.normalize()
+        ),
+    });
+    if let Some(user) = &f.submitted_by {
+        body.push_str(&format!("\nNgười gửi duyệt: {user}"));
+    }
+    (format!("Phiếu chi {} chờ duyệt", f.payment_number), body)
 }
 
 fn lot_lines(lots: &[PendingLot]) -> String {
@@ -599,6 +689,26 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                 json!({ "lot_count": lots.len(), "lot_codes": lot_codes }),
             )
         }
+        NotificationFacts::VendorPaymentPendingApproval(f) => {
+            let (title, body) = payment_pending(f);
+            (
+                title,
+                body,
+                json!({ "payment_number": f.payment_number, "vendor_code": f.vendor_code }),
+            )
+        }
+        NotificationFacts::VendorInvoiceDueDigest(digest) => {
+            let (title, body) = due_digest(digest);
+            (
+                title,
+                body,
+                json!({
+                    "date": digest.date,
+                    "overdue": digest.overdue.count,
+                    "due_soon": digest.due_soon.count,
+                }),
+            )
+        }
         NotificationFacts::StockAlertDigest(digest) => {
             let (title, body) = alert_digest(digest);
             let c = digest.counts;
@@ -867,7 +977,11 @@ mod tests {
 
     use chrono::{NaiveDate, Utc};
     use domain::{
-        entities::notification::{NotificationRecord, Severity},
+        entities::{
+            currency::Currency,
+            notification::{NotificationRecord, Severity},
+            vendor::VendorRef,
+        },
         pagination::{PageRequest, Paged},
         permissions::codes,
         repositories::{
@@ -875,6 +989,7 @@ mod tests {
             notification::{NotificationFilter, PublishError},
         },
     };
+    use rust_decimal::Decimal;
 
     use super::*;
     use crate::dto::notification::NotificationPreferenceItem;
@@ -894,6 +1009,115 @@ mod tests {
             Uuid::now_v7(),
             Some(Uuid::now_v7()),
         )
+    }
+
+    fn job(kind: NotificationType, entity: NotificationEntity) -> CreateNotificationJob {
+        CreateNotificationJob::new(kind, entity, Uuid::now_v7(), None)
+    }
+
+    #[test]
+    fn payment_pending_tells_amount_and_advance() {
+        let facts = |allocated: i64, invoices: i64| {
+            NotificationFacts::VendorPaymentPendingApproval(Box::new(PaymentPendingFacts {
+                payment_number: "VP2612-0001".into(),
+                vendor_code: "V1".into(),
+                vendor_name: "NCC 1".into(),
+                payment_date: NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(),
+                method: PaymentMethod::BankTransfer,
+                currency: Currency::Vnd,
+                amount: Decimal::new(100_000_000, 2),
+                allocated_amount: Decimal::from(allocated),
+                invoice_count: invoices,
+                submitted_by: Some("ketoan".into()),
+            }))
+        };
+        let job = job(
+            NotificationType::VendorPaymentPendingApproval,
+            NotificationEntity::VendorPayment,
+        );
+        let n = render(&job, &facts(400_000, 2));
+        assert_eq!(n.title, "Phiếu chi VP2612-0001 chờ duyệt");
+        assert!(
+            n.body
+                .contains("1000000 VND (chuyển khoản), ngày chi 05/12/2026")
+        );
+        assert!(
+            n.body
+                .contains("400000 VND vào 2 hoá đơn, trả trước 600000 VND")
+        );
+        assert!(n.body.contains("Người gửi duyệt: ketoan"));
+        assert_eq!(n.data["payment_number"], "VP2612-0001");
+        assert!(
+            render(&job, &facts(1_000_000, 1))
+                .body
+                .contains("đủ vào 1 hoá đơn")
+        );
+        assert!(render(&job, &facts(0, 0)).body.contains("trả trước"));
+    }
+
+    #[test]
+    fn due_digest_lists_groups_per_currency_and_stays_short() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let invoice = |i: i64, days: i64| PayableInvoice {
+            id: Uuid::nil(),
+            invoice_number: format!("VI2612-{i:04}"),
+            series: None,
+            number: i.to_string(),
+            vendor: VendorRef {
+                id: Uuid::nil(),
+                code: "V1".into(),
+                name: "Nhà cung cấp ".repeat(6),
+                is_active: true,
+            },
+            invoice_date: today,
+            due_date: Some(today + chrono::Duration::days(days)),
+            currency: Currency::Vnd,
+            exchange_rate: Decimal::ONE,
+            total_amount: Decimal::from(500),
+            paid_amount: Decimal::ZERO,
+            outstanding_amount: Decimal::from(500),
+            days_overdue: Some((-days).max(0)),
+        };
+        let digest = DueDigest {
+            date: today,
+            overdue: DueGroup {
+                count: 12,
+                totals: vec![
+                    (Currency::Vnd, Decimal::from(6000)),
+                    (Currency::Usd, Decimal::from(20)),
+                ],
+                invoices: (1..=5).map(|i| invoice(i, -i)).collect(),
+            },
+            due_soon: DueGroup {
+                count: 1,
+                totals: vec![(Currency::Vnd, Decimal::from(500))],
+                invoices: vec![invoice(9, 0)],
+            },
+        };
+        let n = render(
+            &job(
+                NotificationType::VendorInvoiceDueDigest,
+                NotificationEntity::Payable,
+            ),
+            &NotificationFacts::VendorInvoiceDueDigest(Box::new(digest)),
+        );
+        assert_eq!(
+            n.title,
+            "Công nợ NCC 16/12/2026: 12 hoá đơn quá hạn, 1 hoá đơn sắp đến hạn"
+        );
+        assert!(
+            n.body
+                .contains("Quá hạn (12 hoá đơn, còn nợ 6000 VND và 20 USD):"),
+            "{}",
+            n.body
+        );
+        assert!(n.body.contains("(quá 1 ngày), còn nợ 500 VND"));
+        assert!(n.body.contains("(hôm nay), còn nợ 500 VND"));
+        assert!(n.body.contains("hoá đơn khác."));
+        assert!(n.body.chars().count() < BODY_MAX_CHARS);
+        assert_eq!(n.severity, Severity::Warning);
+        assert_eq!(n.data["overdue"], 12);
+        assert_eq!(n.data["due_soon"], 1);
     }
 
     #[test]

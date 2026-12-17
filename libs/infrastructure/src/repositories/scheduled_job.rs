@@ -71,28 +71,52 @@ impl PgScheduledJobRepo {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-}
 
-impl ScheduledJobRepo for PgScheduledJobRepo {
-    async fn start_stock_alert_digest(&self, run_date: NaiveDate) -> Result<bool, RepoError> {
+    async fn start_digest(
+        &self,
+        job: ScheduledJob,
+        run_date: NaiveDate,
+        kind: NotificationType,
+        entity: NotificationEntity,
+    ) -> Result<bool, RepoError> {
         let mut tx = begin_as(&self.pool, SYSTEM_ACTOR)
             .await
             .map_err(map_sqlx_error)?;
-        if !insert_run(&mut tx, ScheduledJob::StockAlertDigest, run_date).await? {
+        if !insert_run(&mut tx, job, run_date).await? {
             return Ok(false);
         }
         notification::enqueue(
             &mut tx,
-            &CreateNotificationJob::new(
-                NotificationType::StockAlertDigest,
-                NotificationEntity::StockAlert,
-                Uuid::now_v7(),
-                None,
-            ),
+            &CreateNotificationJob::new(kind, entity, Uuid::now_v7(), None),
         )
         .await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(true)
+    }
+}
+
+impl ScheduledJobRepo for PgScheduledJobRepo {
+    async fn start_stock_alert_digest(&self, run_date: NaiveDate) -> Result<bool, RepoError> {
+        self.start_digest(
+            ScheduledJob::StockAlertDigest,
+            run_date,
+            NotificationType::StockAlertDigest,
+            NotificationEntity::StockAlert,
+        )
+        .await
+    }
+
+    async fn start_vendor_invoice_due_digest(
+        &self,
+        run_date: NaiveDate,
+    ) -> Result<bool, RepoError> {
+        self.start_digest(
+            ScheduledJob::VendorInvoiceDueDigest,
+            run_date,
+            NotificationType::VendorInvoiceDueDigest,
+            NotificationEntity::Payable,
+        )
+        .await
     }
 
     async fn start_due_retests(&self, run_date: NaiveDate) -> Result<Option<u64>, RepoError> {

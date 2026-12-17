@@ -8,8 +8,10 @@ use domain::{
             NotificationActor, NotificationEntity, NotificationRecord, NotificationType,
         },
         production::ProductionType,
+        scheduled_job::vn_date,
         stock::LotStatus,
         stock_alert::AlertSettings,
+        vendor_payment::PaymentMethod,
         warehouse::BinType,
     },
     outbox::{CreateNotificationJob, NotificationEmailJob, RecallNotificationsJob},
@@ -19,7 +21,8 @@ use domain::{
         notification::{
             EmailRecipient, InvoiceVarianceFacts, InvoiceVarianceLine, NewNotification,
             NotificationCreated, NotificationDispatchRepo, NotificationFacts, NotificationFilter,
-            NotificationRepo, OrderSummary, PendingEmails, PendingLot, RetestLot,
+            NotificationRepo, OrderSummary, PaymentPendingFacts, PendingEmails, PendingLot,
+            RetestLot,
         },
     },
 };
@@ -34,7 +37,7 @@ use crate::{
     outbox,
     persistence::error::map_sqlx_error,
     postgres::tx::begin_as,
-    repositories::{production::order::material_status, stock::alert},
+    repositories::{production::order::material_status, purchasing::payable, stock::alert},
 };
 
 const SYSTEM_ACTOR: &str = "SYSTEM";
@@ -292,6 +295,15 @@ const INVOICE_VARIANCE_LINES: &str = "\
            OR p.qty_base > pol.ordered_qty_base) \
     ORDER BY il.line_no";
 
+const PAYMENT_PENDING_FACTS: &str = "\
+    SELECT p.payment_number, v.code, v.name, p.payment_date, p.method, p.currency, p.amount, \
+           p.allocated_amount, \
+           (SELECT count(*) FROM vendor_payment_allocations a WHERE a.payment_id = p.id), \
+           COALESCE(u.username, u.email) \
+    FROM vendor_payments p JOIN vendors v ON v.id = p.vendor_id \
+    LEFT JOIN users u ON u.id = p.submitted_by \
+    WHERE p.id = $1 AND p.status = 'PENDING_APPROVAL'";
+
 const ORDER_SUMMARY_FACTS: &str = "\
     SELECT o.order_number, o.batch_no, o.production_type, i.code, i.name, o.planned_qty, \
            o.uom_code, o.planned_start, o.planned_end, \
@@ -511,6 +523,46 @@ async fn invoice_variance(pool: &PgPool, id: Uuid) -> Result<Option<Notification
     ))))
 }
 
+async fn payment_pending(pool: &PgPool, id: Uuid) -> Result<Option<NotificationFacts>, RepoError> {
+    type Row = (
+        String,
+        String,
+        String,
+        NaiveDate,
+        String,
+        String,
+        Decimal,
+        Decimal,
+        i64,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(PAYMENT_PENDING_FACTS)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    row.map(
+        |(number, code, name, date, method, currency, amount, allocated, invoices, user)| {
+            Ok(NotificationFacts::VendorPaymentPendingApproval(Box::new(
+                PaymentPendingFacts {
+                    payment_number: number,
+                    vendor_code: code,
+                    vendor_name: name,
+                    payment_date: date,
+                    method: PaymentMethod::from_str(&method)?,
+                    currency: Currency::from_str(&currency)?,
+                    amount,
+                    allocated_amount: allocated,
+                    invoice_count: invoices,
+                    submitted_by: user,
+                },
+            )))
+        },
+    )
+    .transpose()
+    .map_err(|e: domain::errors::DomainError| RepoError::from(e))
+}
+
 impl NotificationDispatchRepo for PgNotificationRepo {
     async fn facts(
         &self,
@@ -689,6 +741,14 @@ impl NotificationDispatchRepo for PgNotificationRepo {
             (NotificationType::VendorInvoiceVariance, NotificationEntity::VendorInvoice) => {
                 invoice_variance(&self.pool, entity_id).await
             }
+            (NotificationType::VendorPaymentPendingApproval, NotificationEntity::VendorPayment) => {
+                payment_pending(&self.pool, entity_id).await
+            }
+            (NotificationType::VendorInvoiceDueDigest, NotificationEntity::Payable) => Ok(
+                payable::due_digest(&self.pool, vn_date(Utc::now()), DIGEST_LINES_PER_GROUP)
+                    .await?
+                    .map(|d| NotificationFacts::VendorInvoiceDueDigest(Box::new(d))),
+            ),
             _ => Ok(None),
         }
     }

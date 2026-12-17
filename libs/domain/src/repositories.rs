@@ -8,6 +8,7 @@ pub mod item_file;
 pub mod lot_cost;
 pub mod notification;
 pub mod package;
+pub mod payable;
 pub mod production;
 pub mod purchasing;
 pub mod sales;
@@ -20,6 +21,7 @@ pub mod stock_issue;
 pub mod stock_opening;
 pub mod stock_transfer;
 pub mod vendor_invoice;
+pub mod vendor_payment;
 pub mod warehouse;
 
 use chrono::{DateTime, Utc};
