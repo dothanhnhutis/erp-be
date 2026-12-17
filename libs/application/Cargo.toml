@@ -26,6 +26,7 @@ thiserror.workspace = true
 tracing.workspace = true
 image.workspace = true
 rust_xlsxwriter.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 calamine.workspace = true
