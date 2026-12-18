@@ -40,4 +40,9 @@ Loại tạm không truyền được luồng thông báo trực tiếp, nên s�
 
 ## Email
 
-Mặc định email vào Mailpit, chỉ xem được trên máy này ở http://localhost:8026. Để gửi thật, đặt `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_AUTH=password`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM`.
+Mặc định email vào Mailpit, chỉ xem được trên máy này ở http://localhost:8026. Để gửi thật qua Gmail, đặt `MAIL_FROM`, `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_TLS=starttls`, `SMTP_USERNAME` là địa chỉ Gmail, rồi chọn một trong hai cách đăng nhập:
+
+- App Password: `SMTP_AUTH=password`, `SMTP_PASSWORD` là mật khẩu ứng dụng 16 ký tự. Gmail cần bật xác minh 2 bước.
+- OAuth2: `SMTP_AUTH=xoauth2`, `SMTP_OAUTH_CLIENT_ID`, `SMTP_OAUTH_CLIENT_SECRET`, `SMTP_OAUTH_REFRESH_TOKEN`. Refresh token lấy ở OAuth Playground với scope `https://mail.google.com/`, đăng nhập đúng Gmail ở `SMTP_USERNAME`. App OAuth phải ở trạng thái In production, để Testing thì token hết hạn sau 7 ngày.
+
+Sửa xong chạy `deploy.sh --no-pull`.
