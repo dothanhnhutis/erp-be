@@ -98,9 +98,6 @@ impl BomListQuery {
 #[serde(deny_unknown_fields)]
 pub struct BomPhaseRequest {
     pub code: String,
-    pub name: String,
-    #[validate(length(max = 5000, message = "Hướng dẫn của pha tối đa 5000 ký tự"))]
-    pub instructions: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -125,6 +122,7 @@ pub struct BomContentRequest {
     pub phases: Vec<BomPhaseRequest>,
     #[validate(nested)]
     pub lines: Vec<BomLineRequest>,
+    pub process_doc: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -144,6 +142,7 @@ pub struct CreateBomRequest {
     pub phases: Vec<BomPhaseRequest>,
     #[validate(nested)]
     pub lines: Vec<BomLineRequest>,
+    pub process_doc: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -249,8 +248,6 @@ pub struct BomPhaseResponse {
     pub id: Uuid,
     pub seq: i32,
     pub code: String,
-    pub name: String,
-    pub instructions: Option<String>,
 }
 
 impl From<BomPhaseRecord> for BomPhaseResponse {
@@ -259,8 +256,6 @@ impl From<BomPhaseRecord> for BomPhaseResponse {
             id: p.id,
             seq: p.seq,
             code: p.code,
-            name: p.name,
-            instructions: p.instructions,
         }
     }
 }
@@ -308,6 +303,7 @@ pub struct BomDetailResponse {
     pub bom: BomResponse,
     pub phases: Vec<BomPhaseResponse>,
     pub lines: Vec<BomLineResponse>,
+    pub process_doc: Option<serde_json::Value>,
 }
 
 impl From<BomDetail> for BomDetailResponse {
@@ -316,6 +312,7 @@ impl From<BomDetail> for BomDetailResponse {
             bom: d.bom.into(),
             phases: d.phases.into_iter().map(Into::into).collect(),
             lines: d.lines.into_iter().map(Into::into).collect(),
+            process_doc: d.process_doc,
         }
     }
 }
@@ -570,8 +567,6 @@ pub struct OrderPhaseResponse {
     pub id: Uuid,
     pub seq: i32,
     pub code: String,
-    pub name: String,
-    pub instructions: Option<String>,
 }
 
 impl From<OrderPhaseRecord> for OrderPhaseResponse {
@@ -580,8 +575,6 @@ impl From<OrderPhaseRecord> for OrderPhaseResponse {
             id: p.id,
             seq: p.seq,
             code: p.code,
-            name: p.name,
-            instructions: p.instructions,
         }
     }
 }
@@ -805,6 +798,7 @@ pub struct ProductionOrderDetailResponse {
     #[serde(flatten)]
     pub order: ProductionOrderResponse,
     pub phases: Vec<OrderPhaseResponse>,
+    pub process_doc: Option<serde_json::Value>,
     pub materials: Vec<OrderMaterialResponse>,
     pub reservations: Vec<ReservationResponse>,
     pub issues: Vec<OrderIssueResponse>,
@@ -817,6 +811,7 @@ impl From<ProductionOrderDetail> for ProductionOrderDetailResponse {
         Self {
             order: d.order.into(),
             phases: d.phases.into_iter().map(Into::into).collect(),
+            process_doc: d.process_doc,
             materials: d.materials.into_iter().map(Into::into).collect(),
             reservations: d.reservations.into_iter().map(Into::into).collect(),
             issues: d.issues.into_iter().map(Into::into).collect(),

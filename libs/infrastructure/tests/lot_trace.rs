@@ -306,7 +306,11 @@ impl Fx {
                     effective_to: None,
                     notes: None,
                     created_by: self.maker,
-                    content: BomContent { phases, lines },
+                    content: BomContent {
+                        phases,
+                        lines,
+                        process_doc: None,
+                    },
                 },
                 &Self::actor(self.maker),
             )
@@ -596,11 +600,7 @@ async fn trace_follows_lots_through_production(pool: PgPool) {
         fx.semi,
         ProductionType::Compounding,
         "100",
-        vec![NewBomPhase {
-            code: "A".into(),
-            name: "Pha A".into(),
-            instructions: None,
-        }],
+        vec![NewBomPhase { code: "A".into() }],
         vec![
             Fx::bom_line(Some("A"), fx.nia, "10"),
             Fx::bom_line(Some("A"), fx.gly, "90"),

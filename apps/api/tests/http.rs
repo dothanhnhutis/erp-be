@@ -406,7 +406,7 @@ async fn saving_over_a_newer_formula_is_409_stale(pool: PgPool) {
                 "production_type": "COMPOUNDING",
                 "output_qty": "100",
                 "effective_from": "2026-12-01",
-                "phases": [{ "code": "A", "name": "Pha A" }],
+                "phases": [{ "code": "A" }],
                 "lines": [{ "phase_code": "A", "component_item_id": items[1], "qty": "30" }],
             }),
         )

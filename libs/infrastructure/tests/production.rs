@@ -265,11 +265,7 @@ impl Fx {
     }
 
     fn phase(code: &str) -> NewBomPhase {
-        NewBomPhase {
-            code: code.into(),
-            name: format!("Pha {code}"),
-            instructions: Some("Khuấy 500 vòng/phút, 70 °C".into()),
-        }
+        NewBomPhase { code: code.into() }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -295,7 +291,11 @@ impl Fx {
                     effective_to: None,
                     notes: None,
                     created_by: self.maker,
-                    content: BomContent { phases, lines },
+                    content: BomContent {
+                        phases,
+                        lines,
+                        process_doc: None,
+                    },
                 },
                 &Self::actor(self.maker),
             )
@@ -598,7 +598,8 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
                 1,
                 BomContent {
                     phases: vec![],
-                    lines: vec![]
+                    lines: vec![],
+                    process_doc: None,
                 },
                 &maker
             )
@@ -696,7 +697,8 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
                 1,
                 BomContent {
                     phases: vec![],
-                    lines: vec![]
+                    lines: vec![],
+                    process_doc: None,
                 },
                 &maker
             )
@@ -1761,6 +1763,7 @@ async fn editing_a_formula_from_an_old_copy_is_refused(pool: PgPool) {
     let lines = |qty: &str| BomContent {
         phases: vec![Fx::phase("A")],
         lines: vec![Fx::line(Some("A"), fx.gly, qty, "0")],
+        process_doc: None,
     };
 
     let BomWrite::Done(patched) = fx
@@ -1818,4 +1821,76 @@ async fn editing_a_formula_from_an_old_copy_is_refused(pool: PgPool) {
     assert_eq!(stale, 1);
     let saved = fx.boms.find(id).await.unwrap().unwrap();
     assert_eq!(saved.lines[0].qty, dec("31"));
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn process_doc_follows_versions_and_orders(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let maker = Fx::actor(fx.maker);
+    let BomWrite::Done(draft) = fx
+        .bom(
+            fx.semi,
+            ProductionType::Compounding,
+            "100",
+            "1",
+            fx.today,
+            vec![Fx::phase("A")],
+            vec![Fx::line(Some("A"), fx.gly, "100", "0")],
+        )
+        .await
+    else {
+        panic!("tạo công thức");
+    };
+    assert_eq!(draft.process_doc, None);
+    let id = draft.bom.id;
+    let doc = serde_json::json!({"type": "doc", "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "Đun 70 °C, khuấy 15 phút"}]}
+    ]});
+    let saved = fx
+        .boms
+        .replace_content(
+            id,
+            fx.revision(id).await,
+            BomContent {
+                phases: vec![Fx::phase("A")],
+                lines: vec![Fx::line(Some("A"), fx.gly, "100", "0")],
+                process_doc: Some(doc.clone()),
+            },
+            &maker,
+        )
+        .await
+        .unwrap();
+    let BomWrite::Done(d) = &saved else {
+        panic!("lưu nội dung: {saved:?}");
+    };
+    assert_eq!(d.process_doc.as_ref(), Some(&doc));
+    assert_eq!(
+        d.phases.iter().map(|p| p.code.as_str()).collect::<Vec<_>>(),
+        ["A"]
+    );
+    fx.active_bom(saved).await;
+
+    let order = fx.order(fx.semi, "100", "BTP-QT").await;
+    let draft_order = fx.orders.find(order).await.unwrap().unwrap();
+    assert_eq!(draft_order.process_doc.as_ref(), Some(&doc));
+    let OrderWrite::Done(out) = fx
+        .orders
+        .release(order, fx.maker, vec![], &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("phát lệnh");
+    };
+    assert_eq!(out.detail.process_doc.as_ref(), Some(&doc));
+    assert_eq!(out.detail.phases[0].code, "A");
+
+    let BomWrite::Done(v2) = fx
+        .boms
+        .copy(id, fx.today + Duration::days(10), fx.maker, &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("sao chép");
+    };
+    assert_eq!(v2.process_doc.as_ref(), Some(&doc));
 }

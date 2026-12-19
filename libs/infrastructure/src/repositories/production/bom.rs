@@ -79,7 +79,7 @@ const SELECT_BOM: &str = "SELECT b.id, b.production_type, b.version, b.revision,
      LEFT JOIN users au ON au.id = b.approved_by \
      LEFT JOIN users ou ON ou.id = b.obsoleted_by";
 
-const SELECT_PHASES: &str = "SELECT id, seq, code, name, instructions FROM bom_phases \
+const SELECT_PHASES: &str = "SELECT id, seq, code FROM bom_phases \
      WHERE bom_id = $1 ORDER BY seq";
 
 const SELECT_LINES: &str = "SELECT bl.id, bl.line_no, ph.code AS phase_code, bl.uom_id, \
@@ -305,7 +305,7 @@ pub(crate) async fn fetch_detail(
     let Some(bom) = fetch_record(conn, id).await? else {
         return Ok(None);
     };
-    let phases: Vec<(Uuid, i32, String, String, Option<String>)> = sqlx::query_as(SELECT_PHASES)
+    let phases: Vec<(Uuid, i32, String)> = sqlx::query_as(SELECT_PHASES)
         .bind(id)
         .fetch_all(&mut *conn)
         .await
@@ -315,22 +315,23 @@ pub(crate) async fn fetch_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
+    let process_doc: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT process_doc FROM boms WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
     Ok(Some(BomDetail {
         bom,
         phases: phases
             .into_iter()
-            .map(|(id, seq, code, name, instructions)| BomPhaseRecord {
-                id,
-                seq,
-                code,
-                name,
-                instructions,
-            })
+            .map(|(id, seq, code)| BomPhaseRecord { id, seq, code })
             .collect(),
         lines: lines
             .into_iter()
             .map(BomLineRecord::try_from)
             .collect::<Result<_, _>>()?,
+        process_doc,
     }))
 }
 
@@ -560,14 +561,11 @@ async fn write_content(
     let mut phase_ids: HashMap<String, Uuid> = HashMap::new();
     for (seq, p) in (1..).zip(&content.phases) {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO bom_phases (bom_id, seq, code, name, instructions) \
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            "INSERT INTO bom_phases (bom_id, seq, code) VALUES ($1, $2, $3) RETURNING id",
         )
         .bind(bom_id)
         .bind(seq)
         .bind(&p.code)
-        .bind(&p.name)
-        .bind(p.instructions.as_deref())
         .fetch_one(&mut **tx)
         .await
         .map_err(map_sqlx_error)?;
@@ -599,6 +597,12 @@ async fn write_content(
         .await
         .map_err(map_sqlx_error)?;
     }
+    sqlx::query("UPDATE boms SET process_doc = $2 WHERE id = $1")
+        .bind(bom_id)
+        .bind(&content.process_doc)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_sqlx_error)?;
     Ok(Ok(()))
 }
 
@@ -1007,9 +1011,11 @@ impl BomRepo for PgBomRepo {
         let version = next_version(&mut tx, item_id).await?;
         let new_id: Uuid = sqlx::query_scalar(
             "INSERT INTO boms (item_id, production_type, version, output_qty, uom_id, uom_code, \
-             uom_name, conversion_factor, yield_rate, effective_from, notes, created_by) \
+             uom_name, conversion_factor, yield_rate, effective_from, notes, created_by, \
+             process_doc) \
              SELECT item_id, production_type, $2, output_qty, uom_id, uom_code, uom_name, \
-             conversion_factor, yield_rate, $3, notes, $4 FROM boms WHERE id = $1 RETURNING id",
+             conversion_factor, yield_rate, $3, notes, $4, process_doc FROM boms WHERE id = $1 \
+             RETURNING id",
         )
         .bind(id)
         .bind(version)
@@ -1019,8 +1025,8 @@ impl BomRepo for PgBomRepo {
         .await
         .map_err(map_sqlx_error)?;
         sqlx::query(
-            "INSERT INTO bom_phases (bom_id, seq, code, name, instructions) \
-             SELECT $2, seq, code, name, instructions FROM bom_phases WHERE bom_id = $1",
+            "INSERT INTO bom_phases (bom_id, seq, code) \
+             SELECT $2, seq, code FROM bom_phases WHERE bom_id = $1",
         )
         .bind(id)
         .bind(new_id)

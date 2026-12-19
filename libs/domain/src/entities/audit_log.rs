@@ -342,7 +342,10 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         "bom_phases",
         "Công đoạn của công thức",
         ID,
-        &[reference("bom_id", "boms"), LabelPart::Column("name")],
+        &[
+            reference("bom_id", "boms"),
+            LabelPart::Prefixed("pha ", "code"),
+        ],
     ),
     table(
         "production_orders",
@@ -362,7 +365,7 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         ID,
         &[
             reference("order_id", "production_orders"),
-            LabelPart::Column("name"),
+            LabelPart::Prefixed("pha ", "code"),
         ],
     ),
     table(

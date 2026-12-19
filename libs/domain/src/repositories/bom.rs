@@ -50,8 +50,6 @@ pub struct BomFilter {
 #[derive(Debug, Clone)]
 pub struct NewBomPhase {
     pub code: String,
-    pub name: String,
-    pub instructions: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +66,7 @@ pub struct NewBomLine {
 pub struct BomContent {
     pub phases: Vec<NewBomPhase>,
     pub lines: Vec<NewBomLine>,
+    pub process_doc: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]

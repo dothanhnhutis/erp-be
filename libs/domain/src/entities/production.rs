@@ -221,8 +221,6 @@ pub struct BomPhaseRecord {
     pub id: Uuid,
     pub seq: i32,
     pub code: String,
-    pub name: String,
-    pub instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,6 +245,7 @@ pub struct BomDetail {
     pub bom: BomRecord,
     pub phases: Vec<BomPhaseRecord>,
     pub lines: Vec<BomLineRecord>,
+    pub process_doc: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,8 +432,6 @@ pub struct OrderPhaseRecord {
     pub id: Uuid,
     pub seq: i32,
     pub code: String,
-    pub name: String,
-    pub instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,6 +542,7 @@ pub struct ProductionReceiptRecord {
 pub struct ProductionOrderDetail {
     pub order: ProductionOrderRecord,
     pub phases: Vec<OrderPhaseRecord>,
+    pub process_doc: Option<serde_json::Value>,
     pub materials: Vec<OrderMaterialRecord>,
     pub reservations: Vec<ReservationRecord>,
     pub issues: Vec<OrderIssueRef>,

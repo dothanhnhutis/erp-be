@@ -38,7 +38,8 @@ pub const INVALID_LINE_QTY: &str =
 pub const INVALID_PERIOD: &str = "Ngày hết hiệu lực phải sau ngày bắt đầu hiệu lực";
 pub const INVALID_PHASE_CODE: &str = "Mã pha chỉ gồm chữ cái không dấu, số và . _ - (bắt đầu \
      bằng chữ hoặc số, tối đa 10 ký tự)";
-pub const PHASE_NAME_REQUIRED: &str = "Vui lòng nhập tên pha (tối đa 200 ký tự)";
+pub const INVALID_PROCESS_DOC: &str = "Mô tả quy trình sản xuất không hợp lệ";
+pub const PROCESS_DOC_TOO_LARGE: &str = "Mô tả quy trình sản xuất quá dài";
 pub const LINES_REQUIRED: &str = "Công thức phải có ít nhất một dòng thành phần";
 pub const TOO_MANY_PHASES: &str = "Công thức tối đa 50 pha";
 pub const TOO_MANY_LINES: &str = "Công thức tối đa 500 dòng";
@@ -50,7 +51,7 @@ pub const ALREADY_SUBMITTED: &str = "Công thức đã gửi duyệt, đang ch�
 
 const MAX_PHASES: usize = 50;
 const PHASE_CODE_MAX_CHARS: usize = 10;
-const PHASE_NAME_MAX_CHARS: usize = 200;
+const PROCESS_DOC_MAX_BYTES: usize = 200_000;
 
 #[derive(Debug, Clone, Copy)]
 enum Op {
@@ -181,18 +182,27 @@ fn phase_code(code: &str) -> Result<String, AppError> {
 }
 
 fn phase(req: BomPhaseRequest) -> Result<NewBomPhase, AppError> {
-    let name = req.name.trim();
-    if name.is_empty() || name.chars().count() > PHASE_NAME_MAX_CHARS {
-        return Err(AppError::Validation(PHASE_NAME_REQUIRED.into()));
-    }
     Ok(NewBomPhase {
         code: phase_code(&req.code)?,
-        name: name.to_owned(),
-        instructions: req
-            .instructions
-            .as_deref()
-            .and_then(normalize_optional_text),
     })
+}
+
+fn process_doc(doc: Option<serde_json::Value>) -> Result<Option<serde_json::Value>, AppError> {
+    let Some(doc) = doc else {
+        return Ok(None);
+    };
+    if doc.get("type").and_then(serde_json::Value::as_str) != Some("doc") {
+        return Err(AppError::Validation(INVALID_PROCESS_DOC.into()));
+    }
+    let has_content = match doc.get("content") {
+        None => false,
+        Some(serde_json::Value::Array(nodes)) => !nodes.is_empty(),
+        Some(_) => return Err(AppError::Validation(INVALID_PROCESS_DOC.into())),
+    };
+    if serde_json::to_vec(&doc).map_or(usize::MAX, |b| b.len()) > PROCESS_DOC_MAX_BYTES {
+        return Err(AppError::Validation(PROCESS_DOC_TOO_LARGE.into()));
+    }
+    Ok(has_content.then_some(doc))
 }
 
 fn line(req: BomLineRequest) -> Result<NewBomLine, AppError> {
@@ -214,6 +224,7 @@ fn line(req: BomLineRequest) -> Result<NewBomLine, AppError> {
 fn content(
     phases: Vec<BomPhaseRequest>,
     lines: Vec<BomLineRequest>,
+    doc: Option<serde_json::Value>,
 ) -> Result<BomContent, AppError> {
     if lines.is_empty() {
         return Err(AppError::Validation(LINES_REQUIRED.into()));
@@ -227,6 +238,7 @@ fn content(
     Ok(BomContent {
         phases: phases.into_iter().map(phase).collect::<Result<_, _>>()?,
         lines: lines.into_iter().map(line).collect::<Result<_, _>>()?,
+        process_doc: process_doc(doc)?,
     })
 }
 
@@ -293,7 +305,7 @@ impl<R: BomRepo> BomService<R> {
             effective_to: req.effective_to,
             notes: req.notes.as_deref().and_then(normalize_optional_text),
             created_by,
-            content: content(req.phases, req.lines)?,
+            content: content(req.phases, req.lines, req.process_doc)?,
         };
         let detail = map_write(self.repo.create(bom, &actor.audit_id()).await?, Op::Edit)?;
         tracing::info!(
@@ -341,7 +353,7 @@ impl<R: BomRepo> BomService<R> {
         id: Uuid,
         req: BomContentRequest,
     ) -> Result<BomDetailResponse, AppError> {
-        let content = content(req.phases, req.lines)?;
+        let content = content(req.phases, req.lines, req.process_doc)?;
         let detail = map_write(
             self.repo
                 .replace_content(id, req.revision, content, &actor.audit_id())
@@ -591,7 +603,7 @@ mod tests {
             "production_type": "COMPOUNDING",
             "output_qty": "100",
             "effective_from": "2026-12-01",
-            "phases": [{"code": " a ", "name": " Pha nước "}],
+            "phases": [{"code": " a "}],
             "lines": [{"phase_code": "a", "component_item_id": Uuid::now_v7(), "qty": "30",
                        "scrap_rate": "0.02"}],
         });
@@ -611,13 +623,19 @@ mod tests {
             (json!({"yield_rate": "0"}), INVALID_YIELD_RATE),
             (json!({"effective_to": "2026-12-01"}), INVALID_PERIOD),
             (json!({"lines": []}), LINES_REQUIRED),
+            (json!({"phases": [{"code": "A B"}]}), INVALID_PHASE_CODE),
+            (json!({"process_doc": {"type": "p"}}), INVALID_PROCESS_DOC),
             (
-                json!({"phases": [{"code": "A B", "name": "x"}]}),
-                INVALID_PHASE_CODE,
+                json!({"process_doc": {"type": "doc", "content": "x"}}),
+                INVALID_PROCESS_DOC,
             ),
             (
-                json!({"phases": [{"code": "A", "name": " "}]}),
-                PHASE_NAME_REQUIRED,
+                json!({"process_doc": {"type": "doc", "content": [
+                    {"type": "paragraph", "content": [
+                        {"type": "text", "text": "x".repeat(200_001)}
+                    ]}
+                ]}}),
+                PROCESS_DOC_TOO_LARGE,
             ),
             (
                 json!({"lines": [{"component_item_id": Uuid::now_v7(), "qty": "1",
@@ -638,13 +656,32 @@ mod tests {
         assert!(svc.repo.created.lock().unwrap().is_empty());
 
         let _ = svc.create(grant(), &actor, body(json!({}))).await;
+        {
+            let created = svc.repo.created.lock().unwrap();
+            let bom = &created[0];
+            assert_eq!(bom.yield_rate, Decimal::ONE);
+            assert_eq!(bom.content.phases[0].code, "A");
+            assert_eq!(bom.content.process_doc, None);
+            assert_eq!(bom.content.lines[0].phase_code.as_deref(), Some("A"));
+            assert_eq!(bom.content.lines[0].scrap_rate.to_string(), "0.02");
+        }
+
+        let doc = json!({"type": "doc", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "Khuấy 70 °C"}]}
+        ]});
+        let _ = svc
+            .create(grant(), &actor, body(json!({"process_doc": doc.clone()})))
+            .await;
+        let _ = svc
+            .create(
+                grant(),
+                &actor,
+                body(json!({"process_doc": {"type": "doc", "content": []}})),
+            )
+            .await;
         let created = svc.repo.created.lock().unwrap();
-        let bom = &created[0];
-        assert_eq!(bom.yield_rate, Decimal::ONE);
-        assert_eq!(bom.content.phases[0].code, "A");
-        assert_eq!(bom.content.phases[0].name, "Pha nước");
-        assert_eq!(bom.content.lines[0].phase_code.as_deref(), Some("A"));
-        assert_eq!(bom.content.lines[0].scrap_rate.to_string(), "0.02");
+        assert_eq!(created[1].content.process_doc, Some(doc));
+        assert_eq!(created[2].content.process_doc, None);
     }
 
     #[tokio::test]

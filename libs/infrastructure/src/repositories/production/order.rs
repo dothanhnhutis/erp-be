@@ -680,12 +680,19 @@ async fn fetch_detail(
     let Some(order) = fetch_record(conn, id).await? else {
         return Ok(None);
     };
-    let phases: Vec<(Uuid, i32, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, seq, code, name, instructions FROM production_order_phases \
-         WHERE order_id = $1 ORDER BY seq",
+    let phases: Vec<(Uuid, i32, String)> = sqlx::query_as(
+        "SELECT id, seq, code FROM production_order_phases WHERE order_id = $1 ORDER BY seq",
     )
     .bind(id)
     .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let process_doc: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT CASE WHEN o.status = 'DRAFT' THEN b.process_doc ELSE o.process_doc END \
+             FROM production_orders o JOIN boms b ON b.id = o.bom_id WHERE o.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
     let materials = fetch_materials(conn, id).await?;
@@ -740,14 +747,9 @@ async fn fetch_detail(
         order,
         phases: phases
             .into_iter()
-            .map(|(id, seq, code, name, instructions)| OrderPhaseRecord {
-                id,
-                seq,
-                code,
-                name,
-                instructions,
-            })
+            .map(|(id, seq, code)| OrderPhaseRecord { id, seq, code })
             .collect(),
+        process_doc,
         materials,
         reservations: reservations
             .into_iter()
@@ -1287,8 +1289,17 @@ async fn snapshot_bom(
             .await
             .map_err(map_sqlx_error)?;
     sqlx::query(
-        "INSERT INTO production_order_phases (order_id, seq, code, name, instructions) \
-         SELECT $2, seq, code, name, instructions FROM bom_phases WHERE bom_id = $1",
+        "INSERT INTO production_order_phases (order_id, seq, code) \
+         SELECT $2, seq, code FROM bom_phases WHERE bom_id = $1",
+    )
+    .bind(bom_id)
+    .bind(order_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    sqlx::query(
+        "UPDATE production_orders SET process_doc = (SELECT process_doc FROM boms WHERE id = $1) \
+         WHERE id = $2",
     )
     .bind(bom_id)
     .bind(order_id)
