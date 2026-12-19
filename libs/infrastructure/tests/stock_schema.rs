@@ -133,8 +133,9 @@ impl Fx {
         .unwrap();
         sqlx::query_scalar(
             "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, uom_name, \
-             conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, unit_cost) \
-             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $4::NUMERIC, $5, $6, 25000) \
+             conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, unit_cost, \
+             exchange_rate) \
+             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $4::NUMERIC, $5, $6, 25000, 1) \
              RETURNING id",
         )
         .bind(gr)
@@ -484,8 +485,8 @@ async fn lots_and_goods_receipts_enforce_status_source_and_invoice(pool: PgPool)
         .unwrap();
     let q = sqlx::query(
         "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, uom_name, \
-         conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id) \
-         VALUES ($1, 2, $2, $3, 'KG', 'Kilôgam', 1, 1, 1, $4, $5)",
+         conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, exchange_rate) \
+         VALUES ($1, 2, $2, $3, 'KG', 'Kilôgam', 1, 1, 1, $4, $5, 1)",
     )
     .bind(gr_id)
     .bind(fx.gly)

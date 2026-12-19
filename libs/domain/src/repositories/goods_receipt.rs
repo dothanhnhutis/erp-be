@@ -230,6 +230,7 @@ pub enum GrWrite<T> {
     NothingToReceive,
     ReceivingBinInvalid,
     ExchangeRateRequired,
+    RateFromOrders,
     CurrencyLocked,
     NoLines,
     InvoiceRequired,

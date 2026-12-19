@@ -102,6 +102,8 @@ pub const INVOICE_REQUIRED: &str = "Phiếu mua trực tiếp cần số và ng�
 pub const INVOICE_CHECK_FAILED: &str = "Phiếu mua trực tiếp đã ghi sổ phải có số và ngày hoá \
      đơn; số hoá đơn không được để trống";
 pub const CURRENCY_LOCKED: &str = "Chỉ đổi được loại tiền khi phiếu chưa có dòng";
+pub const RATE_FROM_ORDERS: &str = "Phiếu nhập theo phiếu mua hàng lấy tỉ giá theo từng phiếu mua, \
+     không sửa được";
 pub const PREFILL_PO_NOT_FOUND: &str = "Có phiếu mua hàng không tồn tại";
 pub const NOTHING_TO_RECEIVE: &str = "Các phiếu mua hàng đã nhận đủ, không còn gì để nhận";
 pub const NO_INVOICE_FILE: &str = "Phiếu chưa có file hoá đơn";
@@ -248,6 +250,7 @@ fn map_write<T>(written: GrWrite<T>, op: Op) -> Result<T, AppError> {
         GrWrite::NothingToReceive => Err(AppError::Conflict(NOTHING_TO_RECEIVE.into())),
         GrWrite::ReceivingBinInvalid => Err(AppError::Validation(RECEIVING_BIN_INVALID.into())),
         GrWrite::ExchangeRateRequired => Err(AppError::Validation(USD_RATE_REQUIRED.into())),
+        GrWrite::RateFromOrders => Err(AppError::Conflict(RATE_FROM_ORDERS.into())),
         GrWrite::CurrencyLocked => Err(AppError::Conflict(CURRENCY_LOCKED.into())),
         GrWrite::NoLines => Err(AppError::Validation(NO_LINES.into())),
         GrWrite::InvoiceRequired => Err(AppError::Validation(INVOICE_REQUIRED.into())),
@@ -472,7 +475,7 @@ where
             (Some(Currency::Vnd), Some(r)) if r != Decimal::ONE => {
                 return Err(AppError::Validation(VND_RATE_MUST_BE_ONE.into()));
             }
-            (Some(Currency::Usd), None) if prefill.is_none() => {
+            (Some(Currency::Usd), None) if req.source_type == GrSourceType::Direct => {
                 return Err(AppError::Validation(USD_RATE_REQUIRED.into()));
             }
             _ => {}
@@ -489,7 +492,7 @@ where
                 .and_then(normalize_optional_text),
             received_at: req.received_at.map(check_received_at).transpose()?,
             currency,
-            exchange_rate,
+            exchange_rate: exchange_rate.filter(|_| req.source_type == GrSourceType::Direct),
             extra_cost: req
                 .extra_cost
                 .map(|c| check_decimal(c, MONEY_LIMIT, INVALID_EXTRA_COST))
@@ -855,6 +858,7 @@ mod tests {
                 GrWrite::NothingToReceive => GrWrite::NothingToReceive,
                 GrWrite::ReceivingBinInvalid => GrWrite::ReceivingBinInvalid,
                 GrWrite::ExchangeRateRequired => GrWrite::ExchangeRateRequired,
+                GrWrite::RateFromOrders => GrWrite::RateFromOrders,
                 GrWrite::CurrencyLocked => GrWrite::CurrencyLocked,
                 GrWrite::NoLines => GrWrite::NoLines,
                 GrWrite::InvoiceRequired => GrWrite::InvoiceRequired,
@@ -1367,6 +1371,7 @@ mod tests {
         for (result, conflict) in [
             (GrWrite::NothingToReceive, NOTHING_TO_RECEIVE),
             (GrWrite::CurrencyLocked, CURRENCY_LOCKED),
+            (GrWrite::RateFromOrders, RATE_FROM_ORDERS),
             (GrWrite::VendorInactive, VENDOR_INACTIVE),
         ] {
             let err = service(Some(result))

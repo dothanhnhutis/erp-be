@@ -87,7 +87,8 @@ const SELECT_RECEIPT: &str = "SELECT g.id, g.gr_number, g.source_type, g.seller_
      g.exchange_rate, g.extra_cost, g.extra_cost_notes, g.notes, g.posted_at, g.cancelled_at, \
      g.cancel_reason, g.created_at, g.updated_at, \
      t.line_count, COALESCE(t.goods_amount, 0) AS goods_amount, \
-     round((COALESCE(t.goods_amount, 0) + g.extra_cost) * g.exchange_rate, 2) AS total_amount_vnd, \
+     round(COALESCE(t.goods_vnd, 0) + (g.extra_cost - COALESCE(t.allocated, 0)) * g.exchange_rate, 2) \
+     AS total_amount_vnd, \
      COALESCE(t.po_numbers, '{}') AS po_numbers, \
      v.id AS vendor_id, v.code AS vendor_code, v.name AS vendor_name, \
      v.is_active AS vendor_is_active, \
@@ -107,6 +108,8 @@ const SELECT_RECEIPT: &str = "SELECT g.id, g.gr_number, g.source_type, g.seller_
      LEFT JOIN files f ON f.id = g.invoice_file_id \
      LEFT JOIN users fu ON fu.id = f.uploaded_by \
      CROSS JOIN LATERAL (SELECT count(*) AS line_count, sum(gl.line_amount) AS goods_amount, \
+         sum((gl.line_amount + gl.allocated_cost) * gl.exchange_rate) AS goods_vnd, \
+         sum(gl.allocated_cost) AS allocated, \
          (SELECT array_agg(DISTINCT po.po_number ORDER BY po.po_number) \
           FROM goods_receipt_lines x \
           JOIN purchase_order_lines pol ON pol.id = x.po_line_id \
@@ -117,7 +120,7 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT gl.id, gl.gr_id, gl.line_no, gl.uom_id, gl.uom_code, gl.uom_name, \
          gl.conversion_factor, gl.received_qty, gl.received_qty_base, gl.invoice_qty, \
-         gl.invoice_qty_base, gl.unit_cost, \
+         gl.invoice_qty_base, gl.unit_cost, gl.exchange_rate, \
          gl.line_amount, gl.allocated_cost, gl.package_count, gl.notes, gl.created_at, \
          gl.updated_at, i.requires_qc, \
          pol.id AS po_line_id, pol.po_id, po.po_number, pol.line_no AS po_line_no, \
@@ -149,8 +152,13 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
 const INSERT_LINE: &str = r#"
     INSERT INTO goods_receipt_lines
         (gr_id, line_no, po_line_id, item_id, uom_id, uom_code, uom_name, conversion_factor,
-         received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, invoice_qty)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, invoice_qty,
+         exchange_rate)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+        COALESCE(
+            (SELECT po.exchange_rate FROM purchase_order_lines pol
+             JOIN purchase_orders po ON po.id = pol.po_id WHERE pol.id = $3),
+            (SELECT exchange_rate FROM goods_receipts WHERE id = $1)))
 "#;
 
 const UPDATE_LINE: &str = r#"
@@ -178,6 +186,10 @@ const UPDATE_RECEIPT: &str = r#"
         notes = CASE WHEN $16::BOOLEAN THEN $17::TEXT ELSE notes END
     WHERE id = $1
 "#;
+
+const SYNC_LINE_RATE: &str = "UPDATE goods_receipt_lines gl SET exchange_rate = g.exchange_rate \
+     FROM goods_receipts g WHERE g.id = gl.gr_id AND gl.gr_id = $1 AND gl.po_line_id IS NULL \
+     AND gl.exchange_rate <> g.exchange_rate";
 
 const SYNC_PO_STATUS: &str = r#"
     UPDATE purchase_orders po SET status = t.status
@@ -354,6 +366,7 @@ struct LineRow {
     invoice_qty: Decimal,
     invoice_qty_base: Decimal,
     unit_cost: Decimal,
+    exchange_rate: Decimal,
     line_amount: Decimal,
     allocated_cost: Decimal,
     package_count: Option<i32>,
@@ -471,6 +484,7 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
             unit_cost: r.unit_cost,
             line_amount: r.line_amount,
             allocated_cost: r.allocated_cost,
+            exchange_rate: r.exchange_rate,
             package_count: r.package_count,
             lot,
             notes: r.notes,
@@ -1177,6 +1191,23 @@ fn vendor_lot_id(d: &Draft) -> Option<Uuid> {
     }
 }
 
+async fn order_rate(
+    conn: &mut PgConnection,
+    drafts: &[Draft],
+) -> Result<Option<Decimal>, RepoError> {
+    let Some(po_line_id) = drafts.iter().find_map(|d| d.po_line_id) else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(
+        "SELECT po.exchange_rate FROM purchase_order_lines pol \
+         JOIN purchase_orders po ON po.id = pol.po_id WHERE pol.id = $1",
+    )
+    .bind(po_line_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 async fn insert_draft(conn: &mut PgConnection, gr_id: Uuid, d: &Draft) -> Result<(), RepoError> {
     let unit = d
         .unit
@@ -1224,7 +1255,7 @@ struct PrefillLine {
 
 struct Prefilled {
     currency: Currency,
-    exchange_rate: Option<Decimal>,
+    exchange_rate: Decimal,
     lines: Vec<NewGrLine>,
     labels: Vec<(String, i32)>,
 }
@@ -1233,7 +1264,6 @@ async fn prefill(
     conn: &mut PgConnection,
     vendor_id: Option<Uuid>,
     currency: Option<Currency>,
-    exchange_rate: Option<Decimal>,
     p: &PoPrefill,
 ) -> Result<Result<Prefilled, GrWrite<GoodsReceiptDetail>>, RepoError> {
     let mut ids = p.po_ids.clone();
@@ -1272,16 +1302,10 @@ async fn prefill(
     if !rejected.is_empty() {
         return Ok(Err(GrWrite::OrdersRejected(rejected)));
     }
-    let exchange_rate = exchange_rate.or(match currency {
-        Currency::Vnd => Some(Decimal::ONE),
-        Currency::Usd => {
-            let first = orders[0].exchange_rate;
-            orders
-                .iter()
-                .all(|o| o.exchange_rate == first)
-                .then_some(first)
-        }
-    });
+    let exchange_rate = match currency {
+        Currency::Vnd => Decimal::ONE,
+        Currency::Usd => orders[0].exchange_rate,
+    };
 
     let lines: Vec<PrefillLine> = sqlx::query_as(
         "SELECT pol.id, po.po_number, pol.line_no, i.item_type, \
@@ -1469,20 +1493,10 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                     "điền sẵn từ PO thì không gửi kèm dòng".into(),
                 ));
             }
-            Some(p) => {
-                match prefill(
-                    &mut tx,
-                    receipt.vendor_id,
-                    receipt.currency,
-                    receipt.exchange_rate,
-                    p,
-                )
-                .await?
-                {
-                    Err(outcome) => return Ok(outcome),
-                    Ok(f) => (f.currency, f.exchange_rate, f.lines, Some(f.labels)),
-                }
-            }
+            Some(p) => match prefill(&mut tx, receipt.vendor_id, receipt.currency, p).await? {
+                Err(outcome) => return Ok(outcome),
+                Ok(f) => (f.currency, Some(f.exchange_rate), f.lines, Some(f.labels)),
+            },
             None => {
                 let currency = receipt.currency.unwrap_or(Currency::Vnd);
                 let rate = receipt
@@ -1490,9 +1504,6 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                     .or((currency == Currency::Vnd).then_some(Decimal::ONE));
                 (currency, rate, receipt.lines, None)
             }
-        };
-        let Some(exchange_rate) = exchange_rate else {
-            return Ok(GrWrite::ExchangeRateRequired);
         };
         let header = Header {
             source_type: receipt.source_type,
@@ -1522,6 +1533,13 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                 ),
             });
         }
+        let exchange_rate = match exchange_rate {
+            Some(rate) => Some(rate),
+            None => order_rate(&mut tx, &drafts).await?,
+        };
+        let Some(exchange_rate) = exchange_rate else {
+            return Ok(GrWrite::ExchangeRateRequired);
+        };
 
         let number = next_document_number(&mut tx, DOC_TYPE)
             .await
@@ -1574,6 +1592,12 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         if !allowed {
             return Ok(GrWrite::WrongStatus(locked.status));
         }
+        if let Some(rate) = patch.exchange_rate
+            && locked.ctx.source_type == GrSourceType::PurchaseOrder
+            && rate != locked.exchange_rate
+        {
+            return Ok(GrWrite::RateFromOrders);
+        }
         if let Some(currency) = patch.currency
             && currency != locked.ctx.currency
         {
@@ -1612,6 +1636,11 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             .bind(extra_notes)
             .bind(notes_set)
             .bind(notes)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        sqlx::query(SYNC_LINE_RATE)
+            .bind(id)
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
@@ -1921,11 +1950,10 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             "UPDATE goods_receipt_lines gl SET allocated_cost = t.allocated \
              FROM UNNEST($1::UUID[], $2::NUMERIC[]) AS t (id, allocated) WHERE gl.id = t.id \
              RETURNING gl.id, \
-             round((gl.line_amount + gl.allocated_cost) * $3 / gl.received_qty_base, 6)",
+             round((gl.line_amount + gl.allocated_cost) * gl.exchange_rate / gl.received_qty_base, 6)",
         )
         .bind(&line_ids)
         .bind(&allocated)
-        .bind(locked.exchange_rate)
         .fetch_all(&mut *tx)
         .await
         .map_err(map_sqlx_error)?

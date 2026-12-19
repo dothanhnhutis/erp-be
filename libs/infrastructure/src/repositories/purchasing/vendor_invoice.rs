@@ -159,7 +159,7 @@ static SELECT_MATCH: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT il.id, il.line_no, il.qty, il.qty_base, il.unit_price, il.uom_code, \
          il.line_amount, {GR_LINE_COLUMNS}, g.vendor_id AS gr_vendor_id, \
-         g.currency AS gr_currency, g.exchange_rate AS gr_exchange_rate, gl.po_line_id, \
+         g.currency AS gr_currency, gl.exchange_rate AS gr_exchange_rate, gl.po_line_id, \
          pol.po_id, pol.line_no AS po_line_no, pol.ordered_qty, pol.ordered_qty_base, \
          pol.unit_price AS po_unit_price, pol.uom_code AS po_uom_code, \
          COALESCE(ge.qty, 0) AS invoiced_elsewhere_qty, \

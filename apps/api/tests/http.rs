@@ -1349,8 +1349,8 @@ async fn batch_dossier_is_downloaded_as_one_zip(pool: PgPool) {
                 (SELECT id FROM files WHERE path = 'hoa-don.pdf'), usr, 'POSTED', now(), usr \
          FROM ref",
         "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, uom_name, \
-             conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id) \
-         SELECT gr, 1, raw, kg, 'KG', 'Kg', 1, 10, 10, bin, lot FROM ref",
+             conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, exchange_rate) \
+         SELECT gr, 1, raw, kg, 'KG', 'Kg', 1, 10, 10, bin, lot, 1 FROM ref",
         "INSERT INTO boms (id, item_id, production_type, version, output_qty, uom_id, uom_code, \
              uom_name, conversion_factor, effective_from, created_by) \
          SELECT bom, semi, 'COMPOUNDING', 1, 1, kg, 'KG', 'Kg', 1, '2026-12-01', usr FROM ref",

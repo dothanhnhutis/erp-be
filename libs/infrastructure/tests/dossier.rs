@@ -171,8 +171,9 @@ impl Fx {
                  VALUES ('GR-' || $1, 'DIRECT', $2, $3, '2026-12-01', $4, $5, 'POSTED', now(), $5) \
                  RETURNING id) \
              INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, \
-                 uom_name, conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id) \
-             SELECT id, 1, $6, $7, 'KG', 'Kg', 1, 10, 10, uuidv7(), $8 FROM gr RETURNING id",
+                 uom_name, conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, \
+                 exchange_rate) \
+             SELECT id, 1, $6, $7, 'KG', 'Kg', 1, 10, 10, uuidv7(), $8, 1 FROM gr RETURNING id",
         )
         .bind(code)
         .bind(self.vendor)

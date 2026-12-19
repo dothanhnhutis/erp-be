@@ -189,8 +189,8 @@ impl Fx {
         let line = sqlx::query_scalar(
             "INSERT INTO goods_receipt_lines (gr_id, line_no, item_id, uom_id, uom_code, \
              uom_name, conversion_factor, received_qty, invoice_qty, storage_bin_id, lot_id, \
-             unit_cost) \
-             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $4::NUMERIC, $5, $6, 0) \
+             unit_cost, exchange_rate) \
+             VALUES ($1, 1, $2, $3, 'KG', 'Kilôgam', 1, $4::NUMERIC, $4::NUMERIC, $5, $6, 0, 1) \
              RETURNING id",
         )
         .bind(gr)

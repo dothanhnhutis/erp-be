@@ -1462,3 +1462,80 @@ async fn short_delivered_order_can_be_closed_and_reopened(pool: PgPool) {
     };
     assert_eq!(open.order.status, PoStatus::Confirmed);
 }
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn receipt_lines_take_the_rate_of_their_own_order(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let (po_a, _, _) = fx
+        .po(
+            fx.v1,
+            "USD",
+            "25000",
+            "CONFIRMED",
+            &[(fx.chai, fx.pcs, "10", "2")],
+        )
+        .await;
+    let (po_b, _, _) = fx
+        .po(
+            fx.v1,
+            "USD",
+            "26000",
+            "CONFIRMED",
+            &[(fx.chai, fx.pcs, "5", "6")],
+        )
+        .await;
+    let d = fx.draft(fx.prefill(fx.v1, vec![po_a, po_b], fx.k1)).await;
+    let mut rates: Vec<_> = d
+        .lines
+        .iter()
+        .map(|l| (l.line_amount.normalize(), l.exchange_rate.normalize()))
+        .collect();
+    rates.sort();
+    assert_eq!(
+        rates,
+        [(dec("20"), dec("25000")), (dec("30"), dec("26000"))]
+    );
+    assert_eq!(d.receipt.total_amount_vnd.normalize(), dec("1280000"));
+
+    let rate = |r: Decimal| GoodsReceiptPatch {
+        exchange_rate: Some(r),
+        ..Default::default()
+    };
+    assert_eq!(
+        fx.update(d.receipt.id, rate(dec("27000"))).await,
+        GrWrite::RateFromOrders
+    );
+    done(fx.update(d.receipt.id, rate(d.receipt.exchange_rate)).await);
+    done(
+        fx.update(
+            d.receipt.id,
+            GoodsReceiptPatch {
+                extra_cost: Some(dec("10")),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    let p = done(fx.post(d.receipt.id).await);
+    let mut costs: Vec<_> = p
+        .lines
+        .iter()
+        .map(|l| l.lot.as_ref().unwrap().unit_cost_vnd.normalize())
+        .collect();
+    costs.sort();
+    assert_eq!(costs, [dec("60000"), dec("187200")]);
+    assert_eq!(p.receipt.total_amount_vnd.normalize(), dec("1536000"));
+
+    let direct = fx
+        .draft(NewGoodsReceipt {
+            currency: Some(Currency::Usd),
+            exchange_rate: Some(dec("25000")),
+            lines: vec![fx.direct(fx.chai, fx.pcs, "1", fx.p01, "2")],
+            ..fx.header(GrSourceType::Direct, None)
+        })
+        .await;
+    assert_eq!(direct.lines[0].exchange_rate.normalize(), dec("25000"));
+    let synced = done(fx.update(direct.receipt.id, rate(dec("25500"))).await);
+    assert_eq!(synced.lines[0].exchange_rate.normalize(), dec("25500"));
+    assert_eq!(synced.receipt.total_amount_vnd.normalize(), dec("51000"));
+}
