@@ -174,6 +174,7 @@ pub struct NewVendorLot {
     pub vendor_lot_code: String,
     pub coa_name: Option<String>,
     pub manufacturer: Option<String>,
+    pub origin: Option<String>,
     pub mfg: Option<PartialDate>,
     pub expiry: Option<PartialDate>,
     pub notes: Option<String>,
@@ -184,6 +185,7 @@ pub struct VendorLotPatch {
     pub vendor_lot_code: Option<String>,
     pub coa_name: Option<Option<String>>,
     pub manufacturer: Option<Option<String>>,
+    pub origin: Option<Option<String>>,
     pub mfg: Option<Option<PartialDate>>,
     pub expiry: Option<Option<PartialDate>>,
     pub notes: Option<Option<String>>,
@@ -194,6 +196,7 @@ impl VendorLotPatch {
         self.vendor_lot_code.is_none()
             && self.coa_name.is_none()
             && self.manufacturer.is_none()
+            && self.origin.is_none()
             && self.mfg.is_none()
             && self.expiry.is_none()
             && self.notes.is_none()

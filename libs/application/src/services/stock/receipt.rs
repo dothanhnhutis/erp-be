@@ -327,6 +327,7 @@ fn new_vendor_lot(req: NewVendorLotRequest) -> Result<NewReceiptVendorLot, AppEr
             .manufacturer
             .as_deref()
             .and_then(normalize_optional_text),
+        origin: req.origin.as_deref().and_then(normalize_optional_text),
         mfg: req.mfg_date,
         expiry: req.expiry_date,
     })
@@ -371,6 +372,10 @@ fn new_line(req: GrLineRequest) -> Result<NewGrLine, AppError> {
         unit_cost,
         package_count: req.package_count.map(package_count).transpose()?,
         notes: req.notes.as_deref().and_then(normalize_optional_text),
+        delivery_note_no: req
+            .delivery_note_no
+            .as_deref()
+            .and_then(normalize_optional_text),
     })
 }
 
@@ -628,6 +633,7 @@ where
                 .map(|p| p.map(package_count).transpose())
                 .transpose()?,
             notes: req.notes.as_deref().map(normalize_optional_text),
+            delivery_note_no: req.delivery_note_no.as_deref().map(normalize_optional_text),
         };
         if patch.is_empty() {
             return Err(AppError::Validation(NOTHING_TO_UPDATE.into()));

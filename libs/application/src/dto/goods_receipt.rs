@@ -79,6 +79,8 @@ pub struct NewVendorLotRequest {
     pub coa_name: Option<String>,
     #[validate(length(max = 255, message = "Tên nhà sản xuất tối đa 255 ký tự"))]
     pub manufacturer: Option<String>,
+    #[validate(length(max = 100, message = "Xuất xứ tối đa 100 ký tự"))]
+    pub origin: Option<String>,
     pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
 }
@@ -100,6 +102,8 @@ pub struct GrLineRequest {
     pub package_count: Option<i32>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
+    #[validate(length(max = 50, message = "Số phiếu giao hàng tối đa 50 ký tự"))]
+    pub delivery_note_no: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -169,6 +173,8 @@ pub struct UpdateGrLineRequest {
     pub package_count: Option<Option<i32>>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
+    #[validate(length(max = 50, message = "Số phiếu giao hàng tối đa 50 ký tự"))]
+    pub delivery_note_no: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -314,6 +320,7 @@ pub struct GoodsReceiptLineResponse {
     pub line_amount_vnd: Decimal,
     pub package_count: Option<i32>,
     pub lot: Option<ReceivedLotResponse>,
+    pub delivery_note_no: Option<String>,
     pub notes: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -347,6 +354,7 @@ impl From<GoodsReceiptLineRecord> for GoodsReceiptLineResponse {
             line_amount_vnd: (r.line_amount * r.exchange_rate).round_dp(2).normalize(),
             package_count: r.package_count,
             lot: r.lot.map(Into::into),
+            delivery_note_no: r.delivery_note_no,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,

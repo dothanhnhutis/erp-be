@@ -82,7 +82,7 @@ static SELECT_LOTS: LazyLock<String> = LazyLock::new(|| {
          ru.email AS released_by_email, \
          ju.id AS rejected_by_id, ju.username AS rejected_by_username, \
          ju.email AS rejected_by_email, \
-         vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.mfg_date, \
+         vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.origin, vl.mfg_date, \
          vl.mfg_date_precision, vl.expiry_date AS vendor_expiry_date, \
          vl.expiry_date_precision AS vendor_expiry_date_precision, \
          COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
@@ -141,6 +141,7 @@ struct LotRow {
     vendor_lot_id: Option<Uuid>,
     vendor_lot_code: Option<String>,
     manufacturer: Option<String>,
+    origin: Option<String>,
     mfg_date: Option<NaiveDate>,
     mfg_date_precision: Option<String>,
     vendor_expiry_date: Option<NaiveDate>,
@@ -181,6 +182,7 @@ impl TryFrom<LotRow> for LotRecord {
                     r.vendor_is_active,
                 ),
                 manufacturer: r.manufacturer,
+                origin: r.origin,
                 mfg: partial_date(r.mfg_date, r.mfg_date_precision.as_deref())?,
                 expiry: partial_date(
                     r.vendor_expiry_date,

@@ -471,6 +471,7 @@ impl Fx {
             mfg: None,
             expiry: None,
             notes: None,
+            origin: None,
         }
     }
 }
@@ -982,6 +983,31 @@ async fn coa_name_is_saved_cleared_and_suggested(pool: PgPool) {
     );
     assert_eq!(patch(Some(None)).await, None);
     assert_eq!(suggest(Some(fx.v1)).await.as_deref(), Some("Glycerine USP"));
+
+    let korean = done(
+        repo.create(
+            NewVendorLot {
+                origin: Some("Hàn Quốc".into()),
+                ..fx.vendor_lot(fx.gly, Some(fx.v1), "T-5")
+            },
+            "test",
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(korean.origin.as_deref(), Some("Hàn Quốc"));
+    let origin = async |origin| {
+        let patch = VendorLotPatch {
+            origin,
+            ..Default::default()
+        };
+        done(repo.update(korean.id, patch, "test").await.unwrap()).origin
+    };
+    assert_eq!(
+        origin(Some(Some("Nhật Bản".into()))).await.as_deref(),
+        Some("Nhật Bản")
+    );
+    assert_eq!(origin(Some(None)).await, None);
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]

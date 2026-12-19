@@ -137,6 +137,7 @@ impl Fx {
             unit_cost: Some(dec("1000")),
             package_count: None,
             notes: None,
+            delivery_note_no: None,
         }
     }
 
@@ -210,6 +211,7 @@ fn vendor_lot(code: &str, coa_name: Option<&str>, expiry: &str) -> Option<Vendor
         manufacturer: Some("CoSeedBioPharm".into()),
         mfg: None,
         expiry: Some(PartialDate::parse(expiry).unwrap()),
+        origin: None,
     }))
 }
 

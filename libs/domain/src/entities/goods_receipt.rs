@@ -164,6 +164,7 @@ pub struct GoodsReceiptLineRecord {
     pub exchange_rate: Decimal,
     pub package_count: Option<i32>,
     pub lot: Option<ReceivedLot>,
+    pub delivery_note_no: Option<String>,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

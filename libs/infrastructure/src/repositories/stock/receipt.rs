@@ -83,7 +83,14 @@ impl PgGoodsReceiptRepo {
 }
 
 const SELECT_RECEIPT: &str = "SELECT g.id, g.gr_number, g.source_type, g.seller_name, \
-     g.invoice_no, g.invoice_date, g.delivery_note_no, g.received_at, g.status, g.currency, \
+     g.invoice_no, g.invoice_date, \
+     CASE WHEN t.line_count = 0 THEN g.delivery_note_no ELSE \
+         (SELECT string_agg(d.no, ', ' ORDER BY d.first_line) \
+          FROM (SELECT x.delivery_note_no AS no, min(x.line_no) AS first_line \
+                FROM goods_receipt_lines x \
+                WHERE x.gr_id = g.id AND x.delivery_note_no IS NOT NULL \
+                GROUP BY x.delivery_note_no) d) END AS delivery_note_no, \
+     g.received_at, g.status, g.currency, \
      g.exchange_rate, g.extra_cost, g.extra_cost_notes, g.notes, g.posted_at, g.cancelled_at, \
      g.cancel_reason, g.created_at, g.updated_at, \
      t.line_count, COALESCE(t.goods_amount, 0) AS goods_amount, \
@@ -121,14 +128,15 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
         "SELECT gl.id, gl.gr_id, gl.line_no, gl.uom_id, gl.uom_code, gl.uom_name, \
          gl.conversion_factor, gl.received_qty, gl.received_qty_base, gl.invoice_qty, \
          gl.invoice_qty_base, gl.unit_cost, gl.exchange_rate, \
-         gl.line_amount, gl.allocated_cost, gl.package_count, gl.notes, gl.created_at, \
+         gl.line_amount, gl.allocated_cost, gl.package_count, gl.notes, gl.delivery_note_no, \
+         gl.created_at, \
          gl.updated_at, i.requires_qc, \
          pol.id AS po_line_id, pol.po_id, po.po_number, pol.line_no AS po_line_no, \
          pol.ordered_qty AS po_ordered_qty, pol.ordered_qty_base AS po_ordered_qty_base, \
          pol.received_qty AS po_received_qty, pol.unit_price AS po_unit_price, \
          pl.id AS lot_id, pl.lot_code, pl.status AS lot_status, \
          pl.unit_cost_vnd AS lot_unit_cost_vnd, \
-         vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.mfg_date, \
+         vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.origin, vl.mfg_date, \
          vl.mfg_date_precision, vl.expiry_date, vl.expiry_date_precision, \
          vl.coa_file_id IS NOT NULL AS has_coa, \
          lv.id AS lot_vendor_id, lv.code AS lot_vendor_code, lv.name AS lot_vendor_name, \
@@ -153,8 +161,8 @@ const INSERT_LINE: &str = r#"
     INSERT INTO goods_receipt_lines
         (gr_id, line_no, po_line_id, item_id, uom_id, uom_code, uom_name, conversion_factor,
          received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, invoice_qty,
-         exchange_rate)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+         delivery_note_no, exchange_rate)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
         COALESCE(
             (SELECT po.exchange_rate FROM purchase_order_lines pol
              JOIN purchase_orders po ON po.id = pol.po_id WHERE pol.id = $3),
@@ -165,7 +173,7 @@ const UPDATE_LINE: &str = r#"
     UPDATE goods_receipt_lines
     SET uom_id = $3, uom_code = $4, uom_name = $5, conversion_factor = $6, received_qty = $7,
         storage_bin_id = $8, vendor_lot_id = $9, unit_cost = $10, package_count = $11, notes = $12,
-        invoice_qty = $13
+        invoice_qty = $13, delivery_note_no = $14
     WHERE id = $2 AND gr_id = $1
 "#;
 
@@ -371,6 +379,7 @@ struct LineRow {
     allocated_cost: Decimal,
     package_count: Option<i32>,
     notes: Option<String>,
+    delivery_note_no: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     requires_qc: bool,
@@ -389,6 +398,7 @@ struct LineRow {
     vendor_lot_id: Option<Uuid>,
     vendor_lot_code: Option<String>,
     manufacturer: Option<String>,
+    origin: Option<String>,
     mfg_date: Option<NaiveDate>,
     mfg_date_precision: Option<String>,
     expiry_date: Option<NaiveDate>,
@@ -418,6 +428,7 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
                     r.lot_vendor_is_active,
                 ),
                 manufacturer: r.manufacturer,
+                origin: r.origin,
                 mfg: partial_date(r.mfg_date, r.mfg_date_precision.as_deref())?,
                 expiry: partial_date(r.expiry_date, r.expiry_date_precision.as_deref())?,
                 has_coa: r.has_coa.unwrap_or(false),
@@ -487,6 +498,7 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
             exchange_rate: r.exchange_rate,
             package_count: r.package_count,
             lot,
+            delivery_note_no: r.delivery_note_no,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -504,6 +516,8 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &GoodsReceiptFilter) {
                 "g.gr_number",
                 "g.invoice_no",
                 "g.delivery_note_no",
+                "(SELECT string_agg(x.delivery_note_no, ' ') FROM goods_receipt_lines x \
+                 WHERE x.gr_id = g.id)",
                 "g.seller_name",
                 "v.code",
                 "v.name",
@@ -960,6 +974,7 @@ struct Draft {
     unit_cost: Decimal,
     package_count: Option<i32>,
     notes: Option<String>,
+    delivery_note_no: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1035,6 +1050,7 @@ async fn to_drafts(
             unit_cost: line.unit_cost.unwrap_or(default_cost),
             package_count: line.package_count,
             notes: line.notes,
+            delivery_note_no: line.delivery_note_no,
         });
     }
     Ok((drafts, rejected))
@@ -1049,7 +1065,7 @@ fn unit_rejection(r: UnitRejection) -> GrLineRejection {
 
 const FIND_VENDOR_LOT: &str = r#"
     SELECT id, manufacturer, mfg_date, mfg_date_precision, expiry_date, expiry_date_precision,
-           coa_name
+           coa_name, origin
     FROM vendor_lots
     WHERE item_id = $1 AND vendor_id IS NOT DISTINCT FROM $2 AND vendor_lot_code = $3
 "#;
@@ -1061,6 +1077,7 @@ type VendorLotRow = (
     Option<NaiveDate>,
     Option<String>,
     Option<NaiveDate>,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -1079,7 +1096,8 @@ async fn resolve_vendor_lot(
             .as_ref()
             .is_none_or(|m| row.1.as_ref() == Some(m))
             && lot.mfg.is_none_or(|d| mfg == Some(d))
-            && lot.expiry.is_none_or(|d| expiry == Some(d)))
+            && lot.expiry.is_none_or(|d| expiry == Some(d))
+            && (row.7.is_none() || lot.origin.is_none() || row.7 == lot.origin))
     };
     for attempt in 0..2 {
         let existing: Option<VendorLotRow> = sqlx::query_as(FIND_VENDOR_LOT)
@@ -1093,12 +1111,16 @@ async fn resolve_vendor_lot(
             if !matches(&row)? {
                 return Ok(Err(GrLineRejection::VendorLotConflict));
             }
-            if row.6.is_none() && lot.coa_name.is_some() {
+            if (row.6.is_none() && lot.coa_name.is_some())
+                || (row.7.is_none() && lot.origin.is_some())
+            {
                 sqlx::query(
-                    "UPDATE vendor_lots SET coa_name = $2 WHERE id = $1 AND coa_name IS NULL",
+                    "UPDATE vendor_lots SET coa_name = COALESCE(coa_name, $2), \
+                     origin = COALESCE(origin, $3) WHERE id = $1",
                 )
                 .bind(row.0)
                 .bind(&lot.coa_name)
+                .bind(&lot.origin)
                 .execute(&mut *conn)
                 .await
                 .map_err(map_sqlx_error)?;
@@ -1110,8 +1132,8 @@ async fn resolve_vendor_lot(
         }
         let created: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO vendor_lots (item_id, vendor_id, vendor_lot_code, manufacturer, \
-             mfg_date, mfg_date_precision, expiry_date, expiry_date_precision, coa_name) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             mfg_date, mfg_date_precision, expiry_date, expiry_date_precision, coa_name, origin) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              ON CONFLICT ON CONSTRAINT uq_vendor_lots_item_vendor_code DO NOTHING RETURNING id",
         )
         .bind(item_id)
@@ -1123,6 +1145,7 @@ async fn resolve_vendor_lot(
         .bind(lot.expiry.map(|d| d.date()))
         .bind(lot.expiry.map(|d| d.precision().as_str()))
         .bind(&lot.coa_name)
+        .bind(&lot.origin)
         .fetch_optional(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -1229,6 +1252,7 @@ async fn insert_draft(conn: &mut PgConnection, gr_id: Uuid, d: &Draft) -> Result
         .bind(d.package_count)
         .bind(d.notes.as_deref())
         .bind(d.invoice_qty)
+        .bind(d.delivery_note_no.as_deref())
         .execute(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -1376,6 +1400,7 @@ async fn prefill(
                     unit_cost: None,
                     package_count: None,
                     notes: None,
+                    delivery_note_no: None,
                 });
                 out.labels.push((l.po_number, l.line_no));
             }
@@ -1568,7 +1593,10 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        for d in &drafts {
+        for d in &mut drafts {
+            if d.delivery_note_no.is_none() {
+                d.delivery_note_no.clone_from(&receipt.delivery_note_no);
+            }
             insert_draft(&mut tx, id, d).await?;
         }
         commit_detail(tx, id).await
@@ -1644,6 +1672,14 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
+        if note_no_set {
+            sqlx::query("UPDATE goods_receipt_lines SET delivery_note_no = $2 WHERE gr_id = $1")
+                .bind(id)
+                .bind(note_no)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+        }
         commit_detail(tx, id).await
     }
 
@@ -1744,10 +1780,11 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             Option<i32>,
             Option<String>,
             Decimal,
+            Option<String>,
         )> = sqlx::query_as(
             "SELECT line_no, po_line_id, item_id, uom_id, uom_code, uom_name, conversion_factor, \
              received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, \
-             invoice_qty FROM goods_receipt_lines WHERE id = $2 AND gr_id = $1",
+             invoice_qty, delivery_note_no FROM goods_receipt_lines WHERE id = $2 AND gr_id = $1",
         )
         .bind(gr_id)
         .bind(line_id)
@@ -1769,6 +1806,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             package_count,
             notes,
             invoice_qty,
+            delivery_note_no,
         )) = current
         else {
             return Ok(GrWrite::LineNotFound);
@@ -1800,6 +1838,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             unit_cost: patch.unit_cost.unwrap_or(unit_cost),
             package_count: patch.package_count.unwrap_or(package_count),
             notes: patch.notes.unwrap_or(notes),
+            delivery_note_no: patch.delivery_note_no.unwrap_or(delivery_note_no),
         }];
         let scope = Scope {
             gr_id: Some(gr_id),
@@ -1836,6 +1875,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             .bind(d.package_count)
             .bind(d.notes.as_deref())
             .bind(d.invoice_qty)
+            .bind(d.delivery_note_no.as_deref())
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;

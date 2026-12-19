@@ -127,6 +127,7 @@ where
                 .manufacturer
                 .as_deref()
                 .and_then(normalize_optional_text),
+            origin: req.origin.as_deref().and_then(normalize_optional_text),
             mfg: req.mfg_date,
             expiry: req.expiry_date,
             notes: req.notes.as_deref().and_then(normalize_optional_text),
@@ -152,6 +153,7 @@ where
                 .transpose()?,
             coa_name: req.coa_name.as_deref().map(normalize_optional_text),
             manufacturer: req.manufacturer.as_deref().map(normalize_optional_text),
+            origin: req.origin.as_deref().map(normalize_optional_text),
             mfg: req.mfg_date,
             expiry: req.expiry_date,
             notes: req.notes.as_deref().map(normalize_optional_text),

@@ -60,6 +60,7 @@ pub struct NewReceiptVendorLot {
     pub vendor_lot_code: String,
     pub coa_name: Option<String>,
     pub manufacturer: Option<String>,
+    pub origin: Option<String>,
     pub mfg: Option<PartialDate>,
     pub expiry: Option<PartialDate>,
 }
@@ -86,6 +87,7 @@ pub struct NewGrLine {
     pub unit_cost: Option<Decimal>,
     pub package_count: Option<i32>,
     pub notes: Option<String>,
+    pub delivery_note_no: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +159,7 @@ pub struct GrLinePatch {
     pub unit_cost: Option<Decimal>,
     pub package_count: Option<Option<i32>>,
     pub notes: Option<Option<String>>,
+    pub delivery_note_no: Option<Option<String>>,
 }
 
 impl GrLinePatch {
@@ -169,6 +172,7 @@ impl GrLinePatch {
             && self.unit_cost.is_none()
             && self.package_count.is_none()
             && self.notes.is_none()
+            && self.delivery_note_no.is_none()
     }
 }
 

@@ -6,11 +6,12 @@ use domain::{
         purchase_order::PoStatus,
         stock::{LotStatus, PartialDate, StockDocStatus},
     },
+    pagination::PageRequest,
     repositories::{
         RepoError,
         goods_receipt::{
-            CHK_GOODS_RECEIPTS_INVOICE, GoodsReceiptPatch, GoodsReceiptRepo, GrLinePatch,
-            GrLineRejection, GrLineTarget, GrWrite, NewGoodsReceipt, NewGrLine,
+            CHK_GOODS_RECEIPTS_INVOICE, GoodsReceiptFilter, GoodsReceiptPatch, GoodsReceiptRepo,
+            GrLinePatch, GrLineRejection, GrLineTarget, GrWrite, NewGoodsReceipt, NewGrLine,
             NewReceiptVendorLot, PoPrefill, PoRejection, VendorLotInput,
         },
         notification::{NotificationDispatchRepo, NotificationFacts},
@@ -326,6 +327,7 @@ impl Fx {
             unit_cost: None,
             package_count: None,
             notes: None,
+            delivery_note_no: None,
         }
     }
 
@@ -342,6 +344,7 @@ impl Fx {
             unit_cost: Some(dec(cost)),
             package_count: None,
             notes: None,
+            delivery_note_no: None,
         }
     }
 
@@ -546,6 +549,7 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
                     manufacturer: None,
                     mfg: None,
                     expiry: Some(expiry),
+                    origin: None,
                 }))),
                 ..Default::default()
             },
@@ -881,6 +885,7 @@ async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
             manufacturer: manufacturer.map(Into::into),
             mfg: None,
             expiry: expiry.map(|e| PartialDate::parse(e).unwrap()),
+            origin: None,
         }));
         l
     };
@@ -945,6 +950,7 @@ async fn coa_name_on_a_line_only_fills_a_vendor_lot_without_one(pool: PgPool) {
             manufacturer: None,
             mfg: None,
             expiry: None,
+            origin: None,
         }));
         let d = fx
             .draft(NewGoodsReceipt {
@@ -1538,4 +1544,147 @@ async fn receipt_lines_take_the_rate_of_their_own_order(pool: PgPool) {
     let synced = done(fx.update(direct.receipt.id, rate(dec("25500"))).await);
     assert_eq!(synced.lines[0].exchange_rate.normalize(), dec("25500"));
     assert_eq!(synced.receipt.total_amount_vnd.normalize(), dec("51000"));
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn delivery_notes_are_kept_per_line(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let (po_a, _, _) = fx
+        .po(
+            fx.v1,
+            "VND",
+            "1",
+            "CONFIRMED",
+            &[(fx.chai, fx.pcs, "10", "2")],
+        )
+        .await;
+    let (po_b, _, _) = fx
+        .po(
+            fx.v1,
+            "VND",
+            "1",
+            "CONFIRMED",
+            &[(fx.chai, fx.pcs, "5", "6")],
+        )
+        .await;
+    let d = fx
+        .draft(NewGoodsReceipt {
+            delivery_note_no: Some("PGH-A".into()),
+            ..fx.prefill(fx.v1, vec![po_a, po_b], fx.k1)
+        })
+        .await;
+    let notes = |d: &GoodsReceiptDetail| -> Vec<Option<String>> {
+        d.lines.iter().map(|l| l.delivery_note_no.clone()).collect()
+    };
+    assert_eq!(notes(&d), [Some("PGH-A".into()), Some("PGH-A".into())]);
+    assert_eq!(d.receipt.delivery_note_no.as_deref(), Some("PGH-A"));
+
+    let d = done(
+        fx.update_line(
+            d.receipt.id,
+            d.lines[1].id,
+            GrLinePatch {
+                delivery_note_no: Some(Some("PGH-B".into())),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(notes(&d), [Some("PGH-A".into()), Some("PGH-B".into())]);
+    assert_eq!(d.receipt.delivery_note_no.as_deref(), Some("PGH-A, PGH-B"));
+
+    let filter = |q: &str| GoodsReceiptFilter {
+        q: Some(q.into()),
+        status: None,
+        source_type: None,
+        vendor_id: None,
+        po_id: None,
+        item_id: None,
+        date_from: None,
+        date_to: None,
+        sort: Vec::new(),
+    };
+    let page = PageRequest {
+        page: 1,
+        page_size: 10,
+    };
+    let found = fx.repo.list(&filter("pgh-b"), page).await.unwrap();
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(found.items[0].id, d.receipt.id);
+
+    let mut extra = fx.direct(fx.chai, fx.pcs, "1", fx.p01, "2");
+    extra.delivery_note_no = Some("PGH-C".into());
+    let direct = fx
+        .draft(NewGoodsReceipt {
+            delivery_note_no: Some("PGH-D".into()),
+            lines: vec![extra, fx.direct(fx.chai, fx.pcs, "1", fx.p01, "2")],
+            ..fx.header(GrSourceType::Direct, None)
+        })
+        .await;
+    assert_eq!(notes(&direct), [Some("PGH-C".into()), Some("PGH-D".into())]);
+    let added = done(
+        fx.repo
+            .add_line(
+                direct.receipt.id,
+                fx.direct(fx.chai, fx.pcs, "1", fx.p01, "2"),
+                &fx.actor,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(added.lines[2].delivery_note_no, None);
+    assert_eq!(
+        added.receipt.delivery_note_no.as_deref(),
+        Some("PGH-C, PGH-D")
+    );
+
+    let all = done(
+        fx.update(
+            direct.receipt.id,
+            GoodsReceiptPatch {
+                delivery_note_no: Some(Some("PGH-X".into())),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(notes(&all), vec![Some("PGH-X".to_owned()); 3]);
+    assert_eq!(all.receipt.delivery_note_no.as_deref(), Some("PGH-X"));
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn vendor_lot_origin_is_kept_and_filled_in(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let line = |origin: Option<&str>| {
+        let mut l = fx.direct(fx.gly, fx.kg, "1", fx.tt, "1");
+        l.vendor_lot = Some(VendorLotInput::New(NewReceiptVendorLot {
+            vendor_lot_code: "XX-1".into(),
+            coa_name: None,
+            manufacturer: None,
+            mfg: None,
+            expiry: None,
+            origin: origin.map(Into::into),
+        }));
+        l
+    };
+    let direct = |lines| NewGoodsReceipt {
+        lines,
+        ..fx.header(GrSourceType::Direct, Some(fx.v1))
+    };
+    let origin = |d: &GoodsReceiptDetail, i: usize| {
+        let vl = d.lines[i].vendor_lot.clone().unwrap();
+        (vl.id, vl.origin)
+    };
+    let first = fx.draft(direct(vec![line(None)])).await;
+    let (id, o) = origin(&first, 0);
+    assert_eq!(o, None);
+
+    let second = fx.draft(direct(vec![line(Some("Pháp"))])).await;
+    assert_eq!(origin(&second, 0), (id, Some("Pháp".into())));
+
+    let third = fx.draft(direct(vec![line(None)])).await;
+    assert_eq!(origin(&third, 0), (id, Some("Pháp".into())));
+
+    let r = rejected(fx.create(direct(vec![line(Some("Đức"))])).await);
+    assert_eq!(r, [(1, GrLineRejection::VendorLotConflict)]);
 }

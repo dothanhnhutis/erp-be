@@ -95,7 +95,7 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
          round(ol.qty_base * ol.unit_cost_vnd, 2) AS value_vnd, ol.package_count, ol.notes, \
          ol.created_at, \
          ol.updated_at, pl.id AS posted_lot_id, pl.lot_code AS posted_lot_code, \
-         vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.mfg_date, \
+         vl.id AS vendor_lot_id, vl.vendor_lot_code, vl.manufacturer, vl.origin, vl.mfg_date, \
          vl.mfg_date_precision, vl.expiry_date, vl.expiry_date_precision, \
          vl.coa_file_id IS NOT NULL AS has_coa, \
          lv.id AS vendor_id, lv.code AS vendor_code, lv.name AS vendor_name, \
@@ -242,6 +242,7 @@ struct LineRow {
     vendor_lot_id: Option<Uuid>,
     vendor_lot_code: Option<String>,
     manufacturer: Option<String>,
+    origin: Option<String>,
     mfg_date: Option<NaiveDate>,
     mfg_date_precision: Option<String>,
     expiry_date: Option<NaiveDate>,
@@ -271,6 +272,7 @@ impl TryFrom<LineRow> for StockOpeningLineRecord {
                     r.vendor_is_active,
                 ),
                 manufacturer: r.manufacturer,
+                origin: r.origin,
                 mfg: partial_date(r.mfg_date, r.mfg_date_precision.as_deref())?,
                 expiry: partial_date(r.expiry_date, r.expiry_date_precision.as_deref())?,
                 has_coa: r.has_coa.unwrap_or(false),

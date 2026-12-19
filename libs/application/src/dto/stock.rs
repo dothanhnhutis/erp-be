@@ -329,6 +329,8 @@ pub struct CreateVendorLotRequest {
     pub coa_name: Option<String>,
     #[validate(length(max = 255, message = "Tên nhà sản xuất tối đa 255 ký tự"))]
     pub manufacturer: Option<String>,
+    #[validate(length(max = 100, message = "Xuất xứ tối đa 100 ký tự"))]
+    pub origin: Option<String>,
     pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
     #[validate(length(max = 2000, message = "Ghi chú tối đa 2000 ký tự"))]
@@ -344,6 +346,8 @@ pub struct UpdateVendorLotRequest {
     pub coa_name: Option<String>,
     #[validate(length(max = 255, message = "Tên nhà sản xuất tối đa 255 ký tự"))]
     pub manufacturer: Option<String>,
+    #[validate(length(max = 100, message = "Xuất xứ tối đa 100 ký tự"))]
+    pub origin: Option<String>,
     #[serde(default, deserialize_with = "nullable")]
     pub mfg_date: Option<Option<PartialDate>>,
     #[serde(default, deserialize_with = "nullable")]
@@ -604,6 +608,7 @@ pub struct VendorLotRefResponse {
     pub vendor_lot_code: String,
     pub vendor: Option<VendorRefResponse>,
     pub manufacturer: Option<String>,
+    pub origin: Option<String>,
     pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
     pub has_coa: bool,
@@ -616,6 +621,7 @@ impl From<VendorLotRef> for VendorLotRefResponse {
             vendor_lot_code: v.vendor_lot_code,
             vendor: v.vendor.map(Into::into),
             manufacturer: v.manufacturer,
+            origin: v.origin,
             mfg_date: v.mfg,
             expiry_date: v.expiry,
             has_coa: v.has_coa,
@@ -819,6 +825,7 @@ pub struct VendorLotResponse {
     pub vendor_lot_code: String,
     pub coa_name: Option<String>,
     pub manufacturer: Option<String>,
+    pub origin: Option<String>,
     pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
     pub is_expired: bool,
@@ -840,6 +847,7 @@ impl From<VendorLotRecord> for VendorLotResponse {
             vendor_lot_code: v.vendor_lot_code,
             coa_name: v.coa_name,
             manufacturer: v.manufacturer,
+            origin: v.origin,
             mfg_date: v.mfg,
             expiry_date: v.expiry,
             is_expired: v.is_expired,

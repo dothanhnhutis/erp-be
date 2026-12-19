@@ -269,6 +269,7 @@ impl Fx {
                         unit_cost: Some(dec("30000")),
                         package_count: None,
                         notes: None,
+                        delivery_note_no: None,
                     }],
                 },
                 &actor,
