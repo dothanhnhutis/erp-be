@@ -190,6 +190,7 @@ pub struct StockIssueRecord {
     pub cancelled_by: Option<UserRef>,
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
+    pub delivery: Option<crate::entities::delivery::DeliveryBrief>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

@@ -22,6 +22,7 @@ pub enum NotificationType {
     VendorPaymentPendingApproval,
     VendorInvoiceDueDigest,
     CustomerReceiptPendingApproval,
+    DeliveryProblem,
 }
 
 impl NotificationType {
@@ -41,6 +42,7 @@ impl NotificationType {
         NotificationType::VendorPaymentPendingApproval,
         NotificationType::VendorInvoiceDueDigest,
         NotificationType::CustomerReceiptPendingApproval,
+        NotificationType::DeliveryProblem,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -60,6 +62,7 @@ impl NotificationType {
             NotificationType::VendorPaymentPendingApproval => "VENDOR_PAYMENT_PENDING_APPROVAL",
             NotificationType::VendorInvoiceDueDigest => "VENDOR_INVOICE_DUE_DIGEST",
             NotificationType::CustomerReceiptPendingApproval => "CUSTOMER_RECEIPT_PENDING_APPROVAL",
+            NotificationType::DeliveryProblem => "DELIVERY_PROBLEM",
         }
     }
 
@@ -88,6 +91,7 @@ impl NotificationType {
                 "Hoá đơn NCC quá hạn / sắp đến hạn hằng ngày"
             }
             NotificationType::CustomerReceiptPendingApproval => "Phiếu thu khách hàng chờ duyệt",
+            NotificationType::DeliveryProblem => "Khách báo có vấn đề khi nhận hàng",
         }
     }
 
@@ -110,6 +114,7 @@ impl NotificationType {
             NotificationType::VendorPaymentPendingApproval => &[codes::VENDOR_PAYMENT_APPROVE],
             NotificationType::VendorInvoiceDueDigest => &[codes::VENDOR_PAYMENT_VIEW],
             NotificationType::CustomerReceiptPendingApproval => &[codes::CUSTOMER_RECEIPT_APPROVE],
+            NotificationType::DeliveryProblem => &[codes::SALES_ORDER_VIEW],
         }
     }
 
@@ -128,6 +133,7 @@ impl NotificationType {
             | NotificationType::StockAlertDigest
             | NotificationType::ProductionShortage
             | NotificationType::VendorInvoiceVariance
+            | NotificationType::DeliveryProblem
             | NotificationType::VendorInvoiceDueDigest => Severity::Warning,
         }
     }
@@ -144,6 +150,7 @@ impl NotificationType {
             | NotificationType::VendorInvoiceVariance
             | NotificationType::VendorPaymentPendingApproval
             | NotificationType::CustomerReceiptPendingApproval
+            | NotificationType::DeliveryProblem
             | NotificationType::VendorInvoiceDueDigest => true,
             NotificationType::PoConfirmed
             | NotificationType::LotReleased
@@ -214,6 +221,7 @@ pub enum NotificationEntity {
     VendorPayment,
     Payable,
     CustomerReceipt,
+    StockIssue,
 }
 
 impl NotificationEntity {
@@ -232,6 +240,7 @@ impl NotificationEntity {
             NotificationEntity::VendorPayment => "VENDOR_PAYMENT",
             NotificationEntity::Payable => "PAYABLE",
             NotificationEntity::CustomerReceipt => "CUSTOMER_RECEIPT",
+            NotificationEntity::StockIssue => "STOCK_ISSUE",
         }
     }
 
@@ -250,6 +259,7 @@ impl NotificationEntity {
             NotificationEntity::VendorInvoice => "vendor-invoices",
             NotificationEntity::VendorPayment => "vendor-payments",
             NotificationEntity::CustomerReceipt => "customer-receipts",
+            NotificationEntity::StockIssue => "stock-issues",
         };
         format!("/{base}/{id}")
     }
@@ -272,6 +282,7 @@ impl std::str::FromStr for NotificationEntity {
             "VENDOR_PAYMENT" => Ok(NotificationEntity::VendorPayment),
             "PAYABLE" => Ok(NotificationEntity::Payable),
             "CUSTOMER_RECEIPT" => Ok(NotificationEntity::CustomerReceipt),
+            "STOCK_ISSUE" => Ok(NotificationEntity::StockIssue),
             other => Err(DomainError::InvalidNotificationEntity(other.to_owned())),
         }
     }
@@ -335,6 +346,7 @@ mod tests {
             NotificationEntity::VendorPayment,
             NotificationEntity::Payable,
             NotificationEntity::CustomerReceipt,
+            NotificationEntity::StockIssue,
         ] {
             assert_eq!(NotificationEntity::from_str(e.as_str()).unwrap(), e);
         }
@@ -383,6 +395,11 @@ mod tests {
             NotificationType::CustomerReceiptPendingApproval
                 .received_by(|c| c == codes::CUSTOMER_RECEIPT_APPROVE)
         );
+        assert_eq!(
+            NotificationEntity::StockIssue.web_path(id),
+            format!("/stock-issues/{id}")
+        );
+        assert!(NotificationType::DeliveryProblem.received_by(|c| c == codes::SALES_ORDER_VIEW));
         assert_eq!(
             NotificationEntity::ProductionOrder.web_path(id),
             format!("/production-orders/{id}")

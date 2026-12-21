@@ -1,6 +1,7 @@
 pub mod adjustment;
 pub mod alert;
 pub mod count;
+pub mod delivery;
 pub mod issue;
 pub(crate) mod ledger;
 pub mod lot;

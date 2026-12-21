@@ -55,6 +55,7 @@ pub struct StockIssueFilter {
     pub item_id: Option<Uuid>,
     pub lot_id: Option<Uuid>,
     pub location_id: Option<Uuid>,
+    pub delivery_status: Option<crate::entities::delivery::DeliveryStatus>,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
     pub sort: Vec<SortKey<StockIssueSort>>,

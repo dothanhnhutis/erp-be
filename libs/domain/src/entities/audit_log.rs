@@ -96,6 +96,7 @@ pub struct AuditTable {
 
 const ID: &[&str] = &["id"];
 const FILE_ID: &[&str] = &["file_id"];
+const ISSUE_ID: &[&str] = &["issue_id"];
 
 const CODE_NAME: &[LabelPart] = &[LabelPart::Column("code"), LabelPart::Column("name")];
 
@@ -309,6 +310,12 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         line_of!("issue_id", "stock_issues"),
     ),
     table(
+        "delivery_confirmations",
+        "Xác nhận nhận hàng",
+        ISSUE_ID,
+        &[reference("issue_id", "stock_issues")],
+    ),
+    table(
         "stock_adjustments",
         "Phiếu điều chỉnh tồn",
         ID,
@@ -512,6 +519,7 @@ mod tests {
             "vendor_payments",
             "vendor_payment_allocations",
             "report_signers",
+            "delivery_confirmations",
         ] {
             assert!(audit_table(name).is_some(), "{name}");
         }

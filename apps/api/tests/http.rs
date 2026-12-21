@@ -285,6 +285,41 @@ async fn logout_ends_the_session(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn delivery_links_are_public_but_checked(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let token = "0".repeat(64);
+    let view = http.get(&format!("/api/v1/deliveries/{token}"), "").await;
+    assert_eq!(view.status, StatusCode::NOT_FOUND);
+    assert_eq!(view.body["error"], "Không tìm thấy phiếu giao hàng");
+    assert_eq!(
+        http.get("/api/v1/deliveries/abc", "").await.status,
+        StatusCode::NOT_FOUND
+    );
+    let path = format!("/api/v1/deliveries/{token}/confirm");
+    let problem_without_note = http
+        .post(
+            &path,
+            "",
+            json!({ "status": "PROBLEM", "receiver_name": "Lan" }),
+        )
+        .await;
+    assert!(
+        problem_without_note.status.is_client_error()
+            && problem_without_note.status != StatusCode::NOT_FOUND,
+        "{}",
+        problem_without_note.status
+    );
+    let unknown = http
+        .post(
+            &path,
+            "",
+            json!({ "status": "RECEIVED", "receiver_name": "Lan" }),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
     let http = Http::new(pool).await;
     for path in [
@@ -311,6 +346,9 @@ async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
         "/api/v1/reports/material-receipts/xlsx?month=2026-11",
         "/api/v1/reports/material-receipts/signers",
         "/api/v1/vendor-lots/coa-name-suggestion",
+        "/api/v1/item-prices",
+        "/api/v1/item-prices/export",
+        "/api/v1/stock-issues/01890000-0000-7000-8000-000000000000/delivery-note",
     ] {
         let res = http.get(path, "").await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{path}");

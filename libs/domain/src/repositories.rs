@@ -3,6 +3,7 @@ pub mod bom;
 pub mod customer_invoice;
 pub mod customer_receipt;
 pub mod customer_return;
+pub mod delivery;
 pub mod dossier;
 pub mod goods_receipt;
 pub mod inventory_period;

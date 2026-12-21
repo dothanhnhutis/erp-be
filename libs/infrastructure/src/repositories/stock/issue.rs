@@ -2,6 +2,7 @@ use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 
 use domain::{
     entities::{
+        delivery::{DeliveryBrief, DeliveryStatus},
         item::ItemRef,
         production::{ProductionOrderRef, ProductionOrderStatus, ProductionType},
         purchase_order::UserRef,
@@ -84,7 +85,8 @@ const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
      cu.id AS created_by_id, cu.username AS created_by_username, cu.email AS created_by_email, \
      pu.id AS posted_by_id, pu.username AS posted_by_username, pu.email AS posted_by_email, \
      xu.id AS cancelled_by_id, xu.username AS cancelled_by_username, \
-     xu.email AS cancelled_by_email \
+     xu.email AS cancelled_by_email, dc.status AS delivery_status, \
+     dc.receiver_name AS delivery_receiver_name, dc.confirmed_at AS delivery_confirmed_at \
      FROM stock_issues gi \
      JOIN users cu ON cu.id = gi.created_by \
      LEFT JOIN vendors v ON v.id = gi.vendor_id \
@@ -92,7 +94,8 @@ const SELECT_ISSUE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, \
      LEFT JOIN sales_orders so ON so.id = gi.sales_order_id \
      LEFT JOIN production_orders po ON po.id = gi.production_order_id \
      LEFT JOIN users pu ON pu.id = gi.posted_by \
-     LEFT JOIN users xu ON xu.id = gi.cancelled_by";
+     LEFT JOIN users xu ON xu.id = gi.cancelled_by \
+     LEFT JOIN delivery_confirmations dc ON dc.issue_id = gi.id";
 
 static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -232,6 +235,9 @@ struct IssueRow {
     cancelled_by_id: Option<Uuid>,
     cancelled_by_username: Option<String>,
     cancelled_by_email: Option<String>,
+    delivery_status: Option<String>,
+    delivery_receiver_name: Option<String>,
+    delivery_confirmed_at: Option<DateTime<Utc>>,
 }
 
 impl TryFrom<IssueRow> for StockIssueRecord {
@@ -278,6 +284,16 @@ impl TryFrom<IssueRow> for StockIssueRecord {
             ),
             cancelled_at: r.cancelled_at,
             cancel_reason: r.cancel_reason,
+            delivery: r
+                .delivery_status
+                .map(|s| -> Result<DeliveryBrief, DomainError> {
+                    Ok(DeliveryBrief {
+                        status: DeliveryStatus::from_str(&s)?,
+                        receiver_name: r.delivery_receiver_name,
+                        confirmed_at: r.delivery_confirmed_at,
+                    })
+                })
+                .transpose()?,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -423,6 +439,11 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &StockIssueFilter) {
             )
             .push_bind(location_id)
             .push(")");
+    }
+    if let Some(status) = f.delivery_status {
+        cond.next(qb)
+            .push("dc.status = ")
+            .push_bind(status.as_str());
     }
     if let Some(from) = f.date_from {
         cond.next(qb)
@@ -1281,7 +1302,8 @@ impl StockIssueRepo for PgStockIssueRepo {
             "SELECT count(*) FROM stock_issues gi \
              LEFT JOIN production_orders po ON po.id = gi.production_order_id \
              LEFT JOIN customers c ON c.id = gi.customer_id \
-             LEFT JOIN sales_orders so ON so.id = gi.sales_order_id",
+             LEFT JOIN sales_orders so ON so.id = gi.sales_order_id \
+             LEFT JOIN delivery_confirmations dc ON dc.issue_id = gi.id",
         );
         push_filters(&mut total, filter);
         let total: i64 = total

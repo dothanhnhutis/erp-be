@@ -204,6 +204,7 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidCustomerInvoiceKind(m)
             | DomainError::InvalidCustomerInvoiceStatus(m)
             | DomainError::InvalidSettlementSource(m)
+            | DomainError::InvalidDeliveryStatus(m)
             | DomainError::InvalidPasswordTokenType(m)
             | DomainError::RevokedPasswordToken(m) => AppError::Validation(m),
             DomainError::Conflict(m) => AppError::Conflict(m),

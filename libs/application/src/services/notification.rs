@@ -11,9 +11,9 @@ use domain::{
     },
     outbox::{CreateNotificationJob, RecallNotificationsJob},
     repositories::notification::{
-        NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
-        NotificationPublisher, NotificationRepo, OrderSummary, PaymentPendingFacts, PendingEmails,
-        PendingLot, ReceiptPendingFacts, RetestLot,
+        DeliveryProblemFacts, NewNotification, NotificationCreated, NotificationDispatchRepo,
+        NotificationFacts, NotificationPublisher, NotificationRepo, OrderSummary,
+        PaymentPendingFacts, PendingEmails, PendingLot, ReceiptPendingFacts, RetestLot,
     },
 };
 use serde_json::json;
@@ -65,6 +65,7 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::VendorPayment => "phiếu chi NCC",
         NotificationEntity::Payable => "công nợ NCC",
         NotificationEntity::CustomerReceipt => "phiếu thu khách hàng",
+        NotificationEntity::StockIssue => "phiếu xuất kho",
     }
 }
 
@@ -315,6 +316,33 @@ fn method_label(method: PaymentMethod) -> &'static str {
         PaymentMethod::Cash => "tiền mặt",
         PaymentMethod::BankTransfer => "chuyển khoản",
     }
+}
+
+fn delivery_problem(f: &DeliveryProblemFacts) -> (String, String) {
+    let vn = chrono::FixedOffset::east_opt(7 * 3600).expect("UTC+7");
+    let mut body = String::new();
+    if let Some(customer) = &f.customer {
+        body.push_str(&format!("Khách hàng: {customer}\n"));
+    }
+    if let Some(so) = &f.so_number {
+        body.push_str(&format!("Đơn bán: {so}\n"));
+    }
+    body.push_str(&format!("Người nhận: {}", f.receiver_name));
+    if let Some(phone) = &f.receiver_phone {
+        body.push_str(&format!(" – {phone}"));
+    }
+    body.push_str(&format!(
+        "\nLúc: {}\nVấn đề: {}",
+        f.confirmed_at.with_timezone(&vn).format("%H:%M %d/%m/%Y"),
+        f.note
+    ));
+    (
+        format!(
+            "Khách báo có vấn đề khi nhận hàng – phiếu xuất {}",
+            f.issue_number
+        ),
+        body,
+    )
 }
 
 fn receipt_pending(f: &ReceiptPendingFacts) -> (String, String) {
@@ -735,6 +763,14 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                 json!({ "receipt_number": f.receipt_number, "customer_code": f.customer_code }),
             )
         }
+        NotificationFacts::DeliveryProblem(f) => {
+            let (title, body) = delivery_problem(f);
+            (
+                title,
+                body,
+                json!({ "issue_number": f.issue_number, "so_number": f.so_number }),
+            )
+        }
         NotificationFacts::VendorInvoiceDueDigest(digest) => {
             let (title, body) = due_digest(digest);
             (
@@ -1051,6 +1087,38 @@ mod tests {
 
     fn job(kind: NotificationType, entity: NotificationEntity) -> CreateNotificationJob {
         CreateNotificationJob::new(kind, entity, Uuid::now_v7(), None)
+    }
+
+    #[test]
+    fn delivery_problem_tells_who_and_what() {
+        let facts = NotificationFacts::DeliveryProblem(Box::new(DeliveryProblemFacts {
+            issue_number: "GI2612-0007".into(),
+            customer: Some("K1 – Khách 1".into()),
+            so_number: Some("SO2612-0002".into()),
+            receiver_name: "Chị Lan".into(),
+            receiver_phone: Some("0909".into()),
+            note: "Thiếu 2 thùng".into(),
+            confirmed_at: chrono::DateTime::parse_from_rfc3339("2026-12-21T03:05:00Z")
+                .unwrap()
+                .to_utc(),
+        }));
+        let n = render(
+            &job(
+                NotificationType::DeliveryProblem,
+                NotificationEntity::StockIssue,
+            ),
+            &facts,
+        );
+        assert_eq!(
+            n.title,
+            "Khách báo có vấn đề khi nhận hàng – phiếu xuất GI2612-0007"
+        );
+        assert!(n.body.contains("Khách hàng: K1 – Khách 1"));
+        assert!(n.body.contains("Đơn bán: SO2612-0002"));
+        assert!(n.body.contains("Người nhận: Chị Lan – 0909"));
+        assert!(n.body.contains("Lúc: 10:05 21/12/2026"));
+        assert!(n.body.contains("Vấn đề: Thiếu 2 thùng"));
+        assert_eq!(n.data["issue_number"], "GI2612-0007");
     }
 
     #[test]

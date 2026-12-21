@@ -81,6 +81,7 @@ pub struct AppConfig {
     pub vendor_invoice_qty_tolerance_pct: u32,
     pub stock_alerts: StockAlertConfig,
     pub company: CompanyConfig,
+    pub web_app_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -259,6 +260,10 @@ impl AppConfig {
             vendor_invoice_qty_tolerance_pct: percent(&env, "VENDOR_INVOICE_QTY_TOLERANCE_PCT")?,
             stock_alerts: StockAlertConfig::from_lookup(get)?,
             company: CompanyConfig::from_lookup(get),
+            web_app_url: env
+                .opt("WEB_APP_URL")
+                .map(|u| u.trim_end_matches('/').to_owned())
+                .filter(|u| !u.is_empty()),
             db_url: env.req(DATABASE_URL)?,
             redis_url: env.req("REDIS_URL")?,
         })

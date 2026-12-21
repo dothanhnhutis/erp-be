@@ -1,6 +1,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
+        delivery::{DeliveryBrief, DeliveryStatus},
         stock::StockDocStatus,
         stock_issue::{
             IssueType, PickedLot, StockIssueDetail, StockIssueLineRecord, StockIssueRecord,
@@ -42,6 +43,7 @@ pub struct StockIssueListQuery {
     pub item_id: Option<Uuid>,
     pub lot_id: Option<Uuid>,
     pub location_id: Option<Uuid>,
+    pub delivery_status: Option<DeliveryStatus>,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
     pub sort: Option<SortParam<StockIssueSort>>,
@@ -66,6 +68,7 @@ impl StockIssueListQuery {
                 item_id: self.item_id,
                 lot_id: self.lot_id,
                 location_id: self.location_id,
+                delivery_status: self.delivery_status,
                 date_from: self.date_from,
                 date_to: self.date_to,
                 sort,
@@ -186,10 +189,29 @@ pub struct StockIssueResponse {
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
+    pub delivery: Option<DeliveryBriefResponse>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeliveryBriefResponse {
+    pub status: DeliveryStatus,
+    pub receiver_name: Option<String>,
+    #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
+    pub confirmed_at: Option<DateTime<Utc>>,
+}
+
+impl From<DeliveryBrief> for DeliveryBriefResponse {
+    fn from(d: DeliveryBrief) -> Self {
+        Self {
+            status: d.status,
+            receiver_name: d.receiver_name,
+            confirmed_at: d.confirmed_at,
+        }
+    }
 }
 
 impl From<StockIssueRecord> for StockIssueResponse {
@@ -215,6 +237,7 @@ impl From<StockIssueRecord> for StockIssueResponse {
             cancelled_by: r.cancelled_by.map(Into::into),
             cancelled_at: r.cancelled_at,
             cancel_reason: r.cancel_reason,
+            delivery: r.delivery.map(Into::into),
             created_at: r.created_at,
             updated_at: r.updated_at,
         }

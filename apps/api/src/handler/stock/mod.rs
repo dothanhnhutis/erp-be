@@ -1,6 +1,7 @@
 pub mod adjustment;
 pub mod alert;
 pub mod count;
+pub mod delivery;
 pub mod issue;
 pub mod lot;
 pub mod material_receipt;

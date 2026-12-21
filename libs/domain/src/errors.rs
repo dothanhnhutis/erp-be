@@ -114,6 +114,9 @@ pub enum DomainError {
     #[error("Trạng thái hoá đơn bán không hợp lệ: {0}")]
     InvalidCustomerInvoiceStatus(String),
 
+    #[error("Trạng thái xác nhận giao hàng không hợp lệ: {0}")]
+    InvalidDeliveryStatus(String),
+
     #[error("Nguồn cấn trừ công nợ không hợp lệ: {0}")]
     InvalidSettlementSource(String),
 

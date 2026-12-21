@@ -18,7 +18,12 @@ where
     S: Clone + Send + Sync + 'static,
     AppState: FromRef<S>,
 {
-    let public_route = Router::new().nest("/auth", auth::create_public_routes(state.clone()));
+    let public_route = Router::new()
+        .nest("/auth", auth::create_public_routes(state.clone()))
+        .nest(
+            "/deliveries",
+            stock::create_public_delivery_routes(state.clone()),
+        );
 
     let private_route = Router::new()
         .nest("/users", user::create_routes(state.clone()))

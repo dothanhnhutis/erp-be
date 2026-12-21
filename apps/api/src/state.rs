@@ -30,6 +30,7 @@ use application::services::{
         adjustment::StockAdjustmentService,
         alert::{StockAlertService, alert_settings},
         count::StockCountService,
+        delivery::DeliveryService,
         issue::StockIssueService,
         lot::LotService,
         lot_reevaluation::LotReevaluationService,
@@ -76,10 +77,10 @@ use infrastructure::{
         session_repo::PgSessionRepo,
         stock::{
             adjustment::PgStockAdjustmentRepo, alert::PgStockAlertRepo, count::PgStockCountRepo,
-            issue::PgStockIssueRepo, lot::PgLotRepo, lot_cost::PgLotCostRepo,
-            material_receipt::PgMaterialReceiptRepo, opening::PgStockOpeningRepo,
-            package::PgPackageRepo, period::PgInventoryPeriodRepo, query::PgStockQueryRepo,
-            receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
+            delivery::PgDeliveryRepo, issue::PgStockIssueRepo, lot::PgLotRepo,
+            lot_cost::PgLotCostRepo, material_receipt::PgMaterialReceiptRepo,
+            opening::PgStockOpeningRepo, package::PgPackageRepo, period::PgInventoryPeriodRepo,
+            query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
             vendor_lot::PgVendorLotRepo,
         },
         user_repo::PgUserRepo,
@@ -133,6 +134,7 @@ pub struct AppState {
     pub vendor_payment_service: Arc<VendorPaymentService<PgVendorPaymentRepo>>,
     pub payable_service: Arc<PayableService<PgPayableRepo>>,
     pub item_price_service: Arc<ItemPriceService<PgItemPriceRepo>>,
+    pub delivery_service: Arc<DeliveryService<PgDeliveryRepo>>,
     pub lot_cost_service: Arc<LotCostService<PgLotCostRepo>>,
     pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
     pub lot_service: Arc<LotService<PgLotRepo>>,
@@ -318,6 +320,11 @@ impl AppState {
         let payable_service = Arc::new(PayableService::new(PgPayableRepo::new(pg_pool.clone())));
         let item_price_service =
             Arc::new(ItemPriceService::new(PgItemPriceRepo::new(pg_pool.clone())));
+        let delivery_service = Arc::new(DeliveryService::new(
+            PgDeliveryRepo::new(pg_pool.clone()),
+            &config.company,
+            config.web_app_url.clone(),
+        ));
         let lot_cost_service = Arc::new(LotCostService::new(PgLotCostRepo::new(pg_pool.clone())));
         let dossier_service = Arc::new(DossierService::new(
             PgDossierRepo::new(pg_pool.clone()),
@@ -368,6 +375,7 @@ impl AppState {
             vendor_payment_service,
             payable_service,
             item_price_service,
+            delivery_service,
             lot_cost_service,
             stock_query_service,
             lot_service,

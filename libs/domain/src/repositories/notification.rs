@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -82,6 +82,18 @@ pub enum NotificationFacts {
     VendorPaymentPendingApproval(Box<PaymentPendingFacts>),
     VendorInvoiceDueDigest(Box<DueDigest>),
     CustomerReceiptPendingApproval(Box<ReceiptPendingFacts>),
+    DeliveryProblem(Box<DeliveryProblemFacts>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryProblemFacts {
+    pub issue_number: String,
+    pub customer: Option<String>,
+    pub so_number: Option<String>,
+    pub receiver_name: String,
+    pub receiver_phone: Option<String>,
+    pub note: String,
+    pub confirmed_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

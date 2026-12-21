@@ -56,6 +56,15 @@ pub mod policy {
         ],
     };
 
+    pub static DELIVERY_LINK: RoutePolicy = RoutePolicy {
+        name: "delivery_link",
+        rules: &[Rule {
+            scope: Ip,
+            limit: 60,
+            window_secs: 15 * 60,
+        }],
+    };
+
     pub static TOKEN_LINK: RoutePolicy = RoutePolicy {
         name: "token_link",
         rules: &[Rule {
@@ -241,7 +250,11 @@ mod tests {
 
     #[test]
     fn policies_have_rules_and_distinct_names() {
-        let all = [&policy::FORGOT_PASSWORD, &policy::TOKEN_LINK];
+        let all = [
+            &policy::FORGOT_PASSWORD,
+            &policy::TOKEN_LINK,
+            &policy::DELIVERY_LINK,
+        ];
         for p in all {
             assert!(!p.rules.is_empty(), "{}", p.name);
             assert!(

@@ -28,6 +28,7 @@ use crate::{
                 scan_stock_count_package_handler, start_stock_count_handler,
                 update_stock_count_handler, update_stock_count_line_handler,
             },
+            delivery::{confirm_delivery_handler, delivery_note_handler, public_delivery_handler},
             issue::{
                 add_stock_issue_line_handler, add_stock_issue_lines_handler,
                 cancel_stock_issue_handler, create_stock_issue_handler, delete_stock_issue_handler,
@@ -302,6 +303,7 @@ where
                 .patch(update_stock_issue_handler)
                 .delete(delete_stock_issue_handler),
         )
+        .route("/{id}/delivery-note", get(delivery_note_handler))
         .route("/{id}/lines", post(add_stock_issue_line_handler))
         .route("/{id}/lines/bulk", post(add_stock_issue_lines_handler))
         .route(
@@ -421,4 +423,16 @@ where
                 .get(download_invoice_file_handler)
                 .delete(remove_invoice_file_handler),
         )
+}
+
+pub fn create_public_delivery_routes<S>(state: AppState) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    let limit = from_fn_with_state(RouteLimit::new(state, &policy::DELIVERY_LINK), route_limit);
+    Router::new()
+        .route("/{token}", get(public_delivery_handler))
+        .route("/{token}/confirm", post(confirm_delivery_handler))
+        .layer(limit)
 }

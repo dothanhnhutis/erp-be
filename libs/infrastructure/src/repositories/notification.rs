@@ -19,10 +19,10 @@ use domain::{
     repositories::{
         RepoError,
         notification::{
-            EmailRecipient, InvoiceVarianceFacts, InvoiceVarianceLine, NewNotification,
-            NotificationCreated, NotificationDispatchRepo, NotificationFacts, NotificationFilter,
-            NotificationRepo, OrderSummary, PaymentPendingFacts, PendingEmails, PendingLot,
-            ReceiptPendingFacts, RetestLot,
+            DeliveryProblemFacts, EmailRecipient, InvoiceVarianceFacts, InvoiceVarianceLine,
+            NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
+            NotificationFilter, NotificationRepo, OrderSummary, PaymentPendingFacts, PendingEmails,
+            PendingLot, ReceiptPendingFacts, RetestLot,
         },
     },
 };
@@ -313,6 +313,15 @@ const RECEIPT_PENDING_FACTS: &str = "\
     LEFT JOIN users u ON u.id = r.submitted_by \
     WHERE r.id = $1 AND r.status = 'PENDING_APPROVAL'";
 
+const DELIVERY_PROBLEM_FACTS: &str = "\
+    SELECT gi.issue_number, CASE WHEN c.id IS NULL THEN gi.counterparty \
+               ELSE c.code || ' – ' || c.name END, \
+           so.so_number, dc.receiver_name, dc.receiver_phone, dc.note, dc.confirmed_at \
+    FROM delivery_confirmations dc JOIN stock_issues gi ON gi.id = dc.issue_id \
+    LEFT JOIN customers c ON c.id = gi.customer_id \
+    LEFT JOIN sales_orders so ON so.id = gi.sales_order_id \
+    WHERE dc.issue_id = $1 AND dc.status = 'PROBLEM'";
+
 const ORDER_SUMMARY_FACTS: &str = "\
     SELECT o.order_number, o.batch_no, o.production_type, i.code, i.name, o.planned_qty, \
            o.uom_code, o.planned_start, o.planned_end, \
@@ -572,6 +581,36 @@ async fn payment_pending(pool: &PgPool, id: Uuid) -> Result<Option<NotificationF
     .map_err(|e: domain::errors::DomainError| RepoError::from(e))
 }
 
+async fn delivery_problem(pool: &PgPool, id: Uuid) -> Result<Option<NotificationFacts>, RepoError> {
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+        DateTime<Utc>,
+    );
+    let row: Option<Row> = sqlx::query_as(DELIVERY_PROBLEM_FACTS)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(row.map(
+        |(issue_number, customer, so_number, receiver_name, receiver_phone, note, at)| {
+            NotificationFacts::DeliveryProblem(Box::new(DeliveryProblemFacts {
+                issue_number,
+                customer,
+                so_number,
+                receiver_name,
+                receiver_phone,
+                note,
+                confirmed_at: at,
+            }))
+        },
+    ))
+}
+
 async fn receipt_pending(pool: &PgPool, id: Uuid) -> Result<Option<NotificationFacts>, RepoError> {
     type Row = (
         String,
@@ -797,6 +836,9 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                 NotificationType::CustomerReceiptPendingApproval,
                 NotificationEntity::CustomerReceipt,
             ) => receipt_pending(&self.pool, entity_id).await,
+            (NotificationType::DeliveryProblem, NotificationEntity::StockIssue) => {
+                delivery_problem(&self.pool, entity_id).await
+            }
             (NotificationType::VendorInvoiceDueDigest, NotificationEntity::Payable) => Ok(
                 payable::due_digest(&self.pool, vn_date(Utc::now()), DIGEST_LINES_PER_GROUP)
                     .await?
