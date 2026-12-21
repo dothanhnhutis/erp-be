@@ -12,6 +12,7 @@ use application::services::{
     password_reset_service::PasswordResetService,
     production::{bom::BomService, dossier::DossierService, order::ProductionOrderService},
     purchasing::{
+        item_price::ItemPriceService,
         payable::PayableService,
         purchase_order::PurchaseOrderService,
         vendor::VendorService,
@@ -62,7 +63,8 @@ use infrastructure::{
         password_token_repo::PgPasswordTokenRepo,
         production::{bom::PgBomRepo, dossier::PgDossierRepo, order::PgProductionOrderRepo},
         purchasing::{
-            payable::PgPayableRepo, purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
+            item_price::PgItemPriceRepo, payable::PgPayableRepo,
+            purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
             vendor_invoice::PgVendorInvoiceRepo, vendor_payment::PgVendorPaymentRepo,
         },
         role_repo::PgRoleRepo,
@@ -130,6 +132,7 @@ pub struct AppState {
     pub vendor_invoice_service: Arc<VendorInvoiceService<PgVendorInvoiceRepo, S3Storage>>,
     pub vendor_payment_service: Arc<VendorPaymentService<PgVendorPaymentRepo>>,
     pub payable_service: Arc<PayableService<PgPayableRepo>>,
+    pub item_price_service: Arc<ItemPriceService<PgItemPriceRepo>>,
     pub lot_cost_service: Arc<LotCostService<PgLotCostRepo>>,
     pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
     pub lot_service: Arc<LotService<PgLotRepo>>,
@@ -313,6 +316,8 @@ impl AppState {
             pg_pool.clone(),
         )));
         let payable_service = Arc::new(PayableService::new(PgPayableRepo::new(pg_pool.clone())));
+        let item_price_service =
+            Arc::new(ItemPriceService::new(PgItemPriceRepo::new(pg_pool.clone())));
         let lot_cost_service = Arc::new(LotCostService::new(PgLotCostRepo::new(pg_pool.clone())));
         let dossier_service = Arc::new(DossierService::new(
             PgDossierRepo::new(pg_pool.clone()),
@@ -362,6 +367,7 @@ impl AppState {
             vendor_invoice_service,
             vendor_payment_service,
             payable_service,
+            item_price_service,
             lot_cost_service,
             stock_query_service,
             lot_service,

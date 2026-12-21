@@ -41,6 +41,7 @@ where
             purchasing::create_vendor_payment_routes(),
         )
         .nest("/payables", purchasing::create_payable_routes())
+        .nest("/item-prices", purchasing::create_item_price_routes())
         .nest(
             "/cost-adjustments",
             purchasing::create_cost_adjustment_routes(),

@@ -10,6 +10,7 @@ pub mod goods_receipt;
 pub mod inventory_period;
 pub mod item;
 pub mod item_file;
+pub mod item_price;
 pub mod lot_trace;
 pub mod material_receipt;
 pub mod notification;

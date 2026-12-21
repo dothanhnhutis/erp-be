@@ -8,6 +8,10 @@ use axum::{
 
 use crate::{
     handler::purchasing::{
+        item_price::{
+            export_item_prices_handler, item_price_history_handler, last_order_price_handler,
+            list_item_prices_handler,
+        },
         purchase_order::{
             add_purchase_order_line_handler, cancel_purchase_order_handler,
             close_purchase_order_handler, confirm_purchase_order_handler,
@@ -194,4 +198,16 @@ where
     Router::new()
         .route("/", get(list_cost_adjustments_handler))
         .route("/{id}", get(get_cost_adjustment_handler))
+}
+
+pub fn create_item_price_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route("/", get(list_item_prices_handler))
+        .route("/export", get(export_item_prices_handler))
+        .route("/last-order", get(last_order_price_handler))
+        .route("/{item_id}/history", get(item_price_history_handler))
 }
