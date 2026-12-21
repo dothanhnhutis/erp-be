@@ -1,6 +1,7 @@
 pub mod audit_log;
 pub mod bom;
 pub mod customer_invoice;
+pub mod customer_receipt;
 pub mod customer_return;
 pub mod dossier;
 pub mod goods_receipt;
@@ -14,6 +15,7 @@ pub mod package;
 pub mod payable;
 pub mod production;
 pub mod purchasing;
+pub mod receivable;
 pub mod sales;
 pub mod scheduled_job;
 pub mod stock;

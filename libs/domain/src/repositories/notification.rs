@@ -81,6 +81,21 @@ pub enum NotificationFacts {
     },
     VendorPaymentPendingApproval(Box<PaymentPendingFacts>),
     VendorInvoiceDueDigest(Box<DueDigest>),
+    CustomerReceiptPendingApproval(Box<ReceiptPendingFacts>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptPendingFacts {
+    pub receipt_number: String,
+    pub customer_code: String,
+    pub customer_name: String,
+    pub receipt_date: NaiveDate,
+    pub method: PaymentMethod,
+    pub currency: Currency,
+    pub amount: Decimal,
+    pub allocated_amount: Decimal,
+    pub invoice_count: i64,
+    pub submitted_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use axum::{
     Router,
     extract::FromRef,
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 
 use crate::{
@@ -19,6 +19,17 @@ use crate::{
             invoiceable_lines_handler, list_customer_invoices_handler,
             post_customer_invoice_handler, settle_credit_note_handler,
             update_customer_invoice_handler, update_customer_invoice_line_handler,
+        },
+        customer_receipt::{
+            add_receipt_allocations_handler, approve_customer_receipt_handler,
+            cancel_customer_receipt_handler, create_customer_receipt_handler,
+            customer_statement_handler, delete_customer_receipt_handler,
+            export_customer_statement_handler, export_receivable_invoices_handler,
+            export_receivable_summary_handler, get_customer_receipt_handler,
+            list_customer_receipts_handler, receivable_invoices_handler,
+            receivable_summary_handler, reject_customer_receipt_handler,
+            replace_receipt_allocations_handler, submit_customer_receipt_handler,
+            update_customer_receipt_handler,
         },
         customer_return::{
             add_customer_return_line_handler, cancel_customer_return_handler,
@@ -64,6 +75,49 @@ where
             "/{id}/addresses/{address_id}",
             patch(update_customer_address_handler).delete(delete_customer_address_handler),
         )
+        .route("/{id}/statement", get(customer_statement_handler))
+        .route(
+            "/{id}/statement/export",
+            get(export_customer_statement_handler),
+        )
+}
+
+pub fn create_customer_receipt_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_customer_receipts_handler).post(create_customer_receipt_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_customer_receipt_handler)
+                .patch(update_customer_receipt_handler)
+                .delete(delete_customer_receipt_handler),
+        )
+        .route(
+            "/{id}/allocations",
+            put(replace_receipt_allocations_handler).post(add_receipt_allocations_handler),
+        )
+        .route("/{id}/submit", post(submit_customer_receipt_handler))
+        .route("/{id}/approve", post(approve_customer_receipt_handler))
+        .route("/{id}/reject", post(reject_customer_receipt_handler))
+        .route("/{id}/cancel", post(cancel_customer_receipt_handler))
+}
+
+pub fn create_receivable_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route("/summary", get(receivable_summary_handler))
+        .route("/invoices", get(receivable_invoices_handler))
+        .route("/summary/export", get(export_receivable_summary_handler))
+        .route("/invoices/export", get(export_receivable_invoices_handler))
 }
 
 pub fn create_sales_order_routes<S>() -> Router<S>

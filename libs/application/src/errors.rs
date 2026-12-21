@@ -11,6 +11,10 @@ use domain::{
             CHK_CUSTOMER_INVOICES_VND_RATE, UIDX_CUSTOMER_INVOICES_SERIES_NUMBER,
             UQ_CUSTOMER_INVOICES_INVOICE_NUMBER,
         },
+        customer_receipt::{
+            CHK_CUSTOMER_RECEIPTS_APPROVER, CHK_CUSTOMER_RECEIPTS_VND_RATE,
+            UQ_CUSTOMER_RECEIPTS_RECEIPT_NUMBER,
+        },
         goods_receipt::{
             CHK_GOODS_RECEIPTS_INVOICE, CHK_GOODS_RECEIPTS_SELLER, CHK_GOODS_RECEIPTS_VND_RATE,
             UQ_GOODS_RECEIPTS_GR_NUMBER,
@@ -71,6 +75,7 @@ use crate::services::{
     sales::customer_invoice::{
         CI_DUE_BEFORE_INVOICE, CI_DUPLICATE_NUMBER, CI_SERIES_WITHOUT_NUMBER,
     },
+    sales::customer_receipt::RECEIPT_SELF_APPROVAL,
     stock::{
         issue::{PRODUCTION_ORDER_RULE, RETURN_TARGET_REQUIRED, SALE_FIELDS_NOT_ALLOWED},
         receipt::{INVOICE_CHECK_FAILED, SELLER_REQUIRED},
@@ -242,6 +247,7 @@ impl From<RepoError> for AppError {
                     UQ_VENDOR_PAYMENTS_PAYMENT_NUMBER => "Số phiếu chi đã tồn tại",
                     UQ_CUSTOMER_INVOICES_INVOICE_NUMBER => "Số chứng từ hoá đơn bán đã tồn tại",
                     UIDX_CUSTOMER_INVOICES_SERIES_NUMBER => CI_DUPLICATE_NUMBER,
+                    UQ_CUSTOMER_RECEIPTS_RECEIPT_NUMBER => "Số phiếu thu đã tồn tại",
                     _ => "Dữ liệu đã tồn tại",
                 };
                 AppError::Conflict(msg.into())
@@ -322,7 +328,8 @@ impl From<RepoError> for AppError {
                     || c == CHK_GOODS_RECEIPTS_VND_RATE
                     || c == CHK_VENDOR_INVOICES_VND_RATE
                     || c == CHK_VENDOR_PAYMENTS_VND_RATE
-                    || c == CHK_CUSTOMER_INVOICES_VND_RATE =>
+                    || c == CHK_CUSTOMER_INVOICES_VND_RATE
+                    || c == CHK_CUSTOMER_RECEIPTS_VND_RATE =>
             {
                 AppError::Validation(VND_RATE_MUST_BE_ONE.into())
             }
@@ -376,6 +383,9 @@ impl From<RepoError> for AppError {
             }
             RepoError::CheckViolation(c) if c == CHK_VENDOR_PAYMENTS_APPROVER => {
                 AppError::Forbidden(PAYMENT_SELF_APPROVAL.into())
+            }
+            RepoError::CheckViolation(c) if c == CHK_CUSTOMER_RECEIPTS_APPROVER => {
+                AppError::Forbidden(RECEIPT_SELF_APPROVAL.into())
             }
             RepoError::CheckViolation(c) if c == CHK_VENDOR_INVOICES_DUE_DATE => {
                 AppError::Validation(DUE_BEFORE_INVOICE.into())

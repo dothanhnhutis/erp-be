@@ -52,6 +52,11 @@ where
             "/customer-invoices",
             sales::create_customer_invoice_routes(),
         )
+        .nest(
+            "/customer-receipts",
+            sales::create_customer_receipt_routes(),
+        )
+        .nest("/receivables", sales::create_receivable_routes())
         .nest("/stock", stock::create_stock_routes())
         .nest(
             "/reports/material-receipts",

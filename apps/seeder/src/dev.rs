@@ -79,6 +79,10 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::CUSTOMER_VIEW,
             codes::SALES_ORDER_VIEW,
             codes::CUSTOMER_RETURN_VIEW,
+            codes::CUSTOMER_RECEIPT_VIEW,
+            codes::CUSTOMER_RECEIPT_CREATE,
+            codes::CUSTOMER_RECEIPT_UPDATE,
+            codes::CUSTOMER_RECEIPT_DELETE,
         ],
     },
     SampleRole {
@@ -194,7 +198,7 @@ const SAMPLE_ROLES: &[SampleRole] = &[
     },
     SampleRole {
         name: "Kế toán trưởng",
-        description: "Duyệt hoá đơn nhà cung cấp lệch so với phiếu nhập / PO, duyệt phiếu chi",
+        description: "Duyệt hoá đơn nhà cung cấp lệch so với phiếu nhập / PO, duyệt phiếu chi, phiếu thu",
         permissions: &[
             codes::STOCK_VIEW,
             codes::GOODS_RECEIPT_VIEW,
@@ -208,6 +212,8 @@ const SAMPLE_ROLES: &[SampleRole] = &[
             codes::CUSTOMER_VIEW,
             codes::SALES_ORDER_VIEW,
             codes::CUSTOMER_RETURN_VIEW,
+            codes::CUSTOMER_RECEIPT_VIEW,
+            codes::CUSTOMER_RECEIPT_APPROVE,
         ],
     },
     SampleRole {

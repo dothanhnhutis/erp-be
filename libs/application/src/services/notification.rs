@@ -13,7 +13,7 @@ use domain::{
     repositories::notification::{
         NewNotification, NotificationCreated, NotificationDispatchRepo, NotificationFacts,
         NotificationPublisher, NotificationRepo, OrderSummary, PaymentPendingFacts, PendingEmails,
-        PendingLot, RetestLot,
+        PendingLot, ReceiptPendingFacts, RetestLot,
     },
 };
 use serde_json::json;
@@ -64,6 +64,7 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::VendorInvoice => "hoá đơn NCC",
         NotificationEntity::VendorPayment => "phiếu chi NCC",
         NotificationEntity::Payable => "công nợ NCC",
+        NotificationEntity::CustomerReceipt => "phiếu thu khách hàng",
     }
 }
 
@@ -286,10 +287,7 @@ fn due_digest(d: &DueDigest) -> (String, String) {
 
 fn payment_pending(f: &PaymentPendingFacts) -> (String, String) {
     let currency = f.currency.as_str();
-    let method = match f.method {
-        PaymentMethod::Cash => "tiền mặt",
-        PaymentMethod::BankTransfer => "chuyển khoản",
-    };
+    let method = method_label(f.method);
     let mut body = format!(
         "NCC: {} – {}\nSố tiền: {} {currency} ({method}), ngày chi {}\nPhân bổ: ",
         f.vendor_code,
@@ -310,6 +308,38 @@ fn payment_pending(f: &PaymentPendingFacts) -> (String, String) {
         body.push_str(&format!("\nNgười gửi duyệt: {user}"));
     }
     (format!("Phiếu chi {} chờ duyệt", f.payment_number), body)
+}
+
+fn method_label(method: PaymentMethod) -> &'static str {
+    match method {
+        PaymentMethod::Cash => "tiền mặt",
+        PaymentMethod::BankTransfer => "chuyển khoản",
+    }
+}
+
+fn receipt_pending(f: &ReceiptPendingFacts) -> (String, String) {
+    let currency = f.currency.as_str();
+    let mut body = format!(
+        "Khách hàng: {} – {}\nSố tiền: {} {currency} ({}), ngày thu {}\nPhân bổ: ",
+        f.customer_code,
+        f.customer_name,
+        f.amount.normalize(),
+        method_label(f.method),
+        f.receipt_date.format("%d/%m/%Y"),
+    );
+    let advance = (f.amount - f.allocated_amount).normalize();
+    body.push_str(&match (f.invoice_count, advance.is_zero()) {
+        (0, _) => "chưa vào hoá đơn nào (khách trả trước)".to_owned(),
+        (n, true) => format!("đủ vào {n} hoá đơn"),
+        (n, false) => format!(
+            "{} {currency} vào {n} hoá đơn, khách trả trước {advance} {currency}",
+            f.allocated_amount.normalize()
+        ),
+    });
+    if let Some(user) = &f.submitted_by {
+        body.push_str(&format!("\nNgười gửi duyệt: {user}"));
+    }
+    (format!("Phiếu thu {} chờ duyệt", f.receipt_number), body)
 }
 
 fn lot_lines(lots: &[PendingLot]) -> String {
@@ -697,6 +727,14 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                 json!({ "payment_number": f.payment_number, "vendor_code": f.vendor_code }),
             )
         }
+        NotificationFacts::CustomerReceiptPendingApproval(f) => {
+            let (title, body) = receipt_pending(f);
+            (
+                title,
+                body,
+                json!({ "receipt_number": f.receipt_number, "customer_code": f.customer_code }),
+            )
+        }
         NotificationFacts::VendorInvoiceDueDigest(digest) => {
             let (title, body) = due_digest(digest);
             (
@@ -1053,6 +1091,47 @@ mod tests {
                 .contains("đủ vào 1 hoá đơn")
         );
         assert!(render(&job, &facts(0, 0)).body.contains("trả trước"));
+    }
+
+    #[test]
+    fn receipt_pending_tells_amount_and_advance() {
+        let facts = |allocated: i64, invoices: i64| {
+            NotificationFacts::CustomerReceiptPendingApproval(Box::new(ReceiptPendingFacts {
+                receipt_number: "RC2612-0001".into(),
+                customer_code: "K1".into(),
+                customer_name: "Khách 1".into(),
+                receipt_date: NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(),
+                method: PaymentMethod::Cash,
+                currency: Currency::Vnd,
+                amount: Decimal::from(1_000_000),
+                allocated_amount: Decimal::from(allocated),
+                invoice_count: invoices,
+                submitted_by: Some("thungan".into()),
+            }))
+        };
+        let job = job(
+            NotificationType::CustomerReceiptPendingApproval,
+            NotificationEntity::CustomerReceipt,
+        );
+        let n = render(&job, &facts(400_000, 2));
+        assert_eq!(n.title, "Phiếu thu RC2612-0001 chờ duyệt");
+        assert!(n.body.contains("Khách hàng: K1 – Khách 1"));
+        assert!(
+            n.body
+                .contains("1000000 VND (tiền mặt), ngày thu 05/12/2026")
+        );
+        assert!(
+            n.body
+                .contains("400000 VND vào 2 hoá đơn, khách trả trước 600000 VND")
+        );
+        assert!(n.body.contains("Người gửi duyệt: thungan"));
+        assert_eq!(n.data["receipt_number"], "RC2612-0001");
+        assert!(
+            render(&job, &facts(1_000_000, 1))
+                .body
+                .contains("đủ vào 1 hoá đơn")
+        );
+        assert!(render(&job, &facts(0, 0)).body.contains("khách trả trước"));
     }
 
     #[test]

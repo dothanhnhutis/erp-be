@@ -21,7 +21,8 @@ use application::services::{
     role_service::RoleService,
     sales::{
         customer::CustomerService, customer_invoice::CustomerInvoiceService,
-        customer_return::CustomerReturnService, sales_order::SalesOrderService,
+        customer_receipt::CustomerReceiptService, customer_return::CustomerReturnService,
+        receivable::ReceivableService, sales_order::SalesOrderService,
     },
     session_service::SessionService,
     stock::{
@@ -67,7 +68,8 @@ use infrastructure::{
         role_repo::PgRoleRepo,
         sales::{
             customer::PgCustomerRepo, customer_invoice::PgCustomerInvoiceRepo,
-            customer_return::PgCustomerReturnRepo, sales_order::PgSalesOrderRepo,
+            customer_receipt::PgCustomerReceiptRepo, customer_return::PgCustomerReturnRepo,
+            receivable::PgReceivableRepo, sales_order::PgSalesOrderRepo,
         },
         session_repo::PgSessionRepo,
         stock::{
@@ -123,6 +125,8 @@ pub struct AppState {
     pub sales_order_service: Arc<SalesOrderService<PgSalesOrderRepo>>,
     pub customer_return_service: Arc<CustomerReturnService<PgCustomerReturnRepo>>,
     pub customer_invoice_service: Arc<CustomerInvoiceService<PgCustomerInvoiceRepo>>,
+    pub customer_receipt_service: Arc<CustomerReceiptService<PgCustomerReceiptRepo>>,
+    pub receivable_service: Arc<ReceivableService<PgReceivableRepo>>,
     pub vendor_invoice_service: Arc<VendorInvoiceService<PgVendorInvoiceRepo, S3Storage>>,
     pub vendor_payment_service: Arc<VendorPaymentService<PgVendorPaymentRepo>>,
     pub payable_service: Arc<PayableService<PgPayableRepo>>,
@@ -251,6 +255,13 @@ impl AppState {
         let customer_invoice_service = Arc::new(CustomerInvoiceService::new(
             PgCustomerInvoiceRepo::new(pg_pool.clone()),
         ));
+        let customer_receipt_service = Arc::new(CustomerReceiptService::new(
+            PgCustomerReceiptRepo::new(pg_pool.clone()),
+        ));
+        let receivable_service = Arc::new(ReceivableService::new(
+            PgReceivableRepo::new(pg_pool.clone()),
+            config.company.clone(),
+        ));
         let stock_query_service = Arc::new(StockQueryService::new(PgStockQueryRepo::new(
             pg_pool.clone(),
         )));
@@ -346,6 +357,8 @@ impl AppState {
             sales_order_service,
             customer_return_service,
             customer_invoice_service,
+            customer_receipt_service,
+            receivable_service,
             vendor_invoice_service,
             vendor_payment_service,
             payable_service,

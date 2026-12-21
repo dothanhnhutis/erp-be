@@ -264,7 +264,11 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         "customer_settlements",
         "Cấn trừ công nợ khách hàng",
         ID,
-        &[reference("invoice_id", "customer_invoices")],
+        &[
+            reference("receipt_id", "customer_receipts"),
+            reference("credit_note_id", "customer_invoices"),
+            reference("invoice_id", "customer_invoices"),
+        ],
     ),
     table("lots", "Lô hàng", ID, number!("lot_code")),
     table("packages", "Thùng hàng", ID, number!("package_code")),

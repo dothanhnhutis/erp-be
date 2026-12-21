@@ -22,7 +22,7 @@ use domain::{
             EmailRecipient, InvoiceVarianceFacts, InvoiceVarianceLine, NewNotification,
             NotificationCreated, NotificationDispatchRepo, NotificationFacts, NotificationFilter,
             NotificationRepo, OrderSummary, PaymentPendingFacts, PendingEmails, PendingLot,
-            RetestLot,
+            ReceiptPendingFacts, RetestLot,
         },
     },
 };
@@ -304,6 +304,15 @@ const PAYMENT_PENDING_FACTS: &str = "\
     LEFT JOIN users u ON u.id = p.submitted_by \
     WHERE p.id = $1 AND p.status = 'PENDING_APPROVAL'";
 
+const RECEIPT_PENDING_FACTS: &str = "\
+    SELECT r.receipt_number, c.code, c.name, r.receipt_date, r.method, r.currency, r.amount, \
+           r.allocated_amount, \
+           (SELECT count(*) FROM customer_settlements s WHERE s.receipt_id = r.id), \
+           COALESCE(u.username, u.email) \
+    FROM customer_receipts r JOIN customers c ON c.id = r.customer_id \
+    LEFT JOIN users u ON u.id = r.submitted_by \
+    WHERE r.id = $1 AND r.status = 'PENDING_APPROVAL'";
+
 const ORDER_SUMMARY_FACTS: &str = "\
     SELECT o.order_number, o.batch_no, o.production_type, i.code, i.name, o.planned_qty, \
            o.uom_code, o.planned_start, o.planned_end, \
@@ -563,6 +572,46 @@ async fn payment_pending(pool: &PgPool, id: Uuid) -> Result<Option<NotificationF
     .map_err(|e: domain::errors::DomainError| RepoError::from(e))
 }
 
+async fn receipt_pending(pool: &PgPool, id: Uuid) -> Result<Option<NotificationFacts>, RepoError> {
+    type Row = (
+        String,
+        String,
+        String,
+        NaiveDate,
+        String,
+        String,
+        Decimal,
+        Decimal,
+        i64,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(RECEIPT_PENDING_FACTS)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx_error)?;
+    row.map(
+        |(number, code, name, date, method, currency, amount, allocated, invoices, user)| {
+            Ok(NotificationFacts::CustomerReceiptPendingApproval(Box::new(
+                ReceiptPendingFacts {
+                    receipt_number: number,
+                    customer_code: code,
+                    customer_name: name,
+                    receipt_date: date,
+                    method: PaymentMethod::from_str(&method)?,
+                    currency: Currency::from_str(&currency)?,
+                    amount,
+                    allocated_amount: allocated,
+                    invoice_count: invoices,
+                    submitted_by: user,
+                },
+            )))
+        },
+    )
+    .transpose()
+    .map_err(|e: domain::errors::DomainError| RepoError::from(e))
+}
+
 impl NotificationDispatchRepo for PgNotificationRepo {
     async fn facts(
         &self,
@@ -744,6 +793,10 @@ impl NotificationDispatchRepo for PgNotificationRepo {
             (NotificationType::VendorPaymentPendingApproval, NotificationEntity::VendorPayment) => {
                 payment_pending(&self.pool, entity_id).await
             }
+            (
+                NotificationType::CustomerReceiptPendingApproval,
+                NotificationEntity::CustomerReceipt,
+            ) => receipt_pending(&self.pool, entity_id).await,
             (NotificationType::VendorInvoiceDueDigest, NotificationEntity::Payable) => Ok(
                 payable::due_digest(&self.pool, vn_date(Utc::now()), DIGEST_LINES_PER_GROUP)
                     .await?
