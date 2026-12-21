@@ -85,14 +85,20 @@ pub struct VendorPayable {
 }
 
 pub fn totals_by_currency(rows: &[VendorPayable]) -> Vec<(Currency, PayableAmounts)> {
+    sum_by_currency(rows.iter().map(|r| (r.currency, &r.amounts)))
+}
+
+pub fn sum_by_currency<'a>(
+    rows: impl Iterator<Item = (Currency, &'a PayableAmounts)> + Clone,
+) -> Vec<(Currency, PayableAmounts)> {
     [Currency::Vnd, Currency::Usd]
         .into_iter()
         .filter_map(|currency| {
             let mut found = false;
             let mut total = PayableAmounts::default();
-            for row in rows.iter().filter(|r| r.currency == currency) {
+            for (_, amounts) in rows.clone().filter(|(c, _)| *c == currency) {
                 found = true;
-                total.add(&row.amounts);
+                total.add(amounts);
             }
             found.then_some((currency, total))
         })

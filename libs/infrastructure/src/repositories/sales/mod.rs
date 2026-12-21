@@ -1,5 +1,7 @@
 pub mod customer;
+pub mod customer_receipt;
 pub mod customer_return;
+pub mod receivable;
 pub mod sales_order;
 
 use domain::entities::{customer::CustomerRef, sales_order::SalesOrderRef};

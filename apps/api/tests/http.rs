@@ -1490,3 +1490,204 @@ async fn batch_dossier_is_downloaded_as_one_zip(pool: PgPool) {
     let empty = http.get(&zip_path, &buyer).await;
     assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn collecting_from_a_customer_over_http(pool: PgPool) {
+    let http = Http::new(pool).await;
+    let cashier = http
+        .signed_in(&[
+            codes::CUSTOMER_RECEIPT_VIEW,
+            codes::CUSTOMER_RECEIPT_CREATE,
+            codes::CUSTOMER_RECEIPT_UPDATE,
+            codes::CUSTOMER_RECEIPT_APPROVE,
+        ])
+        .await;
+    let chief = http
+        .signed_in(&[
+            codes::CUSTOMER_RECEIPT_VIEW,
+            codes::CUSTOMER_RECEIPT_APPROVE,
+        ])
+        .await;
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (code, name, tax_code) VALUES ('K1', 'Khách 1', '0301') \
+         RETURNING id",
+    )
+    .fetch_one(&http.pool)
+    .await
+    .unwrap();
+    let invoice: Uuid = sqlx::query_scalar(
+        "INSERT INTO customer_invoices (invoice_number, kind, customer_id, series, number, \
+         invoice_date, due_date, subtotal, status, created_by, posted_at, posted_by) \
+         SELECT 'SI2601-0001', 'INVOICE', $1, '1C26TAA', '0001', DATE '2026-01-02', \
+                DATE '2026-02-01', 1000, 'POSTED', u.id, now(), u.id \
+         FROM users u LIMIT 1 RETURNING id",
+    )
+    .bind(customer)
+    .fetch_one(&http.pool)
+    .await
+    .unwrap();
+
+    let body = json!({
+        "customer_id": customer, "receipt_date": "2026-01-10", "method": "BANK_TRANSFER",
+        "amount": "800", "allocations": [{ "invoice_id": invoice, "amount": "600" }],
+    });
+    let refused = http
+        .post("/api/v1/customer-receipts", &chief, body.clone())
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let mut over = body.clone();
+    over["amount"] = json!("5000");
+    over["allocations"][0]["amount"] = json!("1001");
+    let over = http.post("/api/v1/customer-receipts", &cashier, over).await;
+    assert_eq!(over.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(over.body["error"].as_str().unwrap().contains("SI2601-0001"));
+
+    let draft = http.post("/api/v1/customer-receipts", &cashier, body).await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.body);
+    assert!(
+        draft.body["receipt_number"]
+            .as_str()
+            .unwrap()
+            .starts_with("RC")
+    );
+    assert_eq!(draft.body["customer"]["code"], "K1");
+    assert_eq!(draft.body["unallocated_amount"], "200");
+    assert_eq!(draft.body["allocations"][0]["invoice"]["kind"], "INVOICE");
+    assert_eq!(draft.body["allocations"][0]["invoice"]["series"], "1C26TAA");
+    let path = format!(
+        "/api/v1/customer-receipts/{}",
+        draft.body["id"].as_str().unwrap()
+    );
+    let edit = json!({ "revision": draft.body["revision"], "reference_no": "UNC-01" });
+    let saved = http
+        .send(Method::PATCH, &path, &cashier, Some(edit.clone()))
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let stale = http.send(Method::PATCH, &path, &cashier, Some(edit)).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    assert_eq!(stale.body["code"], "STALE");
+
+    let sent = http
+        .post(
+            &format!("{path}/submit"),
+            &cashier,
+            json!({ "revision": saved.body["revision"] }),
+        )
+        .await;
+    assert_eq!(sent.body["status"], "PENDING_APPROVAL", "{}", sent.body);
+    let seen = json!({ "revision": sent.body["revision"] });
+    let own = http
+        .post(&format!("{path}/approve"), &cashier, seen.clone())
+        .await;
+    assert_eq!(own.status, StatusCode::FORBIDDEN);
+    let posted = http.post(&format!("{path}/approve"), &chief, seen).await;
+    assert_eq!(posted.status, StatusCode::OK, "{}", posted.body);
+    assert_eq!(posted.body["status"], "POSTED");
+    assert_eq!(posted.body["allocations"][0]["invoice_outstanding"], "400");
+
+    let listed = http
+        .get("/api/v1/customer-receipts?has_unallocated=true", &chief)
+        .await;
+    assert_eq!(listed.body["pagination"]["total"], 1, "{}", listed.body);
+    let summary = http
+        .get("/api/v1/receivables/summary?as_of=2026-02-11", &chief)
+        .await;
+    assert_eq!(summary.status, StatusCode::OK, "{}", summary.body);
+    assert_eq!(summary.body["items"][0]["customer"]["code"], "K1");
+    assert_eq!(summary.body["items"][0]["overdue_1_30"], "400");
+    assert_eq!(summary.body["totals"][0]["advance"], "200");
+    assert_eq!(summary.body["totals"][0]["net"], "200");
+    let open = http
+        .get(
+            &format!("/api/v1/receivables/invoices?overdue=true&customer_id={customer}"),
+            &chief,
+        )
+        .await;
+    assert_eq!(open.body["items"][0]["outstanding_amount"], "400");
+    assert_eq!(open.body["items"][0]["kind"], "INVOICE");
+
+    let file = exported(
+        &http,
+        "/api/v1/receivables/summary/export?as_of=2026-02-11",
+        &chief,
+    )
+    .await;
+    assert_eq!(
+        sheet_column(&file, "Công nợ theo khách", "Quá 1–30 ngày"),
+        ["400"]
+    );
+    assert_eq!(sheet_column(&file, "Tổng hợp", "Còn phải thu"), ["200"]);
+    let file = exported(
+        &http,
+        "/api/v1/receivables/invoices/export?overdue=true",
+        &chief,
+    )
+    .await;
+    assert_eq!(
+        sheet_column(&file, "Hoá đơn còn nợ", "Số nội bộ"),
+        ["SI2601-0001"]
+    );
+    assert_eq!(sheet_column(&file, "Hoá đơn còn nợ", "Còn nợ"), ["400"]);
+
+    let statement = format!("/api/v1/customers/{customer}/statement");
+    let found = http
+        .get(
+            &format!("{statement}?from=2026-01-01&to=2026-01-31&currency=VND"),
+            &chief,
+        )
+        .await;
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(found.body["customer"]["tax_code"], "0301");
+    assert_eq!(found.body["company"]["name"], "");
+    assert_eq!(found.body["currencies"], json!(["VND"]));
+    assert_eq!(found.body["opening_balance"], "0");
+    assert_eq!(found.body["entries"][0]["doc_kind"], "INVOICE");
+    assert_eq!(found.body["entries"][0]["reference"], "1C26TAA 0001");
+    assert_eq!(found.body["entries"][1]["doc_kind"], "RECEIPT");
+    assert_eq!(found.body["entries"][1]["reference"], "UNC-01");
+    assert_eq!(found.body["entries"][1]["balance"], "200");
+    assert_eq!(found.body["closing_balance"], "200");
+    let backwards = http
+        .get(
+            &format!("{statement}?from=2026-02-01&to=2026-01-31"),
+            &chief,
+        )
+        .await;
+    assert_eq!(backwards.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        backwards.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Từ ngày")
+    );
+    let unknown = http
+        .get(
+            &format!("/api/v1/customers/{}/statement", Uuid::now_v7()),
+            &chief,
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    let file = exported(
+        &http,
+        &format!("{statement}/export?from=2026-01-01&to=2026-01-31"),
+        &chief,
+    )
+    .await;
+    assert_eq!(
+        sheet_column(&file, "Đối chiếu công nợ", "Số dư"),
+        ["0", "1000", "200", "", "200"]
+    );
+
+    let silent = http
+        .post(&format!("{path}/cancel"), &chief, json!({ "reason": " " }))
+        .await;
+    assert_eq!(silent.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let cancelled = http
+        .post(
+            &format!("{path}/cancel"),
+            &chief,
+            json!({ "reason": "Thu nhầm" }),
+        )
+        .await;
+    assert_eq!(cancelled.body["status"], "CANCELLED", "{}", cancelled.body);
+}

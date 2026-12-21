@@ -80,6 +80,28 @@ pub struct AppConfig {
     pub vendor_invoice_price_tolerance_pct: u32,
     pub vendor_invoice_qty_tolerance_pct: u32,
     pub stock_alerts: StockAlertConfig,
+    pub company: CompanyConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompanyConfig {
+    pub name: String,
+    pub address: String,
+    pub tax_code: String,
+    pub phone: String,
+}
+
+impl CompanyConfig {
+    pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Self {
+        let env = Lookup(get);
+        let text = |key| env.opt(key).unwrap_or_default();
+        Self {
+            name: text("COMPANY_NAME"),
+            address: text("COMPANY_ADDRESS"),
+            tax_code: text("COMPANY_TAX_CODE"),
+            phone: text("COMPANY_PHONE"),
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -236,6 +258,7 @@ impl AppConfig {
             )?,
             vendor_invoice_qty_tolerance_pct: percent(&env, "VENDOR_INVOICE_QTY_TOLERANCE_PCT")?,
             stock_alerts: StockAlertConfig::from_lookup(get)?,
+            company: CompanyConfig::from_lookup(get),
             db_url: env.req(DATABASE_URL)?,
             redis_url: env.req("REDIS_URL")?,
         })
@@ -714,6 +737,21 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn company_info_is_optional_and_trimmed() {
+        assert_eq!(
+            CompanyConfig::from_lookup(&lookup(&[])),
+            CompanyConfig::default()
+        );
+        let company = CompanyConfig::from_lookup(&lookup(&[
+            ("COMPANY_NAME", " Công ty A "),
+            ("COMPANY_TAX_CODE", "0312345678"),
+        ]));
+        assert_eq!(company.name, "Công ty A");
+        assert_eq!(company.tax_code, "0312345678");
+        assert_eq!(company.address, "");
     }
 
     #[test]

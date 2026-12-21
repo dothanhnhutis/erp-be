@@ -242,6 +242,34 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         ID,
         line_of!("return_id", "customer_returns"),
     ),
+    table(
+        "customer_invoices",
+        "Hoá đơn bán",
+        ID,
+        number!("invoice_number"),
+    ),
+    table(
+        "customer_invoice_lines",
+        "Dòng hoá đơn bán",
+        ID,
+        line_of!("invoice_id", "customer_invoices"),
+    ),
+    table(
+        "customer_receipts",
+        "Phiếu thu khách hàng",
+        ID,
+        number!("receipt_number"),
+    ),
+    table(
+        "customer_settlements",
+        "Cấn trừ công nợ khách hàng",
+        ID,
+        &[
+            reference("receipt_id", "customer_receipts"),
+            reference("credit_note_id", "customer_invoices"),
+            reference("invoice_id", "customer_invoices"),
+        ],
+    ),
     table("lots", "Lô hàng", ID, number!("lot_code")),
     table("packages", "Thùng hàng", ID, number!("package_code")),
     table(
@@ -479,6 +507,8 @@ mod tests {
             "customer_return_lines",
             "vendor_payments",
             "vendor_payment_allocations",
+            "customer_receipts",
+            "customer_settlements",
             "report_signers",
         ] {
             assert!(audit_table(name).is_some(), "{name}");

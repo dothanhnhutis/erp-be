@@ -150,6 +150,10 @@ services:
       GR_OVER_RECEIPT_PCT: ${GR_OVER_RECEIPT_PCT:-0}
       VENDOR_INVOICE_PRICE_TOLERANCE_PCT: ${VENDOR_INVOICE_PRICE_TOLERANCE_PCT:-0}
       VENDOR_INVOICE_QTY_TOLERANCE_PCT: ${VENDOR_INVOICE_QTY_TOLERANCE_PCT:-0}
+      COMPANY_NAME: ${COMPANY_NAME:-}
+      COMPANY_ADDRESS: ${COMPANY_ADDRESS:-}
+      COMPANY_TAX_CODE: ${COMPANY_TAX_CODE:-}
+      COMPANY_PHONE: ${COMPANY_PHONE:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
