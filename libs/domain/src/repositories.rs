@@ -16,6 +16,7 @@ pub mod notification;
 pub mod package;
 pub mod payable;
 pub mod production;
+pub mod production_plan;
 pub mod purchasing;
 pub mod receivable;
 pub mod sales;

@@ -135,8 +135,8 @@ fn overlap_message(boms: &[BomRecord]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Đã có công thức đang dùng của hàng này bắt đầu hiệu lực từ ngày của bản này trở đi: \
-         {versions}; ngưng các bản đó hoặc đổi ngày hiệu lực"
+        "Ngày bắt đầu hiệu lực phải sau ngày bắt đầu của công thức đang dùng: {versions}; \
+         chọn ngày muộn hơn hoặc ngưng các bản đó"
     )
 }
 

@@ -23,7 +23,7 @@ use domain::{
 };
 use rust_decimal::Decimal;
 use sqlx::{
-    PgConnection, PgPool, Postgres, QueryBuilder,
+    PgConnection, PgPool, Postgres, QueryBuilder, Transaction,
     types::{
         chrono::{DateTime, NaiveDate, Utc},
         uuid::Uuid,
@@ -502,6 +502,59 @@ async fn insert_line(
     Ok(())
 }
 
+pub(crate) async fn insert_purchase_order<T>(
+    tx: &mut Transaction<'_, Postgres>,
+    order: &NewPurchaseOrder,
+) -> Result<Result<Uuid, PoWrite<T>>, RepoError> {
+    match vendor_active(tx, order.vendor_id).await? {
+        None => return Ok(Err(PoWrite::VendorNotFound)),
+        Some(false) => return Ok(Err(PoWrite::VendorInactive)),
+        Some(true) => {}
+    }
+
+    let mut units = Vec::with_capacity(order.lines.len());
+    let mut rejected = Vec::new();
+    for (line_no, line) in (1..).zip(&order.lines) {
+        match resolve_line(tx, order.vendor_id, line.item_id, line.uom_id).await? {
+            Ok(unit) => units.push(unit),
+            Err(rejection) => rejected.push((line_no, rejection)),
+        }
+    }
+    if !rejected.is_empty() {
+        return Ok(Err(PoWrite::LinesRejected(rejected)));
+    }
+
+    let po_number = next_document_number(tx, DOC_TYPE)
+        .await
+        .map_err(map_sqlx_error)?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO purchase_orders \
+         (po_number, vendor_id, order_date, expected_delivery_date, currency, exchange_rate, \
+          shipping_fee, discount_amount, notes, created_by) \
+         VALUES ($1, $2, COALESCE($3, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE), \
+                 $4, $5, $6, $7, $8, $9, $10) \
+         RETURNING id",
+    )
+    .bind(&po_number)
+    .bind(order.vendor_id)
+    .bind(order.order_date)
+    .bind(order.expected_delivery_date)
+    .bind(order.currency.as_str())
+    .bind(order.exchange_rate)
+    .bind(order.shipping_fee)
+    .bind(order.discount_amount)
+    .bind(order.notes.as_deref())
+    .bind(order.created_by)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    for ((line_no, line), unit) in (1..).zip(&order.lines).zip(&units) {
+        insert_line(tx, id, line_no, line, unit).await?;
+    }
+    Ok(Ok(id))
+}
+
 impl PurchaseOrderRepo for PgPurchaseOrderRepo {
     async fn list(
         &self,
@@ -551,53 +604,10 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         actor: &str,
     ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        match vendor_active(&mut tx, order.vendor_id).await? {
-            None => return Ok(PoWrite::VendorNotFound),
-            Some(false) => return Ok(PoWrite::VendorInactive),
-            Some(true) => {}
-        }
-
-        let mut units = Vec::with_capacity(order.lines.len());
-        let mut rejected = Vec::new();
-        for (line_no, line) in (1..).zip(&order.lines) {
-            match resolve_line(&mut tx, order.vendor_id, line.item_id, line.uom_id).await? {
-                Ok(unit) => units.push(unit),
-                Err(rejection) => rejected.push((line_no, rejection)),
-            }
-        }
-        if !rejected.is_empty() {
-            return Ok(PoWrite::LinesRejected(rejected));
-        }
-
-        let po_number = next_document_number(&mut tx, DOC_TYPE)
-            .await
-            .map_err(map_sqlx_error)?;
-        let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO purchase_orders \
-             (po_number, vendor_id, order_date, expected_delivery_date, currency, exchange_rate, \
-              shipping_fee, discount_amount, notes, created_by) \
-             VALUES ($1, $2, COALESCE($3, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE), \
-                     $4, $5, $6, $7, $8, $9, $10) \
-             RETURNING id",
-        )
-        .bind(&po_number)
-        .bind(order.vendor_id)
-        .bind(order.order_date)
-        .bind(order.expected_delivery_date)
-        .bind(order.currency.as_str())
-        .bind(order.exchange_rate)
-        .bind(order.shipping_fee)
-        .bind(order.discount_amount)
-        .bind(order.notes.as_deref())
-        .bind(order.created_by)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(map_sqlx_error)?;
-
-        for ((line_no, line), unit) in (1..).zip(&order.lines).zip(&units) {
-            insert_line(&mut tx, id, line_no, line, unit).await?;
-        }
-
+        let id = match insert_purchase_order(&mut tx, &order).await? {
+            Ok(id) => id,
+            Err(w) => return Ok(w),
+        };
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(PoWrite::Done(detail))

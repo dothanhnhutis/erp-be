@@ -20,6 +20,7 @@ pub mod package;
 pub mod password_token;
 pub mod payable;
 pub mod production;
+pub mod production_plan;
 pub mod purchase_order;
 pub mod recall;
 pub mod receivable;

@@ -19,6 +19,7 @@ pub mod package;
 pub mod pagination;
 pub mod password_reset;
 pub mod production;
+pub mod production_plan;
 pub mod purchasing;
 pub mod recall;
 pub mod role;

@@ -349,6 +349,10 @@ async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
         "/api/v1/item-prices",
         "/api/v1/item-prices/export",
         "/api/v1/stock-issues/01890000-0000-7000-8000-000000000000/delivery-note",
+        "/api/v1/production-plans",
+        "/api/v1/production-plans/01890000-0000-7000-8000-000000000000",
+        "/api/v1/production-plans/01890000-0000-7000-8000-000000000000/requirements",
+        "/api/v1/production-plans/01890000-0000-7000-8000-000000000000/export",
     ] {
         let res = http.get(path, "").await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{path}");

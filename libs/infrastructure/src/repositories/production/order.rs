@@ -203,7 +203,7 @@ static SELECT_RECEIPT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-static ELIGIBLE_STOCK: LazyLock<String> = LazyLock::new(|| {
+pub(crate) static ELIGIBLE_STOCK: LazyLock<String> = LazyLock::new(|| {
     format!(
         "l.status = 'RELEASED' AND NOT COALESCE(l.retest_date <= {TODAY_VN}, FALSE) \
          AND sb.bin_type = 'PRESERVATION' AND sb.is_active AND z.is_active AND lo.is_active \

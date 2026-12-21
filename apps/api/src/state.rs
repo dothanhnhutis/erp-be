@@ -10,7 +10,10 @@ use application::services::{
     catalog::{item::ItemService, item_file::ItemFileService, uom::UomService},
     notification::NotificationService,
     password_reset_service::PasswordResetService,
-    production::{bom::BomService, dossier::DossierService, order::ProductionOrderService},
+    production::{
+        bom::BomService, dossier::DossierService, order::ProductionOrderService,
+        plan::ProductionPlanService,
+    },
     purchasing::{
         item_price::ItemPriceService,
         payable::PayableService,
@@ -62,7 +65,10 @@ use infrastructure::{
         catalog::{item::PgItemRepo, item_file::PgItemFileRepo, uom::PgUomRepo},
         notification::PgNotificationRepo,
         password_token_repo::PgPasswordTokenRepo,
-        production::{bom::PgBomRepo, dossier::PgDossierRepo, order::PgProductionOrderRepo},
+        production::{
+            bom::PgBomRepo, dossier::PgDossierRepo, order::PgProductionOrderRepo,
+            plan::PgProductionPlanRepo,
+        },
         purchasing::{
             item_price::PgItemPriceRepo, payable::PgPayableRepo,
             purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
@@ -149,6 +155,7 @@ pub struct AppState {
     pub inventory_period_service: Arc<InventoryPeriodService<PgInventoryPeriodRepo>>,
     pub stock_alert_service: Arc<StockAlertService<PgStockAlertRepo>>,
     pub bom_service: Arc<BomService<PgBomRepo>>,
+    pub production_plan_service: Arc<ProductionPlanService<PgProductionPlanRepo>>,
     pub production_order_service: Arc<ProductionOrderService<PgProductionOrderRepo>>,
     pub dossier_service: Arc<DossierService<PgDossierRepo, S3Storage>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
@@ -303,6 +310,9 @@ impl AppState {
             alert_settings(&config.stock_alerts),
         ));
         let bom_service = Arc::new(BomService::new(PgBomRepo::new(pg_pool.clone())));
+        let production_plan_service = Arc::new(ProductionPlanService::new(
+            PgProductionPlanRepo::new(pg_pool.clone()),
+        ));
         let production_order_service = Arc::new(ProductionOrderService::new(
             PgProductionOrderRepo::new(pg_pool.clone()),
         ));
@@ -390,6 +400,7 @@ impl AppState {
             inventory_period_service,
             stock_alert_service,
             bom_service,
+            production_plan_service,
             production_order_service,
             dossier_service,
             goods_receipt_service,

@@ -246,6 +246,15 @@ pub struct BomDetail {
     pub phases: Vec<BomPhaseRecord>,
     pub lines: Vec<BomLineRecord>,
     pub process_doc: Option<serde_json::Value>,
+    pub supersedes: Vec<BomPeriod>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BomPeriod {
+    pub id: Uuid,
+    pub version: i32,
+    pub effective_from: NaiveDate,
+    pub effective_to: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

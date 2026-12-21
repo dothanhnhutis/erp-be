@@ -389,6 +389,27 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         number!("order_number"),
     ),
     table(
+        "production_plans",
+        "Kế hoạch sản xuất",
+        ID,
+        number!("plan_number"),
+    ),
+    table(
+        "production_plan_lines",
+        "Dòng kế hoạch sản xuất",
+        ID,
+        line_of!("plan_id", "production_plans"),
+    ),
+    table(
+        "production_plan_materials",
+        "Nhu cầu vật tư của kế hoạch",
+        ID,
+        &[
+            reference("plan_id", "production_plans"),
+            reference("item_id", "items"),
+        ],
+    ),
+    table(
         "production_order_materials",
         "Vật tư của lệnh sản xuất",
         ID,
@@ -520,6 +541,9 @@ mod tests {
             "vendor_payment_allocations",
             "report_signers",
             "delivery_confirmations",
+            "production_plans",
+            "production_plan_lines",
+            "production_plan_materials",
         ] {
             assert!(audit_table(name).is_some(), "{name}");
         }

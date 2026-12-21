@@ -4,6 +4,7 @@ use domain::{
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
         production::{BomProblem, BomStatus, ProductionOrderStatus, ProductionType},
+        production_plan::{PlanAction, PlanStatus},
         stock::LotStatus,
         stock_issue::{IssueType, StockIssueDetail},
     },
@@ -17,6 +18,10 @@ use domain::{
             OrderProblem, OrderWrite, ProductionOrderRepo, ReservationProblem, ReservationRequest,
             ReturnLineProblem,
         },
+        production_plan::{
+            NewPlanLine, PlanInput, PlanLineProblem, PlanPurchaseLine, PlanPurchaseProblem,
+            PlanPurchaseWrite, PlanWrite, ProductionPlanRepo,
+        },
         stock::{LotEditWrite, LotRepo},
         stock_issue::{
             IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo,
@@ -27,7 +32,7 @@ use domain::{
 use infrastructure::{
     repositories::{
         notification::PgNotificationRepo,
-        production::{bom::PgBomRepo, order::PgProductionOrderRepo},
+        production::{bom::PgBomRepo, order::PgProductionOrderRepo, plan::PgProductionPlanRepo},
         stock::{
             issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo,
             package::PgPackageRepo,
@@ -717,17 +722,57 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     let v2 = fx.active_bom(BomWrite::Done(v2)).await;
     let v1_after = fx.boms.find(v1).await.unwrap().unwrap();
     assert_eq!(v1_after.bom.effective_to, Some(from_v2));
-    let BomWrite::Done(v3) = fx
+    let BomWrite::Overlap(early) = fx
         .boms
         .copy(v1, fx.today + Duration::days(5), fx.maker, &maker)
         .await
         .unwrap()
     else {
+        panic!("chép bản bắt đầu trước v2 phải bị chặn ngay");
+    };
+    assert_eq!(early.iter().map(|b| b.id).collect::<Vec<_>>(), [v2]);
+    let BomWrite::Done(v3) = fx
+        .boms
+        .copy(v1, fx.today + Duration::days(15), fx.maker, &maker)
+        .await
+        .unwrap()
+    else {
         panic!("chép v3");
     };
+    assert_eq!(v3.supersedes.iter().map(|p| p.id).collect::<Vec<_>>(), [v2]);
+    let BomWrite::Overlap(moved) = fx
+        .boms
+        .update(
+            v3.bom.id,
+            fx.revision(v3.bom.id).await,
+            BomPatch {
+                effective_from: Some(fx.today + Duration::days(10)),
+                ..Default::default()
+            },
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("dời ngày v3 trùng v2 phải bị chặn");
+    };
+    assert_eq!(moved.iter().map(|b| b.id).collect::<Vec<_>>(), [v2]);
     let BomWrite::Done(_) = fx.boms.submit(v3.bom.id, fx.maker, &maker).await.unwrap() else {
         panic!("gửi v3");
     };
+    let BomWrite::Done(v4) = fx
+        .boms
+        .copy(v1, fx.today + Duration::days(20), fx.maker, &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("chép v4");
+    };
+    let v4 = fx.active_bom(BomWrite::Done(v4)).await;
+    assert_eq!(
+        fx.boms.find(v2).await.unwrap().unwrap().bom.effective_to,
+        Some(fx.today + Duration::days(20))
+    );
     let BomWrite::Overlap(blocking) = fx
         .boms
         .approve(
@@ -741,7 +786,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     else {
         panic!("cần chồng hiệu lực");
     };
-    assert_eq!(blocking.iter().map(|b| b.id).collect::<Vec<_>>(), [v2]);
+    assert_eq!(blocking.iter().map(|b| b.id).collect::<Vec<_>>(), [v4]);
     let BomWrite::Done(_) = fx
         .boms
         .reject(v3.bom.id, "sai ngày".into(), &checker)
@@ -1893,4 +1938,339 @@ async fn process_doc_follows_versions_and_orders(pool: PgPool) {
         panic!("sao chép");
     };
     assert_eq!(v2.process_doc.as_ref(), Some(&doc));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn production_plan_nets_stock_and_drafts_purchase_orders(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let maker = Fx::actor(fx.maker);
+    let plans = PgProductionPlanRepo::new(fx.pool.clone());
+    let svl = fx
+        .vendor_lot(fx.semi, "VS1", fx.today + Duration::days(200))
+        .await;
+    fx.opening(&[
+        (fx.semi, fx.kg, "SP", "2", "S1", Some(svl), "200000"),
+        (fx.gly, fx.kg, "RP", "10", "G1", None, "1000"),
+        (fx.bottle, fx.pcs, "PP", "50", "B1", None, "1500"),
+    ])
+    .await;
+    let semi_bom = fx
+        .active_bom(
+            fx.bom(
+                fx.semi,
+                ProductionType::Compounding,
+                "100",
+                "1",
+                fx.today,
+                vec![Fx::phase("A")],
+                vec![
+                    Fx::line(Some("A"), fx.gly, "60", "0"),
+                    Fx::line(Some("A"), fx.nia, "40", "0"),
+                    Fx::line(Some("A"), fx.ro, "10", "0"),
+                ],
+            )
+            .await,
+        )
+        .await;
+    let fg_bom = fx
+        .active_bom(
+            fx.bom(
+                fx.fg,
+                ProductionType::Packaging,
+                "100",
+                "1",
+                fx.today,
+                vec![],
+                vec![
+                    Fx::line(None, fx.semi, "5", "0"),
+                    Fx::line(None, fx.bottle, "100", "0"),
+                    Fx::line(None, fx.carton, "100", "0"),
+                ],
+            )
+            .await,
+        )
+        .await;
+    sqlx::query("UPDATE items SET min_stock_qty_base = 5, reorder_qty_base = 10 WHERE id = $1")
+        .bind(fx.gly)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let vendor: Uuid =
+        sqlx::query_scalar("INSERT INTO vendors (code, name) VALUES ('V1', 'NCC 1') RETURNING id")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    for item in [fx.gly, fx.bottle] {
+        sqlx::query("INSERT INTO vendor_items (vendor_id, item_id) VALUES ($1, $2)")
+            .bind(vendor)
+            .bind(item)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+    }
+    let open_po: Uuid = sqlx::query_scalar(
+        "INSERT INTO purchase_orders (po_number, vendor_id, status, order_date, created_by, \
+         confirmed_by, confirmed_at) VALUES ('PO-T1', $1, 'CONFIRMED', $2, $3, $3, now()) \
+         RETURNING id",
+    )
+    .bind(vendor)
+    .bind(fx.today)
+    .bind(fx.maker)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO purchase_order_lines (po_id, line_no, item_id, uom_id, uom_code, uom_name, \
+         conversion_factor, ordered_qty, unit_price, vat_rate_pct, received_qty) \
+         VALUES ($1, 1, $2, $3, 'KG', 'Kilogram', 1, 4, 52000, 8, 1)",
+    )
+    .bind(open_po)
+    .bind(fx.gly)
+    .bind(fx.kg)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+
+    let line = |bom_id, qty: &str, days| NewPlanLine {
+        bom_id,
+        qty: dec(qty),
+        uom_id: None,
+        planned_date: fx.today + Duration::days(days),
+        notes: None,
+    };
+    let input = |lines| PlanInput {
+        title: Some("Tháng 1".into()),
+        include_incoming: true,
+        include_min_stock: true,
+        notes: None,
+        lines,
+    };
+    assert_eq!(
+        plans
+            .create(input(vec![line(fg_bom, "1000", -1)]), fx.maker, &maker)
+            .await
+            .unwrap(),
+        PlanWrite::LinesRejected(vec![(1, PlanLineProblem::BomNotInEffect)])
+    );
+    assert_eq!(
+        plans.create(input(vec![]), fx.maker, &maker).await.unwrap(),
+        PlanWrite::NoLines
+    );
+    let PlanWrite::Done(plan) = plans
+        .create(input(vec![line(fg_bom, "1000", 3)]), fx.maker, &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("tạo kế hoạch");
+    };
+    assert!(plan.plan.plan_number.starts_with("PP"));
+    assert_eq!(plan.lines[0].qty_base, dec("1000"));
+    assert_eq!(plan.lines[0].bom.id, fg_bom);
+    let id = plan.plan.id;
+
+    let live = plans.requirements(id).await.unwrap().unwrap();
+    assert!(live.live);
+    assert_eq!(live.stock_date, Some(fx.today + Duration::days(3)));
+    let by_item = |reqs: &domain::entities::production_plan::PlanRequirements, item: Uuid| {
+        reqs.materials
+            .iter()
+            .find(|m| m.item.id == item)
+            .cloned()
+            .unwrap()
+    };
+    assert!(live.materials.iter().all(|m| m.item.id != fx.ro));
+    let semi = by_item(&live, fx.semi);
+    assert_eq!(semi.action, PlanAction::Make);
+    assert_eq!(semi.bom.as_ref().map(|b| b.id), Some(semi_bom));
+    assert_eq!(semi.required, dec("50"));
+    assert_eq!(semi.suggested, dec("48"));
+    let gly = by_item(&live, fx.gly);
+    assert_eq!(gly.action, PlanAction::Buy);
+    assert_eq!(gly.required, dec("28.8"));
+    assert_eq!(gly.available, dec("10"));
+    assert_eq!(gly.incoming, dec("3"));
+    assert_eq!(gly.min_stock, dec("5"));
+    assert_eq!(gly.shortage, dec("15.8"));
+    assert_eq!(gly.suggested, dec("20.8"));
+    assert_eq!(gly.suggested_vendor.as_ref().map(|v| v.id), Some(vendor));
+    assert_eq!(gly.unit.as_ref().map(|u| u.code.as_str()), Some("KG"));
+    let nia = by_item(&live, fx.nia);
+    assert_eq!(nia.suggested, dec("19.2"));
+    assert!(nia.vendors.is_empty());
+    let bottle = by_item(&live, fx.bottle);
+    assert_eq!(bottle.shortage, dec("950"));
+    assert_eq!(by_item(&live, fx.carton).suggested, dec("1000"));
+
+    assert_eq!(
+        plans
+            .create_purchase_orders(id, vec![], fx.maker, &maker)
+            .await
+            .unwrap(),
+        PlanPurchaseWrite::WrongStatus(PlanStatus::Draft)
+    );
+    let revision = plan.plan.revision;
+    let PlanWrite::Done(updated) = plans
+        .update(
+            id,
+            revision,
+            PlanInput {
+                include_min_stock: false,
+                ..input(vec![line(fg_bom, "1000", 3)])
+            },
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("sửa kế hoạch");
+    };
+    assert_eq!(
+        plans
+            .update(id, revision, input(vec![line(fg_bom, "1", 3)]), &maker)
+            .await
+            .unwrap(),
+        PlanWrite::Stale
+    );
+    let PlanWrite::Done(_) = plans
+        .update(
+            id,
+            updated.plan.revision,
+            input(vec![line(fg_bom, "1000", 3)]),
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("bật lại tồn tối thiểu");
+    };
+    let revision = plans.find(id).await.unwrap().unwrap().plan.revision;
+    let PlanWrite::Done(confirmed) = plans
+        .confirm(id, revision, fx.checker, &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("chốt kế hoạch");
+    };
+    assert_eq!(confirmed.plan.status, PlanStatus::Confirmed);
+    assert_eq!(
+        plans.delete(id, &maker).await.unwrap(),
+        PlanWrite::WrongStatus(PlanStatus::Confirmed)
+    );
+
+    sqlx::query("UPDATE items SET min_stock_qty_base = 50 WHERE id = $1")
+        .bind(fx.gly)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let frozen = plans.requirements(id).await.unwrap().unwrap();
+    assert!(!frozen.live);
+    assert_eq!(by_item(&frozen, fx.gly).suggested, dec("20.8"));
+
+    let PlanPurchaseWrite::Rejected(problems) = plans
+        .create_purchase_orders(
+            id,
+            vec![
+                PlanPurchaseLine {
+                    item_id: fx.semi,
+                    vendor_id: vendor,
+                    qty_base: dec("48"),
+                },
+                PlanPurchaseLine {
+                    item_id: fx.carton,
+                    vendor_id: vendor,
+                    qty_base: dec("1000"),
+                },
+            ],
+            fx.maker,
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("phải chặn");
+    };
+    assert_eq!(
+        problems,
+        vec![("SEMI".to_owned(), PlanPurchaseProblem::NotPurchasable)]
+    );
+    let PlanPurchaseWrite::Rejected(problems) = plans
+        .create_purchase_orders(
+            id,
+            vec![PlanPurchaseLine {
+                item_id: fx.carton,
+                vendor_id: vendor,
+                qty_base: dec("1000"),
+            }],
+            fx.maker,
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("phải chặn hàng nhà cung cấp không bán");
+    };
+    assert_eq!(
+        problems,
+        vec![("BOX".to_owned(), PlanPurchaseProblem::NotSupplied)]
+    );
+
+    let PlanPurchaseWrite::Done(created) = plans
+        .create_purchase_orders(
+            id,
+            vec![
+                PlanPurchaseLine {
+                    item_id: fx.gly,
+                    vendor_id: vendor,
+                    qty_base: dec("20.8"),
+                },
+                PlanPurchaseLine {
+                    item_id: fx.bottle,
+                    vendor_id: vendor,
+                    qty_base: dec("950"),
+                },
+            ],
+            fx.maker,
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("tạo đơn mua nháp");
+    };
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].line_count, 2);
+    let (status, plan_ref, notes): (String, Option<Uuid>, Option<String>) = sqlx::query_as(
+        "SELECT status, production_plan_id, notes FROM purchase_orders WHERE id = $1",
+    )
+    .bind(created[0].id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "DRAFT");
+    assert_eq!(plan_ref, Some(id));
+    assert!(notes.unwrap().contains(&confirmed.plan.plan_number));
+    let gly_line: (Decimal, Decimal, Decimal) = sqlx::query_as(
+        "SELECT ordered_qty, unit_price, vat_rate_pct FROM purchase_order_lines \
+         WHERE po_id = $1 AND item_id = $2",
+    )
+    .bind(created[0].id)
+    .bind(fx.gly)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(gly_line.0, dec("20.8"));
+    assert_eq!(gly_line.1.normalize(), dec("52000"));
+    assert_eq!(gly_line.2.normalize(), dec("8"));
+
+    let after = plans.requirements(id).await.unwrap().unwrap();
+    assert_eq!(by_item(&after, fx.gly).ordered, dec("20.8"));
+    assert_eq!(by_item(&after, fx.bottle).ordered, dec("950"));
+    let detail = plans.find(id).await.unwrap().unwrap();
+    assert_eq!(detail.purchase_orders.len(), 1);
+    assert_eq!(detail.plan.purchase_order_count, 1);
+
+    let PlanWrite::Done(cancelled) = plans.cancel(id, fx.checker, &maker).await.unwrap() else {
+        panic!("huỷ kế hoạch");
+    };
+    assert_eq!(cancelled.plan.status, PlanStatus::Cancelled);
 }

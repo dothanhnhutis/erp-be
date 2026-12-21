@@ -33,7 +33,7 @@ use crate::{
     repositories::catalog::count,
 };
 
-static PRICE_UNIT_JOIN: LazyLock<String> = LazyLock::new(|| {
+pub(crate) static PRICE_UNIT_JOIN: LazyLock<String> = LazyLock::new(|| {
     let mut case = String::from("CASE bu.dimension");
     for (dimension, code) in PRICE_UNITS {
         case.push_str(&format!(" WHEN '{dimension}' THEN '{code}'"));
@@ -46,7 +46,7 @@ static PRICE_UNIT_JOIN: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-const POINTS: &str = "pts AS ( \
+pub(crate) const POINTS: &str = "pts AS ( \
     SELECT gl.id AS gr_line_id, gl.item_id, g.id AS gr_id, g.gr_number, g.received_at, \
            po.id AS po_id, po.po_number, v.id AS vendor_id, v.code AS vendor_code, \
            v.name AS vendor_name, v.is_active AS vendor_is_active, g.seller_name, g.currency, \

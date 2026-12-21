@@ -95,6 +95,10 @@ where
         )
         .nest("/boms", production::create_bom_routes())
         .nest(
+            "/production-plans",
+            production::create_production_plan_routes(),
+        )
+        .nest(
             "/production-orders",
             production::create_production_order_routes(state.clone()),
         )

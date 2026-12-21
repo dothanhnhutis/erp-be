@@ -22,6 +22,13 @@ use crate::{
             release_production_order_handler, reserve_production_order_handler,
             unreserve_production_order_handler, update_production_order_handler,
         },
+        plan::{
+            cancel_production_plan_handler, confirm_production_plan_handler,
+            create_plan_purchase_orders_handler, create_production_plan_handler,
+            delete_production_plan_handler, export_production_plan_handler,
+            get_production_plan_handler, list_production_plans_handler,
+            production_plan_requirements_handler, update_production_plan_handler,
+        },
     },
     middlewares::route_limit::{RouteLimit, policy, route_limit},
     state::AppState,
@@ -46,6 +53,35 @@ where
         .route("/{id}/reject", post(reject_bom_handler))
         .route("/{id}/obsolete", post(obsolete_bom_handler))
         .route("/{id}/copy", post(copy_bom_handler))
+}
+
+pub fn create_production_plan_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_production_plans_handler).post(create_production_plan_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_production_plan_handler)
+                .put(update_production_plan_handler)
+                .delete(delete_production_plan_handler),
+        )
+        .route(
+            "/{id}/requirements",
+            get(production_plan_requirements_handler),
+        )
+        .route("/{id}/export", get(export_production_plan_handler))
+        .route("/{id}/confirm", post(confirm_production_plan_handler))
+        .route("/{id}/cancel", post(cancel_production_plan_handler))
+        .route(
+            "/{id}/purchase-orders",
+            post(create_plan_purchase_orders_handler),
+        )
 }
 
 pub fn create_production_order_routes<S>(state: AppState) -> Router<S>

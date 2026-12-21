@@ -2,11 +2,11 @@ use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
         production::{
-            BomDetail, BomLineRecord, BomPhaseRecord, BomRecord, BomStatus, MaterialShortage,
-            OrderIssueRef, OrderMaterialRecord, OrderPhaseRecord, ProductionOrderDetail,
-            ProductionOrderRecord, ProductionOrderRef, ProductionOrderStatus,
-            ProductionReceiptRecord, ProductionReturnLineRecord, ProductionReturnRecord,
-            ProductionType, ReservationRecord, ReservationStatus,
+            BomDetail, BomLineRecord, BomPeriod, BomPhaseRecord, BomRecord, BomStatus,
+            MaterialShortage, OrderIssueRef, OrderMaterialRecord, OrderPhaseRecord,
+            ProductionOrderDetail, ProductionOrderRecord, ProductionOrderRef,
+            ProductionOrderStatus, ProductionReceiptRecord, ProductionReturnLineRecord,
+            ProductionReturnRecord, ProductionType, ReservationRecord, ReservationStatus,
         },
         stock::StockDocStatus,
     },
@@ -304,15 +304,43 @@ pub struct BomDetailResponse {
     pub phases: Vec<BomPhaseResponse>,
     pub lines: Vec<BomLineResponse>,
     pub process_doc: Option<serde_json::Value>,
+    pub supersedes: Vec<BomPeriodResponse>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BomPeriodResponse {
+    pub id: Uuid,
+    pub version: i32,
+    pub effective_from: NaiveDate,
+    pub effective_to: Option<NaiveDate>,
+    pub ends_before: NaiveDate,
+}
+
+impl BomPeriodResponse {
+    fn new(p: BomPeriod, ends_before: NaiveDate) -> Self {
+        Self {
+            id: p.id,
+            version: p.version,
+            effective_from: p.effective_from,
+            effective_to: p.effective_to,
+            ends_before,
+        }
+    }
 }
 
 impl From<BomDetail> for BomDetailResponse {
     fn from(d: BomDetail) -> Self {
+        let starts = d.bom.effective_from;
         Self {
             bom: d.bom.into(),
             phases: d.phases.into_iter().map(Into::into).collect(),
             lines: d.lines.into_iter().map(Into::into).collect(),
             process_doc: d.process_doc,
+            supersedes: d
+                .supersedes
+                .into_iter()
+                .map(|p| BomPeriodResponse::new(p, starts))
+                .collect(),
         }
     }
 }

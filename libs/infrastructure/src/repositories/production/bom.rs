@@ -5,7 +5,7 @@ use domain::{
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
         production::{
-            BomDetail, BomLineRecord, BomPhaseRecord, BomProblem, BomRecord, BomStatus,
+            BomDetail, BomLineRecord, BomPeriod, BomPhaseRecord, BomProblem, BomRecord, BomStatus,
             ProductionType, StructureLine, check_bom_structure,
         },
         purchase_order::UserRef,
@@ -321,7 +321,34 @@ pub(crate) async fn fetch_detail(
             .fetch_one(&mut *conn)
             .await
             .map_err(map_sqlx_error)?;
+    let supersedes: Vec<(Uuid, i32, NaiveDate, Option<NaiveDate>)> =
+        if bom.status == BomStatus::Draft {
+            sqlx::query_as(
+                "SELECT id, version, effective_from, effective_to FROM boms \
+             WHERE item_id = $1 AND status = 'ACTIVE' AND id <> $2 AND effective_from < $3 \
+             AND daterange(effective_from, effective_to, '[)') && daterange($3, $4, '[)') \
+             ORDER BY effective_from",
+            )
+            .bind(bom.item.id)
+            .bind(id)
+            .bind(bom.effective_from)
+            .bind(bom.effective_to)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?
+        } else {
+            Vec::new()
+        };
     Ok(Some(BomDetail {
+        supersedes: supersedes
+            .into_iter()
+            .map(|(id, version, effective_from, effective_to)| BomPeriod {
+                id,
+                version,
+                effective_from,
+                effective_to,
+            })
+            .collect(),
         bom,
         phases: phases
             .into_iter()
@@ -333,6 +360,30 @@ pub(crate) async fn fetch_detail(
             .collect::<Result<_, _>>()?,
         process_doc,
     }))
+}
+
+async fn blocking_active(
+    conn: &mut PgConnection,
+    item_id: Uuid,
+    from: NaiveDate,
+    to: Option<NaiveDate>,
+) -> Result<Vec<BomRecord>, RepoError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM boms WHERE item_id = $1 AND status = 'ACTIVE' AND effective_from >= $2 \
+         AND daterange(effective_from, effective_to, '[)') && daterange($2, $3, '[)') \
+         ORDER BY effective_from",
+    )
+    .bind(item_id)
+    .bind(from)
+    .bind(to)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        out.extend(fetch_record(conn, id).await?);
+    }
+    Ok(out)
 }
 
 async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<BomDetail, RepoError> {
@@ -683,6 +734,11 @@ impl BomRepo for PgBomRepo {
         if !problems.is_empty() {
             return Ok(BomWrite::Rejected(problems));
         }
+        let blocking =
+            blocking_active(&mut tx, bom.item_id, bom.effective_from, bom.effective_to).await?;
+        if !blocking.is_empty() {
+            return Ok(BomWrite::Overlap(blocking));
+        }
         let version = next_version(&mut tx, bom.item_id).await?;
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO boms (item_id, production_type, version, output_qty, uom_id, uom_code, \
@@ -732,6 +788,12 @@ impl BomRepo for PgBomRepo {
         let to = patch.effective_to.unwrap_or(locked.effective_to);
         if to.is_some_and(|to| to <= from) {
             return Ok(BomWrite::InvalidPeriod);
+        }
+        if from != locked.effective_from || to != locked.effective_to {
+            let blocking = blocking_active(&mut tx, locked.item_id, from, to).await?;
+            if !blocking.is_empty() {
+                return Ok(BomWrite::Overlap(blocking));
+            }
         }
         let unit = match patch.uom_id {
             None => None,
@@ -821,9 +883,10 @@ impl BomRepo for PgBomRepo {
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
-        if let Err(w) = lock_editable(&mut tx, id).await? {
-            return Ok(retype(w));
-        }
+        let locked = match lock_editable(&mut tx, id).await? {
+            Ok(b) => b,
+            Err(w) => return Ok(retype(w)),
+        };
         let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM bom_lines WHERE bom_id = $1")
             .bind(id)
             .fetch_one(&mut *tx)
@@ -831,6 +894,16 @@ impl BomRepo for PgBomRepo {
             .map_err(map_sqlx_error)?;
         if lines == 0 {
             return Ok(BomWrite::Rejected(vec![BomProblem::NoLines]));
+        }
+        let blocking = blocking_active(
+            &mut tx,
+            locked.item_id,
+            locked.effective_from,
+            locked.effective_to,
+        )
+        .await?;
+        if !blocking.is_empty() {
+            return Ok(BomWrite::Overlap(blocking));
         }
         sqlx::query(
             "UPDATE boms SET submitted_at = now(), submitted_by = $2, review_notes = NULL \
@@ -1007,6 +1080,10 @@ impl BomRepo for PgBomRepo {
         match lock_output_item(&mut tx, item_id).await? {
             Some((_, true, true, _)) => {}
             _ => return Ok(BomWrite::Rejected(vec![BomProblem::ItemNotUsable])),
+        }
+        let blocking = blocking_active(&mut tx, item_id, effective_from, None).await?;
+        if !blocking.is_empty() {
+            return Ok(BomWrite::Overlap(blocking));
         }
         let version = next_version(&mut tx, item_id).await?;
         let new_id: Uuid = sqlx::query_scalar(
