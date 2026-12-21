@@ -141,6 +141,11 @@ fn map_write<T>(written: ReturnWrite<T>, op: Op) -> Result<T, AppError> {
         ))),
         ReturnWrite::BinsCounting(bins) => Err(bins_counting_error(action, bins)),
         ReturnWrite::Shortfall(short) => Err(shortfall_error(action, &short)),
+        ReturnWrite::HasCreditNotes(numbers) => Err(AppError::Conflict(format!(
+            "Phiếu trả hàng đã được lập hoá đơn điều chỉnh giảm ({}); huỷ hoặc xoá hoá đơn \
+             điều chỉnh trước rồi mới huỷ phiếu",
+            numbers.join(", ")
+        ))),
     }
 }
 

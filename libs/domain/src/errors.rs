@@ -108,6 +108,15 @@ pub enum DomainError {
     #[error("Loại dòng hoá đơn không hợp lệ: {0}")]
     InvalidInvoiceLineType(String),
 
+    #[error("Loại hoá đơn bán không hợp lệ: {0}")]
+    InvalidCustomerInvoiceKind(String),
+
+    #[error("Trạng thái hoá đơn bán không hợp lệ: {0}")]
+    InvalidCustomerInvoiceStatus(String),
+
+    #[error("Nguồn cấn trừ công nợ không hợp lệ: {0}")]
+    InvalidSettlementSource(String),
+
     #[error("Trạng thái phiếu chi không hợp lệ: {0}")]
     InvalidPaymentStatus(String),
 

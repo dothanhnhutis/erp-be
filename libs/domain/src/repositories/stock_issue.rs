@@ -181,6 +181,7 @@ pub enum IssueWrite<T> {
     SalesOrderCustomerMismatch,
     SalesOrderClosed(String),
     HasCustomerReturns(Vec<String>),
+    HasCustomerInvoices(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,6 +11,15 @@ use crate::{
             delete_customer_handler, get_customer_handler, list_customer_addresses_handler,
             list_customers_handler, update_customer_address_handler, update_customer_handler,
         },
+        customer_invoice::{
+            add_customer_invoice_line_handler, cancel_customer_invoice_handler,
+            create_customer_invoice_handler, creditable_lines_handler,
+            delete_customer_invoice_handler, delete_customer_invoice_line_handler,
+            export_customer_invoices_handler, get_customer_invoice_handler,
+            invoiceable_lines_handler, list_customer_invoices_handler,
+            post_customer_invoice_handler, settle_credit_note_handler,
+            update_customer_invoice_handler, update_customer_invoice_line_handler,
+        },
         customer_return::{
             add_customer_return_line_handler, cancel_customer_return_handler,
             create_customer_return_handler, decide_customer_return_line_handler,
@@ -114,4 +123,34 @@ where
         )
         .route("/{id}/post", post(post_customer_return_handler))
         .route("/{id}/cancel", post(cancel_customer_return_handler))
+}
+
+pub fn create_customer_invoice_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_customer_invoices_handler).post(create_customer_invoice_handler),
+        )
+        .route("/export", get(export_customer_invoices_handler))
+        .route("/invoiceable", get(invoiceable_lines_handler))
+        .route("/creditable", get(creditable_lines_handler))
+        .route(
+            "/{id}",
+            get(get_customer_invoice_handler)
+                .patch(update_customer_invoice_handler)
+                .delete(delete_customer_invoice_handler),
+        )
+        .route("/{id}/lines", post(add_customer_invoice_line_handler))
+        .route(
+            "/{id}/lines/{line_id}",
+            patch(update_customer_invoice_line_handler)
+                .delete(delete_customer_invoice_line_handler),
+        )
+        .route("/{id}/post", post(post_customer_invoice_handler))
+        .route("/{id}/cancel", post(cancel_customer_invoice_handler))
+        .route("/{id}/settlements", post(settle_credit_note_handler))
 }

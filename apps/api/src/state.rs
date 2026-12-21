@@ -20,8 +20,8 @@ use application::services::{
     },
     role_service::RoleService,
     sales::{
-        customer::CustomerService, customer_return::CustomerReturnService,
-        sales_order::SalesOrderService,
+        customer::CustomerService, customer_invoice::CustomerInvoiceService,
+        customer_return::CustomerReturnService, sales_order::SalesOrderService,
     },
     session_service::SessionService,
     stock::{
@@ -66,8 +66,8 @@ use infrastructure::{
         },
         role_repo::PgRoleRepo,
         sales::{
-            customer::PgCustomerRepo, customer_return::PgCustomerReturnRepo,
-            sales_order::PgSalesOrderRepo,
+            customer::PgCustomerRepo, customer_invoice::PgCustomerInvoiceRepo,
+            customer_return::PgCustomerReturnRepo, sales_order::PgSalesOrderRepo,
         },
         session_repo::PgSessionRepo,
         stock::{
@@ -122,6 +122,7 @@ pub struct AppState {
     pub customer_service: Arc<CustomerService<PgCustomerRepo>>,
     pub sales_order_service: Arc<SalesOrderService<PgSalesOrderRepo>>,
     pub customer_return_service: Arc<CustomerReturnService<PgCustomerReturnRepo>>,
+    pub customer_invoice_service: Arc<CustomerInvoiceService<PgCustomerInvoiceRepo>>,
     pub vendor_invoice_service: Arc<VendorInvoiceService<PgVendorInvoiceRepo, S3Storage>>,
     pub vendor_payment_service: Arc<VendorPaymentService<PgVendorPaymentRepo>>,
     pub payable_service: Arc<PayableService<PgPayableRepo>>,
@@ -247,6 +248,9 @@ impl AppState {
         let customer_return_service = Arc::new(CustomerReturnService::new(
             PgCustomerReturnRepo::new(pg_pool.clone()),
         ));
+        let customer_invoice_service = Arc::new(CustomerInvoiceService::new(
+            PgCustomerInvoiceRepo::new(pg_pool.clone()),
+        ));
         let stock_query_service = Arc::new(StockQueryService::new(PgStockQueryRepo::new(
             pg_pool.clone(),
         )));
@@ -341,6 +345,7 @@ impl AppState {
             customer_service,
             sales_order_service,
             customer_return_service,
+            customer_invoice_service,
             vendor_invoice_service,
             vendor_payment_service,
             payable_service,

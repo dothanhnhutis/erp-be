@@ -1147,6 +1147,19 @@ impl CustomerReturnRepo for PgCustomerReturnRepo {
             Ok(locked) => locked,
             Err(refused) => return Ok(refused),
         };
+        let credit_notes: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT ci.invoice_number FROM customer_invoice_lines cl \
+             JOIN customer_invoices ci ON ci.id = cl.invoice_id \
+             JOIN customer_return_lines rl ON rl.id = cl.return_line_id \
+             WHERE rl.return_id = $1 AND ci.status <> 'CANCELLED' ORDER BY ci.invoice_number",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        if !credit_notes.is_empty() {
+            return Ok(ReturnWrite::HasCreditNotes(credit_notes));
+        }
         let decided: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM customer_return_lines \
              WHERE return_id = $1 AND decision IS DISTINCT FROM 'PENDING')",

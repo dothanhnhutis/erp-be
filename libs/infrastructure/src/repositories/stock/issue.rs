@@ -715,6 +715,19 @@ async fn open_returns(conn: &mut PgConnection, issue_id: Uuid) -> Result<Vec<Str
     .map_err(map_sqlx_error)
 }
 
+async fn open_invoices(conn: &mut PgConnection, issue_id: Uuid) -> Result<Vec<String>, RepoError> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT ci.invoice_number FROM customer_invoice_lines cl \
+         JOIN customer_invoices ci ON ci.id = cl.invoice_id \
+         JOIN stock_issue_lines il ON il.id = cl.issue_line_id \
+         WHERE il.issue_id = $1 AND ci.status <> 'CANCELLED' ORDER BY ci.invoice_number",
+    )
+    .bind(issue_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 fn resolve_material(
     order: Option<&OrderCtx>,
     line: &NewIssueLine,
@@ -775,6 +788,7 @@ fn retype<T>(w: IssueWrite<()>) -> IssueWrite<T> {
         IssueWrite::SalesOrderCustomerMismatch => IssueWrite::SalesOrderCustomerMismatch,
         IssueWrite::SalesOrderClosed(n) => IssueWrite::SalesOrderClosed(n),
         IssueWrite::HasCustomerReturns(n) => IssueWrite::HasCustomerReturns(n),
+        IssueWrite::HasCustomerInvoices(n) => IssueWrite::HasCustomerInvoices(n),
     }
 }
 
@@ -1745,6 +1759,10 @@ impl StockIssueRepo for PgStockIssueRepo {
         let returns = open_returns(&mut tx, id).await?;
         if !returns.is_empty() {
             return Ok(IssueWrite::HasCustomerReturns(returns));
+        }
+        let invoices = open_invoices(&mut tx, id).await?;
+        if !invoices.is_empty() {
+            return Ok(IssueWrite::HasCustomerInvoices(invoices));
         }
         if let Some(so_id) = locked.sales_order_id {
             let order = lock_order(&mut tx, so_id)

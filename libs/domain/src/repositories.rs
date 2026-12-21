@@ -1,5 +1,6 @@
 pub mod audit_log;
 pub mod bom;
+pub mod customer_invoice;
 pub mod customer_return;
 pub mod dossier;
 pub mod goods_receipt;

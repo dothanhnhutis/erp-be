@@ -207,6 +207,11 @@ fn map_write<T>(written: IssueWrite<T>, op: Op) -> Result<T, AppError> {
             "Còn phiếu khách trả hàng của phiếu này: {}. Huỷ hoặc xoá các phiếu đó trước",
             numbers.join(", ")
         ))),
+        IssueWrite::HasCustomerInvoices(numbers) => Err(AppError::Conflict(format!(
+            "Phiếu xuất đã được lập hoá đơn bán ({}); huỷ hoặc xoá hoá đơn trước rồi mới huỷ \
+             phiếu xuất",
+            numbers.join(", ")
+        ))),
     }
 }
 
@@ -643,6 +648,7 @@ mod tests {
                 IssueWrite::SalesOrderCustomerMismatch => IssueWrite::SalesOrderCustomerMismatch,
                 IssueWrite::SalesOrderClosed(n) => IssueWrite::SalesOrderClosed(n),
                 IssueWrite::HasCustomerReturns(n) => IssueWrite::HasCustomerReturns(n),
+                IssueWrite::HasCustomerInvoices(n) => IssueWrite::HasCustomerInvoices(n),
             }
         }
     }

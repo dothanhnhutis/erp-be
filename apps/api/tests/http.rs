@@ -305,6 +305,7 @@ async fn missing_session_is_401_and_missing_permission_is_403(pool: PgPool) {
         "/api/v1/customers",
         "/api/v1/sales-orders",
         "/api/v1/customer-returns",
+        "/api/v1/customer-invoices",
         "/api/v1/reports/material-receipts?month=2026-11",
         "/api/v1/reports/material-receipts/docx?month=2026-11",
         "/api/v1/reports/material-receipts/xlsx?month=2026-11",
@@ -924,6 +925,131 @@ async fn selling_returning_and_recalling_over_http(pool: PgPool) {
             .await
             .status,
         StatusCode::FORBIDDEN
+    );
+
+    let accountant = http
+        .signed_in(&[
+            codes::CUSTOMER_INVOICE_VIEW,
+            codes::CUSTOMER_INVOICE_CREATE,
+            codes::CUSTOMER_INVOICE_UPDATE,
+            codes::CUSTOMER_INVOICE_DELETE,
+            codes::CUSTOMER_INVOICE_POST,
+        ])
+        .await;
+    let money = |v: &Value| v.as_str().unwrap().parse::<f64>().unwrap();
+    assert_eq!(
+        http.get("/api/v1/customer-invoices", &keeper).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let customer_id = customer["id"].as_str().unwrap();
+    let invoiceable = http
+        .get(
+            &format!("/api/v1/customer-invoices/invoiceable?customer_id={customer_id}"),
+            &accountant,
+        )
+        .await;
+    assert_eq!(invoiceable.status, StatusCode::OK, "{}", invoiceable.body);
+    assert_eq!(money(&invoiceable.body["items"][0]["remaining_qty"]), 10.0);
+    let invoice_body = json!({
+        "kind": "INVOICE", "customer_id": customer_id, "invoice_date": "2026-01-15",
+        "series": "1C26TAA", "number": "0000001", "issue_ids": [issue_id],
+    });
+    let invoice = created(
+        &http,
+        "/api/v1/customer-invoices",
+        &accountant,
+        invoice_body,
+    )
+    .await;
+    assert_eq!(money(&invoice["total_amount"]), 550000.0);
+    assert_eq!(
+        invoice["lines"][0]["sales_order"]["so_number"],
+        order["so_number"]
+    );
+    let duplicate = http
+        .post(
+            "/api/v1/customer-invoices",
+            &accountant,
+            json!({
+                "kind": "INVOICE", "customer_id": customer_id, "invoice_date": "2026-01-15",
+                "series": "1C26TAA", "number": "0000001",
+            }),
+        )
+        .await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT, "{}", duplicate.body);
+    let invoice_path = format!(
+        "/api/v1/customer-invoices/{}",
+        invoice["id"].as_str().unwrap()
+    );
+    let invoice = acted(
+        &http,
+        &format!("{invoice_path}/post"),
+        &accountant,
+        Some(json!({ "revision": invoice["revision"] })),
+    )
+    .await;
+    assert_eq!(invoice["status"], "POSTED");
+    assert_eq!(invoice["payment_status"], "UNPAID");
+
+    let creditable = http
+        .get(
+            &format!(
+                "/api/v1/customer-invoices/creditable?invoice_id={}",
+                invoice["id"].as_str().unwrap()
+            ),
+            &accountant,
+        )
+        .await;
+    assert_eq!(creditable.status, StatusCode::OK, "{}", creditable.body);
+    assert_eq!(money(&creditable.body[0]["remaining_qty"]), 4.0);
+    let credit = created(
+        &http,
+        "/api/v1/customer-invoices",
+        &accountant,
+        json!({
+            "kind": "CREDIT_NOTE", "customer_id": customer_id, "invoice_date": "2026-01-20",
+            "original_invoice_id": invoice["id"], "number": "0000002",
+            "return_ids": [ret["id"]],
+        }),
+    )
+    .await;
+    assert_eq!(money(&credit["total_amount"]), 220000.0);
+    let credit_path = format!(
+        "/api/v1/customer-invoices/{}",
+        credit["id"].as_str().unwrap()
+    );
+    let credit = acted(
+        &http,
+        &format!("{credit_path}/post"),
+        &accountant,
+        Some(json!({ "revision": credit["revision"] })),
+    )
+    .await;
+    assert_eq!(money(&credit["applied_amount"]), 220000.0);
+    let original = http.get(&invoice_path, &accountant).await;
+    assert_eq!(money(&original.body["outstanding_amount"]), 330000.0);
+    assert_eq!(original.body["payment_status"], "PARTIAL");
+    assert_eq!(
+        original.body["settlements"][0]["source_kind"],
+        "CREDIT_NOTE"
+    );
+    let blocked = http
+        .post(
+            &format!("{invoice_path}/cancel"),
+            &accountant,
+            json!({ "reason": "Lập sai" }),
+        )
+        .await;
+    assert_eq!(blocked.status, StatusCode::CONFLICT, "{}", blocked.body);
+    let file = exported(
+        &http,
+        "/api/v1/customer-invoices/export?kind=INVOICE",
+        &accountant,
+    )
+    .await;
+    assert_eq!(
+        sheet_column(&file, "Hoá đơn bán", "Số hoá đơn"),
+        ["0000001"]
     );
 }
 

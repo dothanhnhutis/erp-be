@@ -128,6 +128,7 @@ pub enum ReturnWrite<T> {
     LotNotReleased(LotStatus),
     BinsCounting(Vec<String>),
     Shortfall(Vec<StockShortfall>),
+    HasCreditNotes(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
