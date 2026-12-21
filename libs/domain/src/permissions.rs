@@ -153,6 +153,18 @@ define_permissions! {
     CustomerReturnDelete => CUSTOMER_RETURN_DELETE : "Xoá phiếu khách trả hàng nháp";
     CustomerReturnPost   => CUSTOMER_RETURN_POST   : "Ghi sổ và huỷ phiếu khách trả hàng (hàng vào vị trí hàng trả, chờ QC)";
 
+    CustomerInvoiceView   => CUSTOMER_INVOICE_VIEW   : "Xem hoá đơn bán, hoá đơn điều chỉnh giảm, số dư nợ đầu kỳ và hàng đã giao chưa lập hoá đơn";
+    CustomerInvoiceCreate => CUSTOMER_INVOICE_CREATE : "Tạo hoá đơn bán, hoá đơn điều chỉnh giảm, số dư nợ đầu kỳ nháp";
+    CustomerInvoiceUpdate => CUSTOMER_INVOICE_UPDATE : "Sửa hoá đơn bán, hoá đơn điều chỉnh giảm, số dư nợ đầu kỳ nháp và các dòng";
+    CustomerInvoiceDelete => CUSTOMER_INVOICE_DELETE : "Xoá hoá đơn bán, hoá đơn điều chỉnh giảm, số dư nợ đầu kỳ nháp";
+    CustomerInvoicePost   => CUSTOMER_INVOICE_POST   : "Ghi sổ và huỷ hoá đơn bán, hoá đơn điều chỉnh giảm, số dư nợ đầu kỳ; phân bổ phần điều chỉnh giảm còn dư";
+
+    CustomerReceiptView    => CUSTOMER_RECEIPT_VIEW    : "Xem phiếu thu tiền khách hàng, công nợ phải thu, tuổi nợ và biên bản đối chiếu công nợ";
+    CustomerReceiptCreate  => CUSTOMER_RECEIPT_CREATE  : "Lập phiếu thu tiền khách hàng nháp";
+    CustomerReceiptUpdate  => CUSTOMER_RECEIPT_UPDATE  : "Sửa phiếu thu nháp, gửi duyệt; phân bổ khoản khách trả trước vào hoá đơn";
+    CustomerReceiptDelete  => CUSTOMER_RECEIPT_DELETE  : "Xoá phiếu thu nháp";
+    CustomerReceiptApprove => CUSTOMER_RECEIPT_APPROVE : "Duyệt / trả lại / huỷ phiếu thu (người duyệt khác người lập và người gửi duyệt); nhận thông báo phiếu thu chờ duyệt";
+
     AuditLogView      => AUDIT_LOG_VIEW      : "Xem nhật ký thay đổi dữ liệu của toàn hệ thống";
 
     LabelPrint        => LABEL_PRINT         : "In nhãn thùng, nhãn trạng thái QC của lô, nhãn vị trí (in lại phải ghi lý do)";
