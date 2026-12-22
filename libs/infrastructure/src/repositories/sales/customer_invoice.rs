@@ -741,6 +741,7 @@ struct LockedRow {
     currency: String,
     total_amount: Decimal,
     applied_amount: Decimal,
+    series: Option<String>,
     number: Option<String>,
 }
 
@@ -748,6 +749,7 @@ struct Locked {
     header: Header,
     total_amount: Decimal,
     applied_amount: Decimal,
+    series: Option<String>,
     number: Option<String>,
 }
 
@@ -759,7 +761,7 @@ async fn lock_invoice<T>(
 ) -> Result<Result<Locked, Write<T>>, RepoError> {
     let row: Option<LockedRow> = sqlx::query_as(
         "SELECT status, revision, kind, customer_id, original_invoice_id, \
-         currency, total_amount, applied_amount, number \
+         currency, total_amount, applied_amount, series, number \
          FROM customer_invoices WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -786,6 +788,7 @@ async fn lock_invoice<T>(
         },
         total_amount: r.total_amount,
         applied_amount: r.applied_amount,
+        series: r.series,
         number: r.number,
     }))
 }
@@ -2006,7 +2009,7 @@ impl CustomerInvoiceRepo for PgCustomerInvoiceRepo {
             };
         let kind = locked.header.kind;
         if kind.has_lines() {
-            if locked.number.is_none() {
+            if locked.series.is_none() || locked.number.is_none() {
                 return Ok(Write::NumberRequired);
             }
             let lines: i64 = sqlx::query_scalar(

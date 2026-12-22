@@ -1050,7 +1050,7 @@ async fn selling_returning_and_recalling_over_http(pool: PgPool) {
         &accountant,
         json!({
             "kind": "CREDIT_NOTE", "customer_id": customer_id, "invoice_date": "2026-01-20",
-            "original_invoice_id": invoice["id"], "number": "0000002",
+            "original_invoice_id": invoice["id"], "series": "1C26TAA", "number": "0000002",
             "return_ids": [ret["id"]],
         }),
     )

@@ -51,7 +51,7 @@ pub const CI_LINE_NOT_FOUND: &str = "Không tìm thấy dòng trong hoá đơn b
 pub const CI_STALE: &str =
     "Hoá đơn đã được người khác sửa sau khi bạn mở; hãy tải lại để xem bản mới";
 pub const CI_USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới lập, ghi sổ hoặc huỷ hoá đơn bán";
-pub const CI_NUMBER_REQUIRED: &str = "Vui lòng nhập số hoá đơn trước khi ghi sổ";
+pub const CI_NUMBER_REQUIRED: &str = "Vui lòng nhập ký hiệu và số hoá đơn trước khi ghi sổ";
 pub const CI_NUMBER_TOO_LONG: &str = "Số hoá đơn tối đa 50 ký tự";
 pub const CI_SERIES_TOO_LONG: &str = "Ký hiệu hoá đơn tối đa 20 ký tự";
 pub const CI_SERIES_WITHOUT_NUMBER: &str = "Có ký hiệu thì phải có số hoá đơn";

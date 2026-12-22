@@ -418,6 +418,7 @@ impl Fx {
     ) -> Write<CustomerInvoiceDetail> {
         let mut cn = self.new_invoice(CustomerInvoiceKind::CreditNote);
         cn.original_invoice_id = Some(original.invoice.id);
+        cn.series = Some("1C26TAA".into());
         cn.number = Some(number.into());
         cn.lines = vec![self.credit(ret, qty)];
         self.create(cn).await
@@ -559,6 +560,21 @@ async fn invoicing_is_limited_to_what_was_issued(pool: PgPool) {
             .await
             .unwrap(),
     );
+    assert_eq!(fx.post(&first).await, Write::NumberRequired);
+    let first = done(
+        fx.invoices
+            .update(
+                first.invoice.id,
+                first.invoice.revision,
+                CustomerInvoicePatch {
+                    series: Some(Some("1C26TAA".into())),
+                    ..Default::default()
+                },
+                &fx.actor,
+            )
+            .await
+            .unwrap(),
+    );
     let stale = fx
         .invoices
         .post(
@@ -686,6 +702,7 @@ async fn other_lines_and_wrong_targets(pool: PgPool) {
                 empty.invoice.id,
                 empty.invoice.revision,
                 CustomerInvoicePatch {
+                    series: Some(Some("1C26TAA".into())),
                     number: Some(Some("0000010".into())),
                     ..Default::default()
                 },
@@ -858,6 +875,7 @@ async fn credit_notes_follow_returns_and_settle_the_original(pool: PgPool) {
 
     let mut prefilled = fx.new_invoice(CustomerInvoiceKind::CreditNote);
     prefilled.original_invoice_id = Some(original.invoice.id);
+    prefilled.series = Some("1C26TAA".into());
     prefilled.number = Some("0000002".into());
     prefilled.return_ids = vec![ret.header.id];
     let cn = done(fx.create(prefilled).await);
