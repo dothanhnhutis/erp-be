@@ -1,0 +1,722 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail};
+use application::media::{clean_file_name, coa, document_file_name};
+use calamine::{Data, Reader, Xlsx, open_workbook};
+use chrono::{Datelike, NaiveDate};
+use domain::{
+    entities::stock::{DatePrecision, PartialDate},
+    repositories::stock::{NewCoaFile, NewVendorLot, VendorLotRepo, VendorLotWrite},
+    storage::ObjectStorage,
+};
+use infrastructure::{
+    postgres::tx::begin_as, repositories::stock::vendor_lot::PgVendorLotRepo,
+    storage::s3::S3Storage,
+};
+use serde::Deserialize;
+use sqlx::{AssertSqlSafe, PgPool};
+use uuid::Uuid;
+
+const WORKBOOK: &str = "sheet ERP.xlsx";
+const MANIFEST: &str = "manifest.json";
+const REPORT: &str = "bao-cao-seed.csv";
+
+const KEEP_TABLES: [&str; 17] = [
+    "_sqlx_migrations",
+    "audit_excluded_tables",
+    "files",
+    "locations",
+    "notification_preferences",
+    "password_tokens",
+    "permissions",
+    "role_grantable_roles",
+    "role_permissions",
+    "roles",
+    "storage_bins",
+    "uoms",
+    "user_avatars",
+    "user_roles",
+    "user_sessions",
+    "users",
+    "warehouse_zones",
+];
+
+pub async fn purge(pool: &PgPool, storage: &S3Storage) -> Result<()> {
+    let public: Vec<String> = sqlx::query_scalar(
+        "SELECT f.path FROM files f WHERE EXISTS (SELECT 1 FROM item_images i WHERE i.file_id = f.id)",
+    )
+    .fetch_all(pool)
+    .await?;
+    let private: Vec<String> = sqlx::query_scalar(
+        "SELECT f.path FROM files f \
+         WHERE NOT EXISTS (SELECT 1 FROM item_images i WHERE i.file_id = f.id) \
+           AND NOT EXISTS (SELECT 1 FROM user_avatars a WHERE a.file_id = f.id)",
+    )
+    .fetch_all(pool)
+    .await?;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') \
+           AND NOT c.relispartition AND c.relname <> ALL($1) ORDER BY 1",
+    )
+    .bind(&KEEP_TABLES[..])
+    .fetch_all(pool)
+    .await?;
+
+    let mut tx = begin_as(pool, "SYSTEM").await?;
+    let list = tables
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    sqlx::query(AssertSqlSafe(format!("TRUNCATE {list}")))
+        .execute(&mut *tx)
+        .await
+        .context("TRUNCATE thất bại")?;
+    sqlx::query(
+        "DELETE FROM files f WHERE NOT EXISTS (SELECT 1 FROM user_avatars a WHERE a.file_id = f.id)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let uoms = sqlx::query("DELETE FROM uoms WHERE NOT is_system")
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    sqlx::query("TRUNCATE audit_logs").execute(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::info!(
+        tables = tables.len(),
+        uoms,
+        "purge: đã xoá dữ liệu nghiệp vụ"
+    );
+
+    storage
+        .delete_public(&public)
+        .await
+        .context("không xoá được file public cũ")?;
+    storage
+        .delete_private(&private)
+        .await
+        .context("không xoá được file private cũ")?;
+    tracing::info!(
+        public = public.len(),
+        private = private.len(),
+        "purge: đã xoá file cũ trên storage"
+    );
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    raw_materials: Vec<ManifestItem>,
+}
+
+#[derive(Deserialize)]
+struct ManifestItem {
+    code: String,
+    coas: Vec<ManifestCoa>,
+}
+
+#[derive(Deserialize)]
+struct ManifestCoa {
+    lot_no: String,
+    manufacture_date: Option<String>,
+    expiration_date: Option<String>,
+    file: String,
+}
+
+type Row = HashMap<String, String>;
+
+#[derive(Clone)]
+struct Candidate {
+    lot: String,
+    mfg: Option<String>,
+    expiry: Option<String>,
+    file: Option<String>,
+    from_sheet: bool,
+}
+
+impl Candidate {
+    fn same_dates(&self, other: &Candidate) -> bool {
+        self.mfg == other.mfg && self.expiry == other.expiry
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "{} — NSX {}, HSD {}{}",
+            if self.from_sheet {
+                "sheet coa"
+            } else {
+                "manifest"
+            },
+            self.mfg.as_deref().unwrap_or("-"),
+            self.expiry.as_deref().unwrap_or("-"),
+            self.file
+                .as_deref()
+                .map(|f| format!(", file {f}"))
+                .unwrap_or_default()
+        )
+    }
+}
+
+struct Origin {
+    coa_name: Option<String>,
+    producer: Option<String>,
+    country: Option<String>,
+}
+
+#[derive(Default)]
+struct Report {
+    lines: Vec<(String, String, String)>,
+}
+
+impl Report {
+    fn add(&mut self, kind: &str, code: &str, detail: impl Into<String>) {
+        self.lines
+            .push((kind.to_owned(), code.to_owned(), detail.into()));
+    }
+
+    fn write(&self, path: &Path) -> Result<()> {
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let mut out = String::from("\u{feff}Loại,Mã,Chi tiết\n");
+        for (kind, code, detail) in &self.lines {
+            let _ = writeln!(out, "{},{},{}", quote(kind), quote(code), quote(detail));
+        }
+        std::fs::write(path, out).with_context(|| format!("không ghi được {}", path.display()))
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    items: u64,
+    vendors: u64,
+    vendor_items: u64,
+    lots: u64,
+    lots_existing: u64,
+    coas: u64,
+}
+
+pub async fn import(
+    pool: &PgPool,
+    storage: &S3Storage,
+    dir: &Path,
+    uploader: Option<&str>,
+) -> Result<()> {
+    let uploader = uploader_id(pool, uploader).await?;
+    let mut workbook: Xlsx<_> = open_workbook(dir.join(WORKBOOK))
+        .with_context(|| format!("không mở được {}", dir.join(WORKBOOK).display()))?;
+    let items = sheet_rows(&mut workbook, "item")?;
+    let suppliers = sheet_rows(&mut workbook, "supplier")?;
+    let providers = sheet_rows(&mut workbook, "item_provider")?;
+    let coa_rows = sheet_rows(&mut workbook, "coa")?;
+    let manifest: Manifest = serde_json::from_slice(
+        &std::fs::read(dir.join(MANIFEST))
+            .with_context(|| format!("không đọc được {}", dir.join(MANIFEST).display()))?,
+    )
+    .context("manifest.json sai định dạng")?;
+
+    let mut report = Report::default();
+    let mut counts = Counts::default();
+    let actor = uploader.to_string();
+
+    let kg: Uuid = sqlx::query_scalar("SELECT id FROM uoms WHERE code = 'KG'")
+        .fetch_optional(pool)
+        .await?
+        .context("chưa có đơn vị KG — chạy `erp-seeder system` trước")?;
+
+    let mut tx = begin_as(pool, &actor).await?;
+    let mut item_ids: HashMap<String, Uuid> = HashMap::new();
+    for row in &items {
+        let (Some(code), Some(name)) = (field(row, "code"), field(row, "name")) else {
+            report.add(
+                "Bỏ nguyên liệu",
+                field(row, "code").unwrap_or("-"),
+                "thiếu mã hoặc tên",
+            );
+            continue;
+        };
+        let inserted = sqlx::query(
+            "INSERT INTO items (code, name, item_type, base_uom_id, is_lot_managed, requires_qc, \
+             is_stock_tracked) VALUES ($1, $2, 'RAW_MATERIAL', $3, TRUE, TRUE, TRUE) \
+             ON CONFLICT ON CONSTRAINT uq_items_code DO NOTHING",
+        )
+        .bind(code)
+        .bind(name)
+        .bind(kg)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("thêm nguyên liệu {code}"))?
+        .rows_affected();
+        counts.items += inserted;
+        let id: Uuid = sqlx::query_scalar("SELECT id FROM items WHERE code = $1")
+            .bind(code)
+            .fetch_one(&mut *tx)
+            .await?;
+        item_ids.insert(code.to_owned(), id);
+    }
+
+    let mut vendor_ids: HashMap<String, Uuid> = HashMap::new();
+    for row in &suppliers {
+        let (Some(code), Some(name)) = (field(row, "code"), field(row, "company_name")) else {
+            report.add(
+                "Bỏ NCC",
+                field(row, "code").unwrap_or("-"),
+                "thiếu mã hoặc tên công ty",
+            );
+            continue;
+        };
+        let inserted = sqlx::query(
+            "INSERT INTO vendors (code, name, alias, tax_code, notes) VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT ON CONSTRAINT uq_vendors_code DO NOTHING",
+        )
+        .bind(code)
+        .bind(name)
+        .bind(field(row, "short_name"))
+        .bind(field(row, "tax"))
+        .bind(field(row, "note"))
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("thêm NCC {code}"))?
+        .rows_affected();
+        counts.vendors += inserted;
+        let id: Uuid = sqlx::query_scalar("SELECT id FROM vendors WHERE code = $1")
+            .bind(code)
+            .fetch_one(&mut *tx)
+            .await?;
+        vendor_ids.insert(code.to_owned(), id);
+    }
+
+    let mut item_vendors: HashMap<String, Vec<Uuid>> = HashMap::new();
+    for row in &providers {
+        let (Some(vendor), Some(item)) = (field(row, "id_supplier"), field(row, "code_material"))
+        else {
+            continue;
+        };
+        let (Some(&vendor_id), Some(&item_id)) = (vendor_ids.get(vendor), item_ids.get(item))
+        else {
+            let missing = match (vendor_ids.contains_key(vendor), item_ids.contains_key(item)) {
+                (false, false) => format!("không có NCC {vendor} và nguyên liệu {item}"),
+                (false, true) => format!("không có NCC {vendor} trong sheet supplier"),
+                _ => format!("không có nguyên liệu {item} trong sheet item"),
+            };
+            report.add(
+                "Bỏ liên kết NCC – nguyên liệu",
+                &format!("{vendor} / {item}"),
+                missing,
+            );
+            continue;
+        };
+        let vendors = item_vendors.entry(item.to_owned()).or_default();
+        if vendors.contains(&vendor_id) {
+            continue;
+        }
+        vendors.push(vendor_id);
+        counts.vendor_items += sqlx::query(
+            "INSERT INTO vendor_items (vendor_id, item_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(vendor_id)
+        .bind(item_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    }
+    tx.commit().await?;
+    tracing::info!(
+        items = counts.items,
+        vendors = counts.vendors,
+        vendor_items = counts.vendor_items,
+        "import: đã thêm nguyên liệu, NCC"
+    );
+
+    let mut origins: HashMap<String, Origin> = HashMap::new();
+    let mut groups: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
+    for row in &coa_rows {
+        let (Some(code), Some(lot)) = (field(row, "code"), field(row, "lot_no")) else {
+            continue;
+        };
+        if !item_ids.contains_key(code) {
+            report.add(
+                "Bỏ COA",
+                code,
+                format!("lô {lot}: không có nguyên liệu trong sheet item"),
+            );
+            continue;
+        }
+        origins.entry(code.to_owned()).or_insert_with(|| Origin {
+            coa_name: field(row, "coa_name").map(str::to_owned),
+            producer: field(row, "producer").map(str::to_owned),
+            country: field(row, "country_of_origin").map(str::to_owned),
+        });
+        groups
+            .entry((code.to_owned(), lot.to_owned()))
+            .or_default()
+            .push(Candidate {
+                lot: lot.to_owned(),
+                mfg: field(row, "manufacture_date").map(str::to_owned),
+                expiry: field(row, "expiration_date").map(str::to_owned),
+                file: None,
+                from_sheet: true,
+            });
+    }
+    for item in &manifest.raw_materials {
+        if !item_ids.contains_key(&item.code) {
+            report.add(
+                "Bỏ COA",
+                &item.code,
+                format!(
+                    "{} COA trong manifest: không có nguyên liệu trong sheet item",
+                    item.coas.len()
+                ),
+            );
+            continue;
+        }
+        for c in &item.coas {
+            let lot = c.lot_no.trim();
+            if lot.is_empty() {
+                report.add(
+                    "Bỏ COA",
+                    &item.code,
+                    format!("file {}: thiếu số lô", c.file),
+                );
+                continue;
+            }
+            groups
+                .entry((item.code.clone(), lot.to_owned()))
+                .or_default()
+                .push(Candidate {
+                    lot: lot.to_owned(),
+                    mfg: non_empty(c.manufacture_date.as_deref()),
+                    expiry: non_empty(c.expiration_date.as_deref()),
+                    file: Some(c.file.clone()),
+                    from_sheet: false,
+                });
+        }
+    }
+
+    let repo = PgVendorLotRepo::new(pool.clone());
+    let total = groups.len();
+    for (n, ((code, _), candidates)) in groups.into_iter().enumerate() {
+        let Some(chosen) = choose(&code, candidates, &mut report) else {
+            continue;
+        };
+        let item_id = item_ids[&code];
+        let vendor_id = match item_vendors.get(&code).map(Vec::as_slice) {
+            Some([only]) => Some(*only),
+            _ => None,
+        };
+        let origin = origins.get(&code);
+        let (mfg, expiry) = lot_dates(&code, &chosen, &mut report);
+
+        let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT id, coa_file_id FROM vendor_lots \
+             WHERE item_id = $1 AND vendor_id IS NOT DISTINCT FROM $2 AND vendor_lot_code = $3",
+        )
+        .bind(item_id)
+        .bind(vendor_id)
+        .bind(&chosen.lot)
+        .fetch_optional(pool)
+        .await?;
+        let (lot_id, has_coa) = match existing {
+            Some((id, coa)) => {
+                counts.lots_existing += 1;
+                (id, coa.is_some())
+            }
+            None => {
+                let created = repo
+                    .create(
+                        NewVendorLot {
+                            item_id,
+                            vendor_id,
+                            vendor_lot_code: chosen.lot.clone(),
+                            coa_name: origin.and_then(|o| o.coa_name.clone()),
+                            manufacturer: origin.and_then(|o| o.producer.clone()),
+                            origin: origin.and_then(|o| o.country.clone()),
+                            mfg,
+                            expiry,
+                            notes: None,
+                        },
+                        &actor,
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("tạo lô {code}/{}: {e:?}", chosen.lot))?;
+                match created {
+                    VendorLotWrite::Done(record) => {
+                        counts.lots += 1;
+                        (record.id, false)
+                    }
+                    other => {
+                        report.add("Lỗi tạo lô", &code, format!("lô {}: {other:?}", chosen.lot));
+                        continue;
+                    }
+                }
+            }
+        };
+
+        if let Some(file) = chosen.file.as_deref()
+            && !has_coa
+        {
+            match attach(
+                &repo,
+                storage,
+                dir,
+                uploader,
+                lot_id,
+                &code,
+                &chosen.lot,
+                file,
+            )
+            .await
+            {
+                Ok(()) => counts.coas += 1,
+                Err(e) => report.add("Lỗi gắn COA", &code, format!("lô {}: {e:#}", chosen.lot)),
+            }
+        }
+        if (n + 1) % 100 == 0 {
+            tracing::info!("import: {}/{total} lô", n + 1);
+        }
+    }
+
+    let report_path = dir.join(REPORT);
+    report.write(&report_path)?;
+    tracing::info!(
+        items = counts.items,
+        vendors = counts.vendors,
+        vendor_items = counts.vendor_items,
+        lots = counts.lots,
+        lots_existing = counts.lots_existing,
+        coas = counts.coas,
+        report_lines = report.lines.len(),
+        report = %report_path.display(),
+        "import: hoàn tất"
+    );
+    Ok(())
+}
+
+fn choose(code: &str, candidates: Vec<Candidate>, report: &mut Report) -> Option<Candidate> {
+    let (mut sheet, mut files): (Vec<Candidate>, Vec<Candidate>) =
+        candidates.into_iter().partition(|c| c.from_sheet);
+    for row in &mut sheet {
+        if let Some(i) = files.iter().position(|f| f.same_dates(row)) {
+            row.file = files.remove(i).file;
+        }
+    }
+    let newest = |list: &[Candidate]| {
+        list.iter()
+            .enumerate()
+            .max_by_key(|(_, c)| c.mfg.as_deref().and_then(parse_date).map(|d| d.date()))
+            .map(|(i, _)| i)
+    };
+    let mut chosen = if let Some(i) = newest(&sheet) {
+        sheet.remove(i)
+    } else {
+        files.remove(newest(&files)?)
+    };
+    if chosen.file.is_none()
+        && let Some(i) = newest(&files)
+    {
+        let file = files.remove(i);
+        report.add(
+            "COA lệch ngày",
+            code,
+            format!(
+                "lô {}: dùng ngày theo sheet, gắn file manifest có {}",
+                chosen.lot,
+                file.describe()
+            ),
+        );
+        chosen.file = file.file;
+    }
+    for other in sheet.iter().chain(&files) {
+        report.add(
+            "Trùng số lô",
+            code,
+            format!(
+                "lô {}: giữ {}; bỏ {}",
+                chosen.lot,
+                chosen.describe(),
+                other.describe()
+            ),
+        );
+    }
+    Some(chosen)
+}
+
+fn lot_dates(
+    code: &str,
+    lot: &Candidate,
+    report: &mut Report,
+) -> (Option<PartialDate>, Option<PartialDate>) {
+    let parse = |label: &str, value: Option<&str>, report: &mut Report| {
+        let value = value?;
+        let parsed = parse_date(value);
+        if parsed.is_none() {
+            report.add(
+                "Ngày sai",
+                code,
+                format!(
+                    "lô {}: {label} \"{value}\" không đọc được, để trống",
+                    lot.lot
+                ),
+            );
+        }
+        parsed
+    };
+    let mfg = parse("NSX", lot.mfg.as_deref(), report);
+    let expiry = parse("HSD", lot.expiry.as_deref(), report);
+    if let (Some(m), Some(e)) = (mfg, expiry)
+        && e.date() <= m.date()
+    {
+        report.add(
+            "Ngày sai",
+            code,
+            format!(
+                "lô {}: HSD {} không sau NSX {}, để trống cả hai",
+                lot.lot,
+                lot.expiry.as_deref().unwrap_or_default(),
+                lot.mfg.as_deref().unwrap_or_default()
+            ),
+        );
+        return (None, None);
+    }
+    (mfg, expiry)
+}
+
+fn parse_date(value: &str) -> Option<PartialDate> {
+    let parts: Vec<&str> = value.trim().split('/').collect();
+    let num = |s: &str| s.trim().parse::<u32>().ok();
+    match parts.as_slice() {
+        [d, m, y] => NaiveDate::from_ymd_opt(num(y)? as i32, num(m)?, num(d)?)
+            .and_then(|date| PartialDate::new(date, DatePrecision::Day).ok()),
+        [m, y] => NaiveDate::from_ymd_opt(num(y)? as i32, num(m)?, 1)
+            .and_then(|date| PartialDate::new(date, DatePrecision::Month).ok()),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn attach(
+    repo: &PgVendorLotRepo,
+    storage: &S3Storage,
+    dir: &Path,
+    uploader: Uuid,
+    lot_id: Uuid,
+    code: &str,
+    lot: &str,
+    file: &str,
+) -> Result<()> {
+    let path: PathBuf = dir.join(file);
+    let bytes = std::fs::read(&path).with_context(|| format!("đọc {}", path.display()))?;
+    if bytes.len() > coa::MAX_COA_BYTES {
+        bail!("file {file} quá 20 MB");
+    }
+    let (kind, bytes) = tokio::task::spawn_blocking(move || coa::process(bytes))
+        .await?
+        .map_err(|e| anyhow::anyhow!("file {file} không hợp lệ: {e:?}"))?;
+    let file_id = Uuid::now_v7();
+    let destination = format!("vendor-lots/{lot_id}/coa");
+    let file_name = format!("{file_id}.{}", kind.extension());
+    let key = format!("{destination}/{file_name}");
+    let size = bytes.len() as i64;
+    storage
+        .put_private(&key, bytes, kind.mime_type())
+        .await
+        .with_context(|| format!("tải {file} lên storage"))?;
+    let original_name = document_file_name(
+        &clean_file_name(Some(format!("COA {code} {lot}")), "coa"),
+        kind.extension(),
+    );
+    let attached = repo
+        .attach_coa(
+            lot_id,
+            NewCoaFile {
+                file_id,
+                destination,
+                file_name,
+                original_name,
+                mime_type: kind.mime_type(),
+                size,
+            },
+            uploader,
+        )
+        .await;
+    match attached {
+        Ok(VendorLotWrite::Done(_)) => Ok(()),
+        other => {
+            let _ = storage.delete_private(&[key]).await;
+            bail!("không gắn được COA: {other:?}")
+        }
+    }
+}
+
+async fn uploader_id(pool: &PgPool, email: Option<&str>) -> Result<Uuid> {
+    let id: Option<Uuid> = match email {
+        Some(email) => {
+            sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower($1)")
+                .bind(email)
+                .fetch_optional(pool)
+                .await?
+        }
+        None => {
+            sqlx::query_scalar("SELECT id FROM users ORDER BY created_at LIMIT 1")
+                .fetch_optional(pool)
+                .await?
+        }
+    };
+    id.context("không tìm thấy người dùng để ghi là người tải COA (--uploader <email>)")
+}
+
+fn sheet_rows<R: std::io::Read + std::io::Seek>(
+    workbook: &mut Xlsx<R>,
+    name: &str,
+) -> Result<Vec<Row>> {
+    let range = workbook
+        .worksheet_range(name)
+        .with_context(|| format!("không đọc được sheet {name}"))?;
+    let mut rows = range.rows();
+    let header: Vec<Option<String>> = rows
+        .next()
+        .with_context(|| format!("sheet {name} trống"))?
+        .iter()
+        .map(cell_text)
+        .collect();
+    Ok(rows
+        .map(|cells| {
+            header
+                .iter()
+                .zip(cells)
+                .filter_map(|(h, c)| Some((h.clone()?, cell_text(c)?)))
+                .collect::<Row>()
+        })
+        .filter(|row| !row.is_empty())
+        .collect())
+}
+
+fn cell_text(cell: &Data) -> Option<String> {
+    let text = match cell {
+        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => s.clone(),
+        Data::Int(i) => i.to_string(),
+        Data::Float(f) if f.fract() == 0.0 => format!("{f:.0}"),
+        Data::Float(f) => f.to_string(),
+        Data::Bool(b) => b.to_string(),
+        Data::DateTime(d) => {
+            let date = d.as_datetime()?.date();
+            format!("{:02}/{:02}/{}", date.day(), date.month(), date.year())
+        }
+        Data::Error(_) | Data::Empty => return None,
+    };
+    non_empty(Some(&text))
+}
+
+fn field<'a>(row: &'a Row, key: &str) -> Option<&'a str> {
+    row.get(key).map(String::as_str)
+}
+
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+}

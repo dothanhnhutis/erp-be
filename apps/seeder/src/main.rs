@@ -1,8 +1,11 @@
 mod admin;
 #[cfg(feature = "dev-fixtures")]
 mod dev;
+mod materials;
 
 use anyhow::{Context, Result, bail};
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 use infrastructure::{
     postgres::{MIGRATOR, coverage::missing_triggers, pool::create_db_pool},
@@ -39,6 +42,26 @@ enum Command {
         Dành cho emulator S3 khi dev; trên R2 bucket tạo ở dashboard và token chỉ có quyền \
         đọc/ghi object")]
     Storage,
+    #[command(
+        about = "Xoá dữ liệu nghiệp vụ, chỉ giữ người dùng, vai trò, quyền, đơn vị tính chuẩn và kho bãi"
+    )]
+    Purge {
+        #[arg(long, help = "Xác nhận xoá (bắt buộc)")]
+        yes: bool,
+    },
+    #[command(
+        about = "Nạp nguyên liệu, NCC, NCC – nguyên liệu và lô NCC kèm COA từ thư mục seed \
+        (sheet ERP.xlsx, manifest.json, files/); chạy lại không bị nhân đôi"
+    )]
+    ImportMaterials {
+        #[arg(long, help = "Thư mục chứa sheet ERP.xlsx, manifest.json và files/")]
+        dir: PathBuf,
+        #[arg(
+            long,
+            help = "Email người được ghi là người tải COA (mặc định: người dùng tạo đầu tiên)"
+        )]
+        uploader: Option<String>,
+    },
     #[cfg(feature = "dev-fixtures")]
     #[command(about = "Dữ liệu giả cho dev (cấm khi APP_ENV=production)")]
     Dev {
@@ -80,6 +103,21 @@ async fn main() -> Result<()> {
         Command::System => system(&pool).await?,
         Command::Admin => admin::bootstrap_admin(&pool, env).await?,
         Command::Storage => storage().await?,
+        Command::Purge { yes } => {
+            if !yes {
+                bail!("purge xoá toàn bộ dữ liệu nghiệp vụ — chạy lại với --yes để xác nhận");
+            }
+            materials::purge(&pool, &S3Storage::new(&StorageConfig::from_env()?)).await?;
+        }
+        Command::ImportMaterials { dir, uploader } => {
+            materials::import(
+                &pool,
+                &S3Storage::new(&StorageConfig::from_env()?),
+                &dir,
+                uploader.as_deref(),
+            )
+            .await?;
+        }
         #[cfg(feature = "dev-fixtures")]
         Command::Dev { reset, force } => {
             dev::guard(env, &db_url, force)?;
