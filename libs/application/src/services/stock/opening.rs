@@ -88,7 +88,7 @@ fn wrong_status(op: Op, status: StockDocStatus) -> AppError {
     })
 }
 
-fn rejection_reason(r: OpeningLineRejection) -> String {
+pub fn rejection_reason(r: OpeningLineRejection) -> String {
     match r {
         OpeningLineRejection::ItemNotFound => "hàng hoá không tồn tại".into(),
         OpeningLineRejection::ItemInactive => "hàng hoá đang tắt".into(),

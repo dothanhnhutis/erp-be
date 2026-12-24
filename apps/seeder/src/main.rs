@@ -1,4 +1,5 @@
 mod admin;
+mod bom_stock;
 #[cfg(feature = "dev-fixtures")]
 mod dev;
 mod materials;

@@ -9,7 +9,10 @@ use application::media::{clean_file_name, coa, document_file_name};
 use calamine::{Data, Reader, Xlsx, open_workbook};
 use chrono::{Datelike, NaiveDate};
 use domain::{
-    entities::stock::{DatePrecision, PartialDate},
+    entities::{
+        item::ItemType,
+        stock::{DatePrecision, PartialDate},
+    },
     repositories::stock::{NewCoaFile, NewVendorLot, VendorLotRepo, VendorLotWrite},
     storage::ObjectStorage,
 };
@@ -24,6 +27,7 @@ use uuid::Uuid;
 const WORKBOOK: &str = "sheet ERP.xlsx";
 const MANIFEST: &str = "manifest.json";
 const REPORT: &str = "bao-cao-seed.csv";
+pub(crate) const ROW_KEY: &str = "#row";
 
 const KEEP_TABLES: [&str; 17] = [
     "_sqlx_migrations",
@@ -129,7 +133,7 @@ struct ManifestCoa {
     file: String,
 }
 
-type Row = HashMap<String, String>;
+pub(crate) type Row = HashMap<String, String>;
 
 #[derive(Clone)]
 struct Candidate {
@@ -170,12 +174,12 @@ struct Origin {
 }
 
 #[derive(Default)]
-struct Report {
+pub(crate) struct Report {
     lines: Vec<(String, String, String)>,
 }
 
 impl Report {
-    fn add(&mut self, kind: &str, code: &str, detail: impl Into<String>) {
+    pub(crate) fn add(&mut self, kind: &str, code: &str, detail: impl Into<String>) {
         self.lines
             .push((kind.to_owned(), code.to_owned(), detail.into()));
     }
@@ -223,33 +227,50 @@ pub async fn import(
     let mut counts = Counts::default();
     let actor = uploader.to_string();
 
-    let kg: Uuid = sqlx::query_scalar("SELECT id FROM uoms WHERE code = 'KG'")
-        .fetch_optional(pool)
-        .await?
-        .context("chưa có đơn vị KG — chạy `erp-seeder system` trước")?;
+    let uoms = uom_ids(pool).await?;
+    if !uoms.contains_key("KG") {
+        bail!("chưa có đơn vị KG — chạy `erp-seeder system` trước");
+    }
 
     let mut tx = begin_as(pool, &actor).await?;
     let mut item_ids: HashMap<String, Uuid> = HashMap::new();
     for row in &items {
         let (Some(code), Some(name)) = (field(row, "code"), field(row, "name")) else {
             report.add(
-                "Bỏ nguyên liệu",
+                "Bỏ hàng hoá",
                 field(row, "code").unwrap_or("-"),
                 "thiếu mã hoặc tên",
             );
             continue;
         };
+        let Some(item_type) = item_type(field(row, "type")) else {
+            report.add(
+                "Bỏ hàng hoá",
+                code,
+                format!(
+                    "loại \"{}\" không hợp lệ (Nguyên liệu, Bao bì, Bán thành phẩm, Thành phẩm, Dung môi)",
+                    field(row, "type").unwrap_or_default()
+                ),
+            );
+            continue;
+        };
+        let unit = field(row, "unit").unwrap_or("KG").to_uppercase();
+        let Some(&uom) = uoms.get(&unit) else {
+            report.add("Bỏ hàng hoá", code, format!("không có đơn vị {unit}"));
+            continue;
+        };
         let inserted = sqlx::query(
             "INSERT INTO items (code, name, item_type, base_uom_id, is_lot_managed, requires_qc, \
-             is_stock_tracked) VALUES ($1, $2, 'RAW_MATERIAL', $3, TRUE, TRUE, TRUE) \
+             is_stock_tracked) VALUES ($1, $2, $3, $4, TRUE, TRUE, TRUE) \
              ON CONFLICT ON CONSTRAINT uq_items_code DO NOTHING",
         )
         .bind(code)
         .bind(name)
-        .bind(kg)
+        .bind(item_type.as_str())
+        .bind(uom)
         .execute(&mut *tx)
         .await
-        .with_context(|| format!("thêm nguyên liệu {code}"))?
+        .with_context(|| format!("thêm hàng hoá {code}"))?
         .rows_affected();
         counts.items += inserted;
         let id: Uuid = sqlx::query_scalar("SELECT id FROM items WHERE code = $1")
@@ -329,7 +350,7 @@ pub async fn import(
         items = counts.items,
         vendors = counts.vendors,
         vendor_items = counts.vendor_items,
-        "import: đã thêm nguyên liệu, NCC"
+        "import: đã thêm hàng hoá, NCC"
     );
 
     let mut origins: HashMap<String, Origin> = HashMap::new();
@@ -480,6 +501,11 @@ pub async fn import(
         }
     }
 
+    let boms =
+        crate::bom_stock::import_boms(pool, &mut workbook, uploader, &uoms, &mut report).await?;
+    let stock =
+        crate::bom_stock::import_stock(pool, &mut workbook, uploader, &uoms, &mut report).await?;
+
     let report_path = dir.join(REPORT);
     report.write(&report_path)?;
     tracing::info!(
@@ -489,6 +515,8 @@ pub async fn import(
         lots = counts.lots,
         lots_existing = counts.lots_existing,
         coas = counts.coas,
+        boms,
+        stock_lines = stock,
         report_lines = report.lines.len(),
         report = %report_path.display(),
         "import: hoàn tất"
@@ -585,7 +613,7 @@ fn lot_dates(
     (mfg, expiry)
 }
 
-fn parse_date(value: &str) -> Option<PartialDate> {
+pub(crate) fn parse_date(value: &str) -> Option<PartialDate> {
     let parts: Vec<&str> = value.trim().split('/').collect();
     let num = |s: &str| s.trim().parse::<u32>().ok();
     match parts.as_slice() {
@@ -652,7 +680,7 @@ async fn attach(
     }
 }
 
-async fn uploader_id(pool: &PgPool, email: Option<&str>) -> Result<Uuid> {
+pub(crate) async fn uploader_id(pool: &PgPool, email: Option<&str>) -> Result<Uuid> {
     let id: Option<Uuid> = match email {
         Some(email) => {
             sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower($1)")
@@ -669,7 +697,7 @@ async fn uploader_id(pool: &PgPool, email: Option<&str>) -> Result<Uuid> {
     id.context("không tìm thấy người dùng để ghi là người tải COA (--uploader <email>)")
 }
 
-fn sheet_rows<R: std::io::Read + std::io::Seek>(
+pub(crate) fn sheet_rows<R: std::io::Read + std::io::Seek>(
     workbook: &mut Xlsx<R>,
     name: &str,
 ) -> Result<Vec<Row>> {
@@ -684,14 +712,20 @@ fn sheet_rows<R: std::io::Read + std::io::Seek>(
         .map(cell_text)
         .collect();
     Ok(rows
-        .map(|cells| {
-            header
+        .enumerate()
+        .map(|(i, cells)| {
+            let row = header
                 .iter()
                 .zip(cells)
                 .filter_map(|(h, c)| Some((h.clone()?, cell_text(c)?)))
-                .collect::<Row>()
+                .collect::<Row>();
+            (i + 2, row)
         })
-        .filter(|row| !row.is_empty())
+        .filter(|(_, row)| !row.is_empty())
+        .map(|(n, mut row)| {
+            row.insert(ROW_KEY.to_owned(), n.to_string());
+            row
+        })
         .collect())
 }
 
@@ -711,7 +745,7 @@ fn cell_text(cell: &Data) -> Option<String> {
     non_empty(Some(&text))
 }
 
-fn field<'a>(row: &'a Row, key: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(row: &'a Row, key: &str) -> Option<&'a str> {
     row.get(key).map(String::as_str)
 }
 
@@ -719,4 +753,32 @@ fn non_empty(value: Option<&str>) -> Option<String> {
     value
         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|s| !s.is_empty())
+}
+
+pub(crate) async fn uom_ids(pool: &PgPool) -> Result<HashMap<String, Uuid>> {
+    Ok(
+        sqlx::query_as::<_, (String, Uuid)>("SELECT code, id FROM uoms WHERE is_active")
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect(),
+    )
+}
+
+fn item_type(value: Option<&str>) -> Option<ItemType> {
+    let Some(value) = value else {
+        return Some(ItemType::RawMaterial);
+    };
+    match value.to_lowercase().as_str() {
+        "nguyên liệu" | "raw_material" => Some(ItemType::RawMaterial),
+        "bao bì" | "packaging" => Some(ItemType::Packaging),
+        "bán thành phẩm" | "semi_finished" => Some(ItemType::SemiFinished),
+        "thành phẩm" | "finished_good" => Some(ItemType::FinishedGood),
+        "dung môi" | "solvent" => Some(ItemType::Solvent),
+        _ => None,
+    }
+}
+
+pub(crate) fn row_ref(row: &Row) -> String {
+    format!("dòng {}", field(row, ROW_KEY).unwrap_or("?"))
 }

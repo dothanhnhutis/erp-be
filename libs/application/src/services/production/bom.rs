@@ -83,7 +83,7 @@ fn wrong_status(op: Op, status: BomStatus) -> AppError {
     })
 }
 
-pub(crate) fn problem_message(p: &BomProblem) -> String {
+pub fn problem_message(p: &BomProblem) -> String {
     use BomProblem::*;
     match p {
         ItemNotFound => "hàng ra không tồn tại".into(),
