@@ -3,6 +3,7 @@ mod bom_stock;
 #[cfg(feature = "dev-fixtures")]
 mod dev;
 mod materials;
+mod units;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
@@ -51,12 +52,18 @@ enum Command {
         yes: bool,
     },
     #[command(
-        about = "Nạp nguyên liệu, NCC, NCC – nguyên liệu và lô NCC kèm COA từ thư mục seed \
-        (sheet ERP.xlsx, manifest.json, files/); chạy lại không bị nhân đôi"
+        about = "Nạp đơn vị tính, hàng hoá, quy đổi, NCC, lô NCC kèm COA, BOM và tồn đầu kỳ từ thư mục \
+        seed (sheet ERP.xlsx, manifest.json, files/); chạy lại không bị nhân đôi"
     )]
     ImportMaterials {
         #[arg(long, help = "Thư mục chứa sheet ERP.xlsx, manifest.json và files/")]
         dir: PathBuf,
+        #[arg(
+            long,
+            default_value = "sheet ERP.xlsx",
+            help = "Tên file Excel trong thư mục seed"
+        )]
+        workbook: String,
         #[arg(
             long,
             help = "Email người được ghi là người tải COA (mặc định: người dùng tạo đầu tiên)"
@@ -110,11 +117,16 @@ async fn main() -> Result<()> {
             }
             materials::purge(&pool, &S3Storage::new(&StorageConfig::from_env()?)).await?;
         }
-        Command::ImportMaterials { dir, uploader } => {
+        Command::ImportMaterials {
+            dir,
+            workbook,
+            uploader,
+        } => {
             materials::import(
                 &pool,
                 &S3Storage::new(&StorageConfig::from_env()?),
                 &dir,
+                &workbook,
                 uploader.as_deref(),
             )
             .await?;

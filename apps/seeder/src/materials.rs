@@ -20,11 +20,11 @@ use infrastructure::{
     postgres::tx::begin_as, repositories::stock::vendor_lot::PgVendorLotRepo,
     storage::s3::S3Storage,
 };
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
-const WORKBOOK: &str = "sheet ERP.xlsx";
 const MANIFEST: &str = "manifest.json";
 const REPORT: &str = "bao-cao-seed.csv";
 pub(crate) const ROW_KEY: &str = "#row";
@@ -142,6 +142,7 @@ struct Candidate {
     expiry: Option<String>,
     file: Option<String>,
     from_sheet: bool,
+    info: LotInfo,
 }
 
 impl Candidate {
@@ -149,7 +150,7 @@ impl Candidate {
         format!(
             "{} — NSX {}, HSD {}{}",
             if self.from_sheet {
-                "sheet coa"
+                "sheet vendor_lots"
             } else {
                 "manifest"
             },
@@ -163,10 +164,13 @@ impl Candidate {
     }
 }
 
-struct Origin {
+#[derive(Clone, Default)]
+struct LotInfo {
+    vendor: Option<String>,
     coa_name: Option<String>,
-    producer: Option<String>,
-    country: Option<String>,
+    manufacturer: Option<String>,
+    origin: Option<String>,
+    notes: Option<String>,
 }
 
 #[derive(Default)]
@@ -204,15 +208,16 @@ pub async fn import(
     pool: &PgPool,
     storage: &S3Storage,
     dir: &Path,
+    workbook_name: &str,
     uploader: Option<&str>,
 ) -> Result<()> {
     let uploader = uploader_id(pool, uploader).await?;
-    let mut workbook: Xlsx<_> = open_workbook(dir.join(WORKBOOK))
-        .with_context(|| format!("không mở được {}", dir.join(WORKBOOK).display()))?;
-    let items = sheet_rows(&mut workbook, "item")?;
-    let suppliers = sheet_rows(&mut workbook, "supplier")?;
-    let providers = sheet_rows(&mut workbook, "item_provider")?;
-    let coa_rows = sheet_rows(&mut workbook, "coa")?;
+    let mut workbook: Xlsx<_> = open_workbook(dir.join(workbook_name))
+        .with_context(|| format!("không mở được {}", dir.join(workbook_name).display()))?;
+    let items = sheet_rows(&mut workbook, "items")?;
+    let suppliers = sheet_rows(&mut workbook, "vendors")?;
+    let providers = sheet_rows(&mut workbook, "vendor_items")?;
+    let coa_rows = sheet_rows(&mut workbook, "vendor_lots")?;
     let manifest: Manifest = serde_json::from_slice(
         &std::fs::read(dir.join(MANIFEST))
             .with_context(|| format!("không đọc được {}", dir.join(MANIFEST).display()))?,
@@ -223,10 +228,11 @@ pub async fn import(
     let mut counts = Counts::default();
     let actor = uploader.to_string();
 
-    let uoms = uom_ids(pool).await?;
-    if !uoms.contains_key("KG") {
+    if !uom_ids(pool).await?.contains_key("KG") {
         bail!("chưa có đơn vị KG — chạy `erp-seeder system` trước");
     }
+    let new_uoms = crate::units::import_uoms(pool, &mut workbook, &actor, &mut report).await?;
+    let uoms = uom_ids(pool).await?;
 
     let mut tx = begin_as(pool, &actor).await?;
     let mut item_ids: HashMap<String, Uuid> = HashMap::new();
@@ -235,35 +241,37 @@ pub async fn import(
             report.add(
                 "Bỏ hàng hoá",
                 field(row, "code").unwrap_or("-"),
-                "thiếu mã hoặc tên",
+                format!("{}: thiếu code hoặc name", row_ref(row)),
             );
             continue;
         };
-        let Some(item_type) = item_type(field(row, "type")) else {
-            report.add(
-                "Bỏ hàng hoá",
-                code,
-                format!(
-                    "loại \"{}\" không hợp lệ (Nguyên liệu, Bao bì, Bán thành phẩm, Thành phẩm, Dung môi)",
-                    field(row, "type").unwrap_or_default()
-                ),
-            );
-            continue;
-        };
-        let unit = field(row, "unit").unwrap_or("KG").to_uppercase();
-        let Some(&uom) = uoms.get(&unit) else {
-            report.add("Bỏ hàng hoá", code, format!("không có đơn vị {unit}"));
-            continue;
+        let item = match item_input(row, &uoms) {
+            Ok(item) => item,
+            Err(why) => {
+                report.add("Bỏ hàng hoá", code, format!("{}: {why}", row_ref(row)));
+                continue;
+            }
         };
         let inserted = sqlx::query(
-            "INSERT INTO items (code, name, item_type, base_uom_id, is_lot_managed, requires_qc, \
-             is_stock_tracked) VALUES ($1, $2, $3, $4, TRUE, TRUE, TRUE) \
+            "INSERT INTO items (code, name, alias, item_type, base_uom_id, is_stock_tracked, \
+             is_lot_managed, requires_qc, shelf_life_months, expiry_warning_days, \
+             min_stock_qty_base, reorder_qty_base, is_active) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
              ON CONFLICT ON CONSTRAINT uq_items_code DO NOTHING",
         )
         .bind(code)
         .bind(name)
-        .bind(item_type.as_str())
-        .bind(uom)
+        .bind(field(row, "alias"))
+        .bind(item.item_type.as_str())
+        .bind(item.base_uom)
+        .bind(item.tracked)
+        .bind(item.lot_managed)
+        .bind(item.qc)
+        .bind(item.shelf_life_months)
+        .bind(item.expiry_warning_days)
+        .bind(item.min_stock)
+        .bind(item.reorder)
+        .bind(item.active)
         .execute(&mut *tx)
         .await
         .with_context(|| format!("thêm hàng hoá {code}"))?
@@ -278,23 +286,35 @@ pub async fn import(
 
     let mut vendor_ids: HashMap<String, Uuid> = HashMap::new();
     for row in &suppliers {
-        let (Some(code), Some(name)) = (field(row, "code"), field(row, "company_name")) else {
+        let (Some(code), Some(name)) = (field(row, "code"), field(row, "name")) else {
             report.add(
                 "Bỏ NCC",
                 field(row, "code").unwrap_or("-"),
-                "thiếu mã hoặc tên công ty",
+                format!("{}: thiếu code hoặc name", row_ref(row)),
             );
             continue;
         };
+        let active = match crate::units::flag(row, "is_active") {
+            Ok(v) => v.unwrap_or(true),
+            Err(why) => {
+                report.add("Bỏ NCC", code, format!("{}: {why}", row_ref(row)));
+                continue;
+            }
+        };
         let inserted = sqlx::query(
-            "INSERT INTO vendors (code, name, alias, tax_code, notes) VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO vendors (code, name, alias, tax_code, address, phone, email, notes, \
+             is_active) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT ON CONSTRAINT uq_vendors_code DO NOTHING",
         )
         .bind(code)
         .bind(name)
-        .bind(field(row, "short_name"))
-        .bind(field(row, "tax"))
-        .bind(field(row, "note"))
+        .bind(field(row, "alias"))
+        .bind(field(row, "tax_code"))
+        .bind(field(row, "address"))
+        .bind(field(row, "phone"))
+        .bind(field(row, "email"))
+        .bind(field(row, "notes"))
+        .bind(active)
         .execute(&mut *tx)
         .await
         .with_context(|| format!("thêm NCC {code}"))?
@@ -309,19 +329,19 @@ pub async fn import(
 
     let mut item_vendors: HashMap<String, Vec<Uuid>> = HashMap::new();
     for row in &providers {
-        let (Some(vendor), Some(item)) = (field(row, "id_supplier"), field(row, "code_material"))
+        let (Some(vendor), Some(item)) = (field(row, "vendor_code"), field(row, "item_code"))
         else {
             continue;
         };
         let (Some(&vendor_id), Some(&item_id)) = (vendor_ids.get(vendor), item_ids.get(item))
         else {
             let missing = match (vendor_ids.contains_key(vendor), item_ids.contains_key(item)) {
-                (false, false) => format!("không có NCC {vendor} và nguyên liệu {item}"),
-                (false, true) => format!("không có NCC {vendor} trong sheet supplier"),
-                _ => format!("không có nguyên liệu {item} trong sheet item"),
+                (false, false) => format!("không có NCC {vendor} và hàng {item}"),
+                (false, true) => format!("không có NCC {vendor} trong sheet vendors"),
+                _ => format!("không có hàng {item} trong sheet items"),
             };
             report.add(
-                "Bỏ liên kết NCC – nguyên liệu",
+                "Bỏ liên kết NCC – hàng",
                 &format!("{vendor} / {item}"),
                 missing,
             );
@@ -348,35 +368,59 @@ pub async fn import(
         vendor_items = counts.vendor_items,
         "import: đã thêm hàng hoá, NCC"
     );
+    let conversions = crate::units::import_conversions(
+        pool,
+        &mut workbook,
+        &actor,
+        &item_ids,
+        &uoms,
+        &mut report,
+    )
+    .await?;
 
-    let mut origins: HashMap<String, Origin> = HashMap::new();
+    let mut origins: HashMap<String, LotInfo> = HashMap::new();
     let mut groups: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
     for row in &coa_rows {
-        let (Some(code), Some(lot)) = (field(row, "code"), field(row, "lot_no")) else {
+        let (Some(code), Some(lot)) = (field(row, "item_code"), field(row, "vendor_lot_code"))
+        else {
+            report.add(
+                "Bỏ COA",
+                field(row, "item_code").unwrap_or("-"),
+                format!("{}: thiếu item_code hoặc vendor_lot_code", row_ref(row)),
+            );
             continue;
         };
         if !item_ids.contains_key(code) {
             report.add(
                 "Bỏ COA",
                 code,
-                format!("lô {lot}: không có nguyên liệu trong sheet item"),
+                format!("lô {lot}: không có hàng trong sheet items"),
             );
             continue;
         }
-        origins.entry(code.to_owned()).or_insert_with(|| Origin {
-            coa_name: field(row, "coa_name").map(str::to_owned),
-            producer: field(row, "producer").map(str::to_owned),
-            country: field(row, "country_of_origin").map(str::to_owned),
+        let text = |key: &str| field(row, key).map(str::to_owned);
+        let info = LotInfo {
+            vendor: text("vendor_code"),
+            coa_name: text("coa_name"),
+            manufacturer: text("manufacturer"),
+            origin: text("origin"),
+            notes: text("notes"),
+        };
+        origins.entry(code.to_owned()).or_insert_with(|| LotInfo {
+            vendor: None,
+            notes: None,
+            ..info.clone()
         });
         groups
             .entry((code.to_owned(), lot.to_owned()))
             .or_default()
             .push(Candidate {
                 lot: lot.to_owned(),
-                mfg: field(row, "manufacture_date").map(str::to_owned),
-                expiry: field(row, "expiration_date").map(str::to_owned),
+                mfg: text("mfg_date"),
+                expiry: text("expiry_date"),
                 file: None,
                 from_sheet: true,
+                info,
             });
     }
     for item in &manifest.raw_materials {
@@ -385,7 +429,7 @@ pub async fn import(
                 "Bỏ COA",
                 &item.code,
                 format!(
-                    "{} COA trong manifest: không có nguyên liệu trong sheet item",
+                    "{} COA trong manifest: không có hàng trong sheet items",
                     item.coas.len()
                 ),
             );
@@ -410,6 +454,7 @@ pub async fn import(
                     expiry: non_empty(c.expiration_date.as_deref()),
                     file: Some(c.file.clone()),
                     from_sheet: false,
+                    info: LotInfo::default(),
                 });
         }
     }
@@ -427,11 +472,31 @@ pub async fn import(
     let total = chosen_lots.len();
     for (n, (code, chosen)) in chosen_lots.into_iter().enumerate() {
         let item_id = item_ids[&code];
-        let vendor_id = match item_vendors.get(&code).map(Vec::as_slice) {
-            Some([only]) => Some(*only),
-            _ => None,
+        let info = if chosen.from_sheet {
+            chosen.info.clone()
+        } else {
+            origins.get(&code).cloned().unwrap_or_default()
         };
-        let origin = origins.get(&code);
+        let vendor_id = match info.vendor.as_deref() {
+            Some(vendor) => match vendor_ids.get(vendor) {
+                Some(id) => Some(*id),
+                None => {
+                    report.add(
+                        "Bỏ COA",
+                        &code,
+                        format!(
+                            "lô {}: không có NCC {vendor} trong sheet vendors",
+                            chosen.lot
+                        ),
+                    );
+                    continue;
+                }
+            },
+            None => match item_vendors.get(&code).map(Vec::as_slice) {
+                Some([only]) => Some(*only),
+                _ => None,
+            },
+        };
         let (mfg, expiry) = lot_dates(&code, &chosen, &mut report);
 
         let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
@@ -458,12 +523,12 @@ pub async fn import(
                             item_id,
                             vendor_id,
                             vendor_lot_code: chosen.lot.clone(),
-                            coa_name: origin.and_then(|o| o.coa_name.clone()),
-                            manufacturer: origin.and_then(|o| o.producer.clone()),
-                            origin: origin.and_then(|o| o.country.clone()),
+                            coa_name: info.coa_name.clone(),
+                            manufacturer: info.manufacturer.clone(),
+                            origin: info.origin.clone(),
                             mfg,
                             expiry,
-                            notes: None,
+                            notes: info.notes.clone(),
                         },
                         &actor,
                     )
@@ -517,6 +582,8 @@ pub async fn import(
         items = counts.items,
         vendors = counts.vendors,
         vendor_items = counts.vendor_items,
+        uoms = new_uoms,
+        conversions,
         lots = counts.lots,
         lots_existing = counts.lots_existing,
         coas = counts.coas,
@@ -845,6 +912,69 @@ fn item_type(value: Option<&str>) -> Option<ItemType> {
         "dung môi" | "solvent" => Some(ItemType::Solvent),
         _ => None,
     }
+}
+
+struct ItemInput {
+    item_type: ItemType,
+    base_uom: Uuid,
+    tracked: bool,
+    lot_managed: bool,
+    qc: bool,
+    shelf_life_months: Option<i32>,
+    expiry_warning_days: Option<i32>,
+    min_stock: Option<Decimal>,
+    reorder: Option<Decimal>,
+    active: bool,
+}
+
+fn item_input(row: &Row, uoms: &HashMap<String, Uuid>) -> Result<ItemInput, String> {
+    use crate::units::{flag, positive_decimal, whole_number};
+    let item_type = item_type(field(row, "item_type")).ok_or_else(|| {
+        format!(
+            "item_type \"{}\" phải là RAW_MATERIAL, PACKAGING, SEMI_FINISHED, FINISHED_GOOD \
+             hoặc SOLVENT",
+            field(row, "item_type").unwrap_or_default()
+        )
+    })?;
+    let unit = field(row, "base_uom_code").unwrap_or("KG").to_uppercase();
+    let base_uom = *uoms
+        .get(&unit)
+        .ok_or_else(|| format!("không có đơn vị {unit}"))?;
+    let tracked = flag(row, "is_stock_tracked")?.unwrap_or(true);
+    let lot_managed = flag(row, "is_lot_managed")?.unwrap_or(tracked);
+    let qc = flag(row, "requires_qc")?.unwrap_or(tracked);
+    let shelf_life_months = whole_number(row, "shelf_life_months", 1, 600)?;
+    let expiry_warning_days = whole_number(row, "expiry_warning_days", 1, 3650)?;
+    let min_stock = positive_decimal(row, "min_stock_qty_base")?;
+    let reorder = positive_decimal(row, "reorder_qty_base")?;
+    if !tracked {
+        if lot_managed || qc {
+            return Err(
+                "is_stock_tracked = FALSE thì is_lot_managed và requires_qc phải là FALSE".into(),
+            );
+        }
+        if shelf_life_months.is_some()
+            || expiry_warning_days.is_some()
+            || min_stock.is_some()
+            || reorder.is_some()
+        {
+            return Err("is_stock_tracked = FALSE thì không ghi shelf_life_months, \
+                 expiry_warning_days, min_stock_qty_base, reorder_qty_base"
+                .into());
+        }
+    }
+    Ok(ItemInput {
+        item_type,
+        base_uom,
+        tracked,
+        lot_managed,
+        qc,
+        shelf_life_months,
+        expiry_warning_days,
+        min_stock,
+        reorder,
+        active: flag(row, "is_active")?.unwrap_or(true),
+    })
 }
 
 pub(crate) fn row_ref(row: &Row) -> String {

@@ -1,11 +1,8 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    str::FromStr,
-};
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, anyhow};
 use application::services::{production::bom::problem_message, stock::opening::rejection_reason};
-use calamine::{Reader, Xlsx};
+use calamine::Xlsx;
 use chrono::{Local, NaiveDate};
 use domain::{
     entities::{
@@ -26,7 +23,10 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::materials::{Report, Row, field, parse_date, row_ref, sheet_rows};
+use crate::{
+    materials::{Report, Row, field, parse_date, row_ref},
+    units::{decimal, optional_sheet, rate},
+};
 
 const SEED_NOTE: &str = "Nạp từ sheet ERP";
 
@@ -56,32 +56,8 @@ async fn items(pool: &PgPool) -> Result<HashMap<String, Item>> {
     .collect())
 }
 
-fn optional_sheet<R: std::io::Read + std::io::Seek>(
-    workbook: &mut Xlsx<R>,
-    name: &str,
-) -> Result<Option<Vec<Row>>> {
-    if workbook.sheet_names().iter().any(|n| n == name) {
-        sheet_rows(workbook, name).map(Some)
-    } else {
-        Ok(None)
-    }
-}
-
-fn decimal(value: &str) -> Option<Decimal> {
-    Decimal::from_str(&value.replace(',', ".")).ok()
-}
-
-fn percent(row: &Row, key: &str, default: Decimal) -> Result<Decimal, String> {
-    match field(row, key) {
-        None => Ok(default),
-        Some(v) => decimal(v)
-            .map(|d| d / Decimal::ONE_HUNDRED)
-            .ok_or_else(|| format!("{key} \"{v}\" không phải số")),
-    }
-}
-
 fn unit_of(row: &Row, uoms: &HashMap<String, Uuid>) -> Result<Option<Uuid>, String> {
-    match field(row, "unit") {
+    match field(row, "uom_code") {
         None => Ok(None),
         Some(u) => uoms
             .get(&u.to_uppercase())
@@ -133,20 +109,20 @@ pub async fn import_boms<R: std::io::Read + std::io::Seek>(
     report: &mut Report,
 ) -> Result<u64> {
     let (Some(headers), lines) = (
-        optional_sheet(workbook, "bom")?,
-        optional_sheet(workbook, "bom_line")?.unwrap_or_default(),
+        optional_sheet(workbook, "boms")?,
+        optional_sheet(workbook, "bom_lines")?.unwrap_or_default(),
     ) else {
         return Ok(0);
     };
     let items = items(pool).await?;
     let mut by_code: HashMap<String, Vec<&Row>> = HashMap::new();
     for row in &lines {
-        match field(row, "code") {
+        match field(row, "item_code") {
             Some(code) => by_code.entry(code.to_owned()).or_default().push(row),
             None => report.add(
                 "Bỏ dòng BOM",
                 "-",
-                format!("{}: thiếu mã hàng", row_ref(row)),
+                format!("bom_lines {}: thiếu item_code", row_ref(row)),
             ),
         }
     }
@@ -155,8 +131,8 @@ pub async fn import_boms<R: std::io::Read + std::io::Seek>(
     let actor = creator.to_string();
     let mut created = 0;
     for row in &headers {
-        let Some(code) = field(row, "code") else {
-            report.add("Bỏ BOM", "-", format!("{}: thiếu mã hàng", row_ref(row)));
+        let Some(code) = field(row, "item_code") else {
+            report.add("Bỏ BOM", "-", format!("{}: thiếu item_code", row_ref(row)));
             continue;
         };
         match bom_input(pool, row, code, &items, &by_code, uoms, creator).await? {
@@ -189,8 +165,8 @@ pub async fn import_boms<R: std::io::Read + std::io::Seek>(
         }
     }
     for code in by_code.keys() {
-        if !headers.iter().any(|r| field(r, "code") == Some(code)) {
-            report.add("Bỏ dòng BOM", code, "không có dòng tương ứng ở sheet bom");
+        if !headers.iter().any(|r| field(r, "item_code") == Some(code)) {
+            report.add("Bỏ dòng BOM", code, "không có dòng tương ứng ở sheet boms");
         }
     }
     tracing::info!(boms = created, "import: đã tạo BOM nháp");
@@ -219,7 +195,7 @@ async fn bom_input(
     }
     let Some(kind) = production_type(field(row, "production_type")) else {
         return Ok(Err(format!(
-            "{}: production_type phải là Pha chế hoặc Đóng gói",
+            "{}: production_type phải là COMPOUNDING (pha chế) hoặc PACKAGING (đóng gói)",
             row_ref(row)
         )));
     };
@@ -236,11 +212,11 @@ async fn bom_input(
         Ok(u) => u,
         Err(e) => return Ok(Err(format!("{}: {e}", row_ref(row)))),
     };
-    let yield_rate = match percent(row, "yield_pct", Decimal::ONE) {
+    let yield_rate = match rate(row, "yield_rate", Decimal::ONE) {
         Ok(r) if r > Decimal::ZERO && r <= Decimal::ONE => r,
         Ok(_) => {
             return Ok(Err(format!(
-                "{}: yield_pct phải từ trên 0 đến 100",
+                "{}: yield_rate phải lớn hơn 0 và không quá 1 (100%)",
                 row_ref(row)
             )));
         }
@@ -260,47 +236,49 @@ async fn bom_input(
     };
 
     let Some(rows) = by_code.get(code) else {
-        return Ok(Err("chưa có dòng thành phần ở sheet bom_line".into()));
+        return Ok(Err("chưa có dòng thành phần ở sheet bom_lines".into()));
     };
     let mut phases: Vec<NewBomPhase> = Vec::new();
     let mut lines = Vec::new();
     let mut problems = Vec::new();
     for line in rows {
         let at = row_ref(line);
-        let Some(component) = field(line, "material_code") else {
-            problems.push(format!("bom_line {at}: thiếu material_code"));
+        let Some(component) = field(line, "component_item_code") else {
+            problems.push(format!("bom_lines {at}: thiếu component_item_code"));
             continue;
         };
         let Some(component) = items.get(component) else {
-            problems.push(format!("bom_line {at}: không có hàng {component}"));
+            problems.push(format!("bom_lines {at}: không có hàng {component}"));
             continue;
         };
         let Some(qty) = field(line, "qty")
             .and_then(decimal)
             .filter(|d| *d > Decimal::ZERO)
         else {
-            problems.push(format!("bom_line {at}: qty phải là số lớn hơn 0"));
+            problems.push(format!("bom_lines {at}: qty phải là số lớn hơn 0"));
             continue;
         };
         let uom_id = match unit_of(line, uoms) {
             Ok(u) => u,
             Err(e) => {
-                problems.push(format!("bom_line {at}: {e}"));
+                problems.push(format!("bom_lines {at}: {e}"));
                 continue;
             }
         };
-        let scrap_rate = match percent(line, "scrap_pct", Decimal::ZERO) {
+        let scrap_rate = match rate(line, "scrap_rate", Decimal::ZERO) {
             Ok(r) if r >= Decimal::ZERO && r < Decimal::ONE => r,
             Ok(_) => {
-                problems.push(format!("bom_line {at}: scrap_pct phải từ 0 đến dưới 100"));
+                problems.push(format!(
+                    "bom_lines {at}: scrap_rate phải từ 0 đến dưới 1 (100%)"
+                ));
                 continue;
             }
             Err(e) => {
-                problems.push(format!("bom_line {at}: {e}"));
+                problems.push(format!("bom_lines {at}: {e}"));
                 continue;
             }
         };
-        let phase_code = field(line, "phase").map(str::to_uppercase);
+        let phase_code = field(line, "phase_code").map(str::to_uppercase);
         if let Some(p) = &phase_code
             && !phases.iter().any(|x| &x.code == p)
         {
@@ -312,7 +290,7 @@ async fn bom_input(
             uom_id,
             qty,
             scrap_rate,
-            notes: field(line, "note").map(|n| n.chars().take(500).collect()),
+            notes: field(line, "notes").map(|n| n.chars().take(500).collect()),
         });
     }
     if !problems.is_empty() {
@@ -326,7 +304,7 @@ async fn bom_input(
         yield_rate,
         effective_from,
         effective_to: None,
-        notes: field(row, "note").map(str::to_owned),
+        notes: field(row, "notes").map(str::to_owned),
         created_by: creator,
         content: BomContent {
             phases,
@@ -349,7 +327,7 @@ pub async fn import_stock<R: std::io::Read + std::io::Seek>(
     uoms: &HashMap<String, Uuid>,
     report: &mut Report,
 ) -> Result<u64> {
-    let Some(rows) = optional_sheet(workbook, "stock")? else {
+    let Some(rows) = optional_sheet(workbook, "stock_opening_lines")? else {
         return Ok(0);
     };
     let items = items(pool).await?;
@@ -368,7 +346,7 @@ pub async fn import_stock<R: std::io::Read + std::io::Seek>(
     let mut skipped: BTreeMap<NaiveDate, u64> = BTreeMap::new();
     let mut by_date: BTreeMap<NaiveDate, Vec<StockLine>> = BTreeMap::new();
     for row in &rows {
-        let code = field(row, "code").unwrap_or("-");
+        let code = field(row, "item_code").unwrap_or("-");
         if let Some(date) = field(row, "opening_date").and_then(day)
             && seeded.contains_key(&date)
         {
@@ -495,8 +473,8 @@ async fn stock_line(
     let Some(date) = day(date) else {
         return Ok(Err(format!("opening_date \"{date}\" phải là dd/mm/yyyy")));
     };
-    let Some(code) = field(row, "code") else {
-        return Ok(Err("thiếu mã hàng".into()));
+    let Some(code) = field(row, "item_code") else {
+        return Ok(Err("thiếu item_code".into()));
     };
     let Some(item) = items.get(code) else {
         return Ok(Err(format!("không có hàng {code}")));
@@ -511,7 +489,7 @@ async fn stock_line(
         Ok(u) => u.unwrap_or(item.base_uom),
         Err(e) => return Ok(Err(e)),
     };
-    let unit_cost_vnd = match field(row, "unit_price") {
+    let unit_cost_vnd = match field(row, "unit_cost_vnd") {
         None => {
             report.add(
                 "Tồn kho chưa có giá",
@@ -522,13 +500,14 @@ async fn stock_line(
         }
         Some(v) => match decimal(v).filter(|d| *d >= Decimal::ZERO) {
             Some(d) => d,
-            None => return Ok(Err(format!("unit_price \"{v}\" phải là số không âm"))),
+            None => return Ok(Err(format!("unit_cost_vnd \"{v}\" phải là số không âm"))),
         },
     };
-    let Some(status) = lot_status(field(row, "status")) else {
+    let Some(status) = lot_status(field(row, "lot_status")) else {
         return Ok(Err(format!(
-            "status \"{}\" phải là Đạt, Chờ QC hoặc Không đạt",
-            field(row, "status").unwrap_or_default()
+            "lot_status \"{}\" phải là RELEASED (đạt), QUARANTINE (chờ QC) hoặc REJECTED \
+             (không đạt)",
+            field(row, "lot_status").unwrap_or_default()
         )));
     };
     let package_count = match field(row, "package_count") {
@@ -542,8 +521,8 @@ async fn stock_line(
             }
         },
     };
-    let (Some(location), Some(bin)) = (field(row, "location"), field(row, "bin")) else {
-        return Ok(Err("thiếu location hoặc bin".into()));
+    let (Some(location), Some(bin)) = (field(row, "location_code"), field(row, "bin_code")) else {
+        return Ok(Err("thiếu location_code hoặc bin_code".into()));
     };
     let bins: Vec<Uuid> = sqlx::query_scalar(
         "SELECT b.id FROM storage_bins b JOIN warehouse_zones z ON z.id = b.zone_id \
@@ -566,9 +545,9 @@ async fn stock_line(
     };
 
     let vendor_lot_lookup = !matches!(item.item_type.as_str(), "SEMI_FINISHED" | "FINISHED_GOOD");
-    let mut lot_code = field(row, "internal_lot").map(str::to_uppercase);
+    let mut lot_code = field(row, "lot_code").map(str::to_uppercase);
     let mut vendor_lot_id = None;
-    if let Some(lot_no) = field(row, "lot_no") {
+    if let Some(lot_no) = field(row, "vendor_lot_code") {
         if vendor_lot_lookup {
             let (mfg, expiry) = match lot_row_dates(row) {
                 Ok(d) => d,
@@ -577,7 +556,7 @@ async fn stock_line(
             let wanted = LotRef {
                 code,
                 lot_no,
-                supplier: field(row, "supplier"),
+                supplier: field(row, "vendor_code"),
                 mfg,
                 expiry,
             };
@@ -608,7 +587,7 @@ async fn stock_line(
             lot_status: status,
             unit_cost_vnd,
             package_count,
-            notes: field(row, "note").map(str::to_owned),
+            notes: field(row, "notes").map(str::to_owned),
         },
     )))
 }
@@ -683,7 +662,7 @@ async fn vendor_lot(
         [] => {}
         _ => {
             return Ok(Err(format!(
-                "lô NCC {lot_no} có nhiều lô (khác NCC hoặc khác ngày), ghi thêm supplier, \
+                "lô NCC {lot_no} có nhiều lô (khác NCC hoặc khác ngày), ghi thêm vendor_code, \
                  mfg_date hoặc expiry_date"
             )));
         }
@@ -724,7 +703,7 @@ async fn vendor_lot(
             report.add(
                 "Tạo lô NCC mới",
                 code,
-                format!("lô {lot_no} chưa có trong sheet coa, tạo mới không có COA"),
+                format!("lô {lot_no} chưa có trong sheet vendor_lots, tạo mới không có COA"),
             );
             Ok(Ok(record.id))
         }
