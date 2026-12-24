@@ -1068,6 +1068,7 @@ const FIND_VENDOR_LOT: &str = r#"
            coa_name, origin
     FROM vendor_lots
     WHERE item_id = $1 AND vendor_id IS NOT DISTINCT FROM $2 AND vendor_lot_code = $3
+    ORDER BY id
 "#;
 
 #[allow(clippy::type_complexity)]
@@ -1100,32 +1101,45 @@ async fn resolve_vendor_lot(
             && (row.7.is_none() || lot.origin.is_none() || row.7 == lot.origin))
     };
     for attempt in 0..2 {
-        let existing: Option<VendorLotRow> = sqlx::query_as(FIND_VENDOR_LOT)
+        let rows: Vec<VendorLotRow> = sqlx::query_as(FIND_VENDOR_LOT)
             .bind(item_id)
             .bind(vendor_id)
             .bind(&lot.vendor_lot_code)
-            .fetch_optional(&mut *conn)
+            .fetch_all(&mut *conn)
             .await
             .map_err(map_sqlx_error)?;
-        if let Some(row) = existing {
-            if !matches(&row)? {
-                return Ok(Err(GrLineRejection::VendorLotConflict));
+        let mut matching = Vec::new();
+        for row in &rows {
+            if matches(row)? {
+                matching.push(row);
             }
-            if (row.6.is_none() && lot.coa_name.is_some())
-                || (row.7.is_none() && lot.origin.is_some())
-            {
-                sqlx::query(
-                    "UPDATE vendor_lots SET coa_name = COALESCE(coa_name, $2), \
-                     origin = COALESCE(origin, $3) WHERE id = $1",
-                )
-                .bind(row.0)
-                .bind(&lot.coa_name)
-                .bind(&lot.origin)
-                .execute(&mut *conn)
-                .await
-                .map_err(map_sqlx_error)?;
+        }
+        match matching.as_slice() {
+            [row] => {
+                if (row.6.is_none() && lot.coa_name.is_some())
+                    || (row.7.is_none() && lot.origin.is_some())
+                {
+                    sqlx::query(
+                        "UPDATE vendor_lots SET coa_name = COALESCE(coa_name, $2), \
+                         origin = COALESCE(origin, $3) WHERE id = $1",
+                    )
+                    .bind(row.0)
+                    .bind(&lot.coa_name)
+                    .bind(&lot.origin)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+                return Ok(Ok(row.0));
             }
-            return Ok(Ok(row.0));
+            [_, _, ..] => return Ok(Err(GrLineRejection::VendorLotAmbiguous)),
+            [] => {}
+        }
+        let mfg = lot.mfg.map(|d| d.date());
+        let expiry = lot.expiry.map(|d| d.date());
+        let dated = mfg.is_some() || expiry.is_some();
+        if !rows.is_empty() && (!dated || rows.iter().any(|r| r.2 == mfg && r.4 == expiry)) {
+            return Ok(Err(GrLineRejection::VendorLotConflict));
         }
         if attempt == 1 {
             break;
@@ -1134,7 +1148,7 @@ async fn resolve_vendor_lot(
             "INSERT INTO vendor_lots (item_id, vendor_id, vendor_lot_code, manufacturer, \
              mfg_date, mfg_date_precision, expiry_date, expiry_date_precision, coa_name, origin) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             ON CONFLICT ON CONSTRAINT uq_vendor_lots_item_vendor_code DO NOTHING RETURNING id",
+             ON CONFLICT ON CONSTRAINT uq_vendor_lots_item_vendor_code_dates DO NOTHING RETURNING id",
         )
         .bind(item_id)
         .bind(vendor_id)

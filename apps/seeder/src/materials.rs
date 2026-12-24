@@ -145,10 +145,6 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn same_dates(&self, other: &Candidate) -> bool {
-        self.mfg == other.mfg && self.expiry == other.expiry
-    }
-
     fn describe(&self) -> String {
         format!(
             "{} — NSX {}, HSD {}{}",
@@ -419,11 +415,17 @@ pub async fn import(
     }
 
     let repo = PgVendorLotRepo::new(pool.clone());
-    let total = groups.len();
-    for (n, ((code, _), candidates)) in groups.into_iter().enumerate() {
-        let Some(chosen) = choose(&code, candidates, &mut report) else {
-            continue;
-        };
+    let chosen_lots: Vec<(String, Candidate)> = groups
+        .into_iter()
+        .flat_map(|((code, _), candidates)| {
+            split(&code, candidates, &mut report)
+                .into_iter()
+                .map(move |c| (code.clone(), c))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let total = chosen_lots.len();
+    for (n, (code, chosen)) in chosen_lots.into_iter().enumerate() {
         let item_id = item_ids[&code];
         let vendor_id = match item_vendors.get(&code).map(Vec::as_slice) {
             Some([only]) => Some(*only),
@@ -434,11 +436,14 @@ pub async fn import(
 
         let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
             "SELECT id, coa_file_id FROM vendor_lots \
-             WHERE item_id = $1 AND vendor_id IS NOT DISTINCT FROM $2 AND vendor_lot_code = $3",
+             WHERE item_id = $1 AND vendor_id IS NOT DISTINCT FROM $2 AND vendor_lot_code = $3 \
+               AND mfg_date IS NOT DISTINCT FROM $4 AND expiry_date IS NOT DISTINCT FROM $5",
         )
         .bind(item_id)
         .bind(vendor_id)
         .bind(&chosen.lot)
+        .bind(mfg.map(|d| d.date()))
+        .bind(expiry.map(|d| d.date()))
         .fetch_optional(pool)
         .await?;
         let (lot_id, has_coa) = match existing {
@@ -524,53 +529,116 @@ pub async fn import(
     Ok(())
 }
 
-fn choose(code: &str, candidates: Vec<Candidate>, report: &mut Report) -> Option<Candidate> {
-    let (mut sheet, mut files): (Vec<Candidate>, Vec<Candidate>) =
-        candidates.into_iter().partition(|c| c.from_sheet);
-    for row in &mut sheet {
-        if let Some(i) = files.iter().position(|f| f.same_dates(row)) {
-            row.file = files.remove(i).file;
+type DateKey = (Option<NaiveDate>, Option<NaiveDate>);
+
+fn date_key(c: &Candidate) -> Option<DateKey> {
+    let parse = |v: Option<&str>| match v {
+        None => Some(None),
+        Some(v) => parse_date(v).map(|d| Some(d.date())),
+    };
+    let mfg = parse(c.mfg.as_deref())?;
+    let expiry = parse(c.expiry.as_deref())?;
+    if let (Some(m), Some(e)) = (mfg, expiry)
+        && e <= m
+    {
+        return None;
+    }
+    Some((mfg, expiry))
+}
+
+fn split(code: &str, candidates: Vec<Candidate>, report: &mut Report) -> Vec<Candidate> {
+    let mut clusters: Vec<(DateKey, Vec<Candidate>)> = Vec::new();
+    let mut invalid = Vec::new();
+    for c in candidates {
+        match date_key(&c) {
+            Some(key) => match clusters.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, list)) => list.push(c),
+                None => clusters.push((key, vec![c])),
+            },
+            None => invalid.push(c),
         }
     }
-    let newest = |list: &[Candidate]| {
-        list.iter()
-            .enumerate()
-            .max_by_key(|(_, c)| c.mfg.as_deref().and_then(parse_date).map(|d| d.date()))
-            .map(|(i, _)| i)
-    };
-    let mut chosen = if let Some(i) = newest(&sheet) {
-        sheet.remove(i)
-    } else {
-        files.remove(newest(&files)?)
-    };
-    if chosen.file.is_none()
-        && let Some(i) = newest(&files)
-    {
-        let file = files.remove(i);
-        report.add(
-            "COA lệch ngày",
-            code,
-            format!(
-                "lô {}: dùng ngày theo sheet, gắn file manifest có {}",
-                chosen.lot,
-                file.describe()
-            ),
-        );
-        chosen.file = file.file;
+
+    let mut out = Vec::new();
+    for (_, mut list) in clusters {
+        list.sort_by_key(|c| !c.from_sheet);
+        let mut chosen = list.remove(0);
+        if chosen.file.is_none() {
+            chosen.file = list.iter().find_map(|c| c.file.clone());
+        }
+        for other in list
+            .iter()
+            .filter(|c| c.from_sheet || c.file != chosen.file)
+        {
+            report.add(
+                "Trùng COA",
+                code,
+                format!(
+                    "lô {}: cùng NSX, HSD; giữ {}; bỏ {}",
+                    chosen.lot,
+                    chosen.describe(),
+                    other.describe()
+                ),
+            );
+        }
+        out.push(chosen);
     }
-    for other in sheet.iter().chain(&files) {
-        report.add(
-            "Trùng số lô",
-            code,
-            format!(
-                "lô {}: giữ {}; bỏ {}",
-                chosen.lot,
-                chosen.describe(),
-                other.describe()
-            ),
-        );
+
+    if out.is_empty() {
+        invalid.sort_by_key(|c| (!c.from_sheet, c.file.is_none()));
+        let mut rest = invalid.into_iter();
+        let Some(mut chosen) = rest.next() else {
+            return out;
+        };
+        let rest: Vec<Candidate> = rest.collect();
+        if chosen.file.is_none() {
+            chosen.file = rest.iter().find_map(|c| c.file.clone());
+        }
+        for other in &rest {
+            report.add(
+                "Trùng số lô",
+                code,
+                format!(
+                    "lô {}: các dòng đều sai ngày; giữ {}; bỏ {}",
+                    chosen.lot,
+                    chosen.describe(),
+                    other.describe()
+                ),
+            );
+        }
+        out.push(chosen);
+        return out;
     }
-    Some(chosen)
+
+    for bad in invalid {
+        if let [only] = out.as_mut_slice()
+            && only.file.is_none()
+            && bad.file.is_some()
+        {
+            only.file = bad.file.clone();
+            report.add(
+                "Ngày sai",
+                code,
+                format!(
+                    "lô {}: bỏ dòng sai ngày ({}), gắn file của nó vào lô {}",
+                    bad.lot,
+                    bad.describe(),
+                    only.describe()
+                ),
+            );
+        } else {
+            report.add(
+                "Ngày sai",
+                code,
+                format!(
+                    "lô {}: bỏ dòng sai ngày ({}), đã có lô cùng số với ngày hợp lệ",
+                    bad.lot,
+                    bad.describe()
+                ),
+            );
+        }
+    }
+    out
 }
 
 fn lot_dates(

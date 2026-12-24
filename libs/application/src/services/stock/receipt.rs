@@ -197,8 +197,12 @@ fn rejection_reason(r: &GrLineRejection) -> String {
         GrLineRejection::VendorLotOtherVendor => {
             "lô NCC thuộc nhà cung cấp khác nhà cung cấp của phiếu".into()
         }
-        GrLineRejection::VendorLotConflict => "số lô NCC đã được khai báo với ngày sản xuất / \
-             hạn dùng / nhà sản xuất khác; hãy chọn lô NCC có sẵn"
+        GrLineRejection::VendorLotConflict => "số lô NCC đã có với nhà sản xuất / xuất xứ khác \
+             (hoặc cùng ngày nhưng khác cách ghi ngày); hãy chọn lô NCC có sẵn, hoặc nhập NSX / \
+             HSD nếu đây là lô khác"
+            .into(),
+        GrLineRejection::VendorLotAmbiguous => "số lô NCC này có nhiều lô khác ngày sản xuất / \
+             hạn dùng; hãy nhập NSX / HSD hoặc chọn lô NCC có sẵn"
             .into(),
         GrLineRejection::PoLineNotFound => "dòng phiếu mua hàng không tồn tại".into(),
         GrLineRejection::PoLineRequired => {

@@ -19,7 +19,7 @@ use crate::{
 
 pub const CHK_STOCK_BALANCES_QTY: &str = "chk_stock_balances_qty";
 pub const CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED: &str = "chk_inventory_movements_stock_tracked";
-pub const UQ_VENDOR_LOTS_ITEM_VENDOR_CODE: &str = "uq_vendor_lots_item_vendor_code";
+pub const UQ_VENDOR_LOTS_ITEM_VENDOR_CODE_DATES: &str = "uq_vendor_lots_item_vendor_code_dates";
 pub const CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG: &str = "chk_vendor_lots_expiry_after_mfg";
 pub const COA_DELETE_DELAY_SECS: u32 = 600;
 

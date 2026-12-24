@@ -43,7 +43,7 @@ use domain::{
         },
         stock::{
             CHK_INVENTORY_MOVEMENTS_STOCK_TRACKED, CHK_STOCK_BALANCES_QTY,
-            CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG, UQ_VENDOR_LOTS_ITEM_VENDOR_CODE,
+            CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG, UQ_VENDOR_LOTS_ITEM_VENDOR_CODE_DATES,
         },
         stock_issue::{
             CHK_STOCK_ISSUES_PRODUCTION_ORDER, CHK_STOCK_ISSUES_RETURN_VENDOR,
@@ -238,8 +238,9 @@ impl From<RepoError> for AppError {
                     UQ_SALES_ORDERS_SO_NUMBER => "Số đơn bán hàng đã tồn tại",
                     UQ_PURCHASE_ORDERS_PO_NUMBER => "Số phiếu mua hàng đã tồn tại",
                     UQ_GOODS_RECEIPTS_GR_NUMBER => "Số phiếu nhập kho đã tồn tại",
-                    UQ_VENDOR_LOTS_ITEM_VENDOR_CODE => {
-                        "Số lô NCC này đã được khai báo cho hàng hoá và nhà cung cấp này"
+                    UQ_VENDOR_LOTS_ITEM_VENDOR_CODE_DATES => {
+                        "Lô NCC cùng số lô, ngày sản xuất và hạn dùng đã được khai báo cho hàng \
+                         hoá và nhà cung cấp này"
                     }
                     UQ_LOTS_LOT_CODE => {
                         "Mã lô vừa được chứng từ khác ghi sổ; hãy đổi mã lô hoặc tải lại phiếu"

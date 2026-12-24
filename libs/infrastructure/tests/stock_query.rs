@@ -7,7 +7,7 @@ use domain::{
         stock::{
             BalanceFilter, BalanceSort, CHK_VENDOR_LOTS_EXPIRY_AFTER_MFG, LotFilter, LotRepo,
             LotSort, LotWrite, MovementFilter, NewCoaFile, NewVendorLot, StockCardQuery,
-            StockQueryRepo, StockScope, StockSummaryFilter, UQ_VENDOR_LOTS_ITEM_VENDOR_CODE,
+            StockQueryRepo, StockScope, StockSummaryFilter, UQ_VENDOR_LOTS_ITEM_VENDOR_CODE_DATES,
             VendorLotFilter, VendorLotPatch, VendorLotRepo, VendorLotSort, VendorLotWrite,
         },
     },
@@ -1066,10 +1066,16 @@ async fn vendor_lots_validate_master_data_dates_and_coa(pool: PgPool) {
     );
     assert!(alcohol.vendor.is_none() && alcohol.is_expired);
     assert_eq!(alcohol.mfg.unwrap().precision(), DatePrecision::Month);
-    let dup = create(fx.vendor_lot(fx.eth, None, "C-01"))
-        .await
-        .unwrap_err();
-    assert!(matches!(dup, RepoError::UniqueViolation(c) if c == UQ_VENDOR_LOTS_ITEM_VENDOR_CODE));
+    let dup = create(NewVendorLot {
+        mfg: Some(month("2019-01")),
+        expiry: Some(month("2020-01")),
+        ..fx.vendor_lot(fx.eth, None, "C-01")
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(dup, RepoError::UniqueViolation(c) if c == UQ_VENDOR_LOTS_ITEM_VENDOR_CODE_DATES)
+    );
     assert!(matches!(
         create(fx.vendor_lot(fx.eth, Some(fx.v1), "C-01"))
             .await

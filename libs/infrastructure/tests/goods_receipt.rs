@@ -875,7 +875,7 @@ async fn direct_receipt_checks_lines_invoice_and_currency(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
-async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
+async fn vendor_lot_declared_with_a_line_is_reused_split_by_dates_or_conflicts(pool: PgPool) {
     let fx = Fx::new(pool).await;
     let line = |code: &str, expiry: Option<&str>, manufacturer: Option<&str>| {
         let mut l = fx.direct(fx.gly, fx.kg, "1", fx.tt, "1");
@@ -893,21 +893,11 @@ async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
         lines,
         ..fx.header(GrSourceType::Direct, Some(fx.v1))
     };
-    let r = rejected(
-        fx.create(direct(vec![
-            line("B-1", Some("2028-01"), None),
-            line("B-1", None, None),
-            line("B-1", Some("2029-01"), None),
-        ]))
-        .await,
-    );
-    assert_eq!(r, [(3, GrLineRejection::VendorLotConflict)]);
-    assert_eq!(fx.count("SELECT count(*) FROM vendor_lots").await, 0);
-
     let d = fx
         .draft(direct(vec![
             line("B-1", Some("2028-01"), None),
             line("B-1", None, None),
+            line("B-1", Some("2029-01"), None),
         ]))
         .await;
     let ids: Vec<_> = d
@@ -916,12 +906,28 @@ async fn vendor_lot_declared_with_a_line_is_reused_or_conflicts(pool: PgPool) {
         .map(|l| l.vendor_lot.as_ref().unwrap().id)
         .collect();
     assert_eq!(ids[0], ids[1]);
-    assert_eq!(fx.count("SELECT count(*) FROM vendor_lots").await, 1);
+    assert_ne!(ids[0], ids[2]);
+    assert_eq!(fx.count("SELECT count(*) FROM vendor_lots").await, 2);
+
+    let again = fx
+        .draft(direct(vec![line("B-1", Some("2029-01"), None)]))
+        .await;
+    assert_eq!(again.lines[0].vendor_lot.as_ref().unwrap().id, ids[2]);
+    assert_eq!(fx.count("SELECT count(*) FROM vendor_lots").await, 2);
+
+    let r = rejected(fx.create(direct(vec![line("B-1", None, None)])).await);
+    assert_eq!(r, [(1, GrLineRejection::VendorLotAmbiguous)]);
     let r = rejected(
         fx.create(direct(vec![line("B-1", None, Some("BASF"))]))
             .await,
     );
     assert_eq!(r, [(1, GrLineRejection::VendorLotConflict)]);
+    let r = rejected(
+        fx.create(direct(vec![line("B-1", Some("2028-01"), Some("BASF"))]))
+            .await,
+    );
+    assert_eq!(r, [(1, GrLineRejection::VendorLotConflict)]);
+    assert_eq!(fx.count("SELECT count(*) FROM vendor_lots").await, 2);
     let chai_lot: Uuid = sqlx::query_scalar(
         "INSERT INTO vendor_lots (item_id, vendor_id, vendor_lot_code) \
          VALUES ($1, $2, 'C-1') RETURNING id",

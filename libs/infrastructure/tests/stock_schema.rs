@@ -310,7 +310,7 @@ async fn vendor_lots_have_optional_dates_month_precision_and_unique_codes(pool: 
         (
             "trùng số lô của cùng hàng khi không có NCC",
             insert(fx.eth, None, "ETH-2611", None, None, None, None),
-            "uq_vendor_lots_item_vendor_code",
+            "uq_vendor_lots_item_vendor_code_dates",
         ),
         (
             "số lô rỗng",

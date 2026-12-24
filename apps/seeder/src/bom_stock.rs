@@ -8,7 +8,10 @@ use application::services::{production::bom::problem_message, stock::opening::re
 use calamine::{Reader, Xlsx};
 use chrono::{Local, NaiveDate};
 use domain::{
-    entities::{production::ProductionType, stock::LotStatus},
+    entities::{
+        production::ProductionType,
+        stock::{LotStatus, PartialDate},
+    },
     repositories::{
         bom::{BomContent, BomRepo, BomWrite, NewBom, NewBomLine, NewBomPhase},
         stock::{NewVendorLot, VendorLotRepo, VendorLotWrite},
@@ -567,18 +570,18 @@ async fn stock_line(
     let mut vendor_lot_id = None;
     if let Some(lot_no) = field(row, "lot_no") {
         if vendor_lot_lookup {
-            match vendor_lot(
-                pool,
-                lots,
-                actor,
-                item.id,
+            let (mfg, expiry) = match lot_row_dates(row) {
+                Ok(d) => d,
+                Err(e) => return Ok(Err(e)),
+            };
+            let wanted = LotRef {
                 code,
                 lot_no,
-                field(row, "supplier"),
-                report,
-            )
-            .await?
-            {
+                supplier: field(row, "supplier"),
+                mfg,
+                expiry,
+            };
+            match vendor_lot(pool, lots, actor, item.id, &wanted, report).await? {
                 Ok(id) => vendor_lot_id = Some(id),
                 Err(e) => return Ok(Err(e)),
             }
@@ -610,17 +613,46 @@ async fn stock_line(
     )))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct LotRef<'a> {
+    code: &'a str,
+    lot_no: &'a str,
+    supplier: Option<&'a str>,
+    mfg: Option<PartialDate>,
+    expiry: Option<PartialDate>,
+}
+
+fn lot_row_dates(row: &Row) -> Result<(Option<PartialDate>, Option<PartialDate>), String> {
+    let parse = |key: &str| match field(row, key) {
+        None => Ok(None),
+        Some(v) => parse_date(v)
+            .map(Some)
+            .ok_or_else(|| format!("{key} \"{v}\" phải là dd/mm/yyyy hoặc mm/yyyy")),
+    };
+    let mfg = parse("mfg_date")?;
+    let expiry = parse("expiry_date")?;
+    if let (Some(m), Some(e)) = (mfg, expiry)
+        && e.date() <= m.date()
+    {
+        return Err("expiry_date phải sau mfg_date".into());
+    }
+    Ok((mfg, expiry))
+}
+
 async fn vendor_lot(
     pool: &PgPool,
     lots: &PgVendorLotRepo,
     actor: &str,
     item_id: Uuid,
-    code: &str,
-    lot_no: &str,
-    supplier: Option<&str>,
+    wanted: &LotRef<'_>,
     report: &mut Report,
 ) -> Result<Result<Uuid, String>> {
+    let LotRef {
+        code,
+        lot_no,
+        supplier,
+        mfg,
+        expiry,
+    } = *wanted;
     let vendor_id = match supplier {
         None => None,
         Some(s) => {
@@ -636,11 +668,14 @@ async fn vendor_lot(
     };
     let found: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM vendor_lots WHERE item_id = $1 AND vendor_lot_code = $2 \
-         AND ($3::uuid IS NULL OR vendor_id = $3)",
+         AND ($3::uuid IS NULL OR vendor_id = $3) \
+         AND ($4::date IS NULL OR mfg_date = $4) AND ($5::date IS NULL OR expiry_date = $5)",
     )
     .bind(item_id)
     .bind(lot_no)
     .bind(vendor_id)
+    .bind(mfg.map(|d| d.date()))
+    .bind(expiry.map(|d| d.date()))
     .fetch_all(pool)
     .await?;
     match found.as_slice() {
@@ -648,7 +683,8 @@ async fn vendor_lot(
         [] => {}
         _ => {
             return Ok(Err(format!(
-                "lô NCC {lot_no} có ở nhiều NCC, ghi thêm cột supplier"
+                "lô NCC {lot_no} có nhiều lô (khác NCC hoặc khác ngày), ghi thêm supplier, \
+                 mfg_date hoặc expiry_date"
             )));
         }
     }
@@ -675,8 +711,8 @@ async fn vendor_lot(
                 coa_name: None,
                 manufacturer: None,
                 origin: None,
-                mfg: None,
-                expiry: None,
+                mfg,
+                expiry,
                 notes: None,
             },
             actor,

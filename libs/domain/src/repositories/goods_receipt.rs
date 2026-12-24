@@ -203,6 +203,7 @@ pub enum GrLineRejection {
     VendorLotNotFound,
     VendorLotOtherVendor,
     VendorLotConflict,
+    VendorLotAmbiguous,
     PoLineNotFound,
     PoLineRequired,
     PoLineNotAllowed,
