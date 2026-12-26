@@ -4,6 +4,7 @@ use domain::{
         currency::Currency,
         customer_invoice::{CustomerInvoiceKind, CustomerInvoiceStatus},
         customer_receipt::CustomerReceiptDetail,
+        document_event::{DocumentAction, DocumentEventRecord},
         notification::{NotificationEntity, NotificationType},
         payable::PayableAmounts,
         receivable::StatementDocKind,
@@ -323,6 +324,15 @@ impl Fx {
     }
 }
 
+type Trail = Vec<(DocumentAction, Option<String>, Uuid)>;
+
+fn trail(events: &[DocumentEventRecord]) -> Trail {
+    events
+        .iter()
+        .map(|e| (e.action, e.reason.clone(), e.created_by.id))
+        .collect()
+}
+
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn receipt_goes_from_draft_to_posted_and_cancel_restores_the_debt(pool: PgPool) {
     let fx = Fx::new(pool).await;
@@ -399,6 +409,19 @@ async fn receipt_goes_from_draft_to_posted_and_cancel_restores_the_debt(pool: Pg
         ReceiptWrite::Stale
     );
     let posted = done(fx.approve(id, sent.receipt.revision, fx.approver).await);
+    assert_eq!(
+        trail(&posted.events),
+        [
+            (DocumentAction::Submit, None, fx.sender),
+            (
+                DocumentAction::Reject,
+                Some("sai số tiền".into()),
+                fx.approver
+            ),
+            (DocumentAction::Submit, None, fx.sender),
+            (DocumentAction::Approve, None, fx.approver),
+        ]
+    );
     assert_eq!(posted.receipt.status, PaymentStatus::Posted);
     assert_eq!(posted.receipt.approved_by.as_ref().unwrap().id, fx.approver);
     assert_eq!(posted.allocations[0].invoice_outstanding, dec("400"));

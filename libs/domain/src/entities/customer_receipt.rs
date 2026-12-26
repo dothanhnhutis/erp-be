@@ -6,6 +6,7 @@ use crate::entities::{
     currency::Currency,
     customer::CustomerRef,
     customer_invoice::CustomerInvoiceKind,
+    document_event::DocumentEventRecord,
     purchase_order::UserRef,
     vendor_payment::{PaymentMethod, PaymentStatus},
 };
@@ -71,4 +72,5 @@ pub struct ReceiptAllocation {
 pub struct CustomerReceiptDetail {
     pub receipt: CustomerReceiptRecord,
     pub allocations: Vec<ReceiptAllocation>,
+    pub events: Vec<DocumentEventRecord>,
 }

@@ -603,7 +603,7 @@ pub fn guard(env: AppEnv, db_url: &str, force: bool) -> Result<()> {
 pub async fn reset(pool: &PgPool) -> Result<()> {
     sqlx::query(
         r#"
-        TRUNCATE notification_recipients, notifications, notification_preferences,
+        TRUNCATE document_events, notification_recipients, notifications, notification_preferences,
                  inventory_period_balances, inventory_period_events, inventory_periods,
                  stock_balances, inventory_movements, stock_reservations,
                  customer_return_lines, customer_returns,

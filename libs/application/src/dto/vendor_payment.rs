@@ -21,6 +21,7 @@ use validator::Validate;
 
 use crate::dto::{
     auth::serialize_dt_to_3millis,
+    document_event::DocumentEventResponse,
     pagination::{
         SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys,
     },
@@ -250,6 +251,7 @@ pub struct VendorPaymentDetailResponse {
     #[serde(flatten)]
     pub payment: VendorPaymentResponse,
     pub allocations: Vec<PaymentAllocationResponse>,
+    pub events: Vec<DocumentEventResponse>,
 }
 
 impl From<VendorPaymentDetail> for VendorPaymentDetailResponse {
@@ -257,6 +259,7 @@ impl From<VendorPaymentDetail> for VendorPaymentDetailResponse {
         Self {
             payment: d.payment.into(),
             allocations: d.allocations.into_iter().map(Into::into).collect(),
+            events: d.events.into_iter().map(Into::into).collect(),
         }
     }
 }

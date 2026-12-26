@@ -511,8 +511,11 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         actor: &Actor,
         id: Uuid,
     ) -> Result<PurchaseOrderDetailResponse, AppError> {
-        user_id(actor)?;
-        let detail = map_write(self.repo.reopen(id, &actor.audit_id()).await?, Op::Reopen)?;
+        let user = user_id(actor)?;
+        let detail = map_write(
+            self.repo.reopen(id, user, &actor.audit_id()).await?,
+            Op::Reopen,
+        )?;
         tracing::info!(actor = %actor.audit_id(), po_id = %id, "đã mở lại phiếu mua hàng");
         Ok(detail.into())
     }
@@ -643,6 +646,7 @@ mod tests {
         }
         async fn reopen(
             &self,
+            _: Uuid,
             _: Uuid,
             _: &str,
         ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {

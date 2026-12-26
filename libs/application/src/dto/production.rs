@@ -23,6 +23,7 @@ use validator::Validate;
 
 use crate::dto::{
     auth::serialize_dt_to_3millis,
+    document_event::DocumentEventResponse,
     pagination::{
         SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys,
     },
@@ -305,6 +306,7 @@ pub struct BomDetailResponse {
     pub lines: Vec<BomLineResponse>,
     pub process_doc: Option<serde_json::Value>,
     pub supersedes: Vec<BomPeriodResponse>,
+    pub events: Vec<DocumentEventResponse>,
 }
 
 #[derive(Debug, Serialize)]
@@ -341,6 +343,7 @@ impl From<BomDetail> for BomDetailResponse {
                 .into_iter()
                 .map(|p| BomPeriodResponse::new(p, starts))
                 .collect(),
+            events: d.events.into_iter().map(Into::into).collect(),
         }
     }
 }

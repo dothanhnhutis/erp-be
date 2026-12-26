@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
+        document_event::DocumentEventRecord,
         item::{ItemRef, ItemType},
         purchase_order::UserRef,
         stock::{LotSummary, StockBinRef},
@@ -247,6 +248,7 @@ pub struct BomDetail {
     pub lines: Vec<BomLineRecord>,
     pub process_doc: Option<serde_json::Value>,
     pub supersedes: Vec<BomPeriod>,
+    pub events: Vec<DocumentEventRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

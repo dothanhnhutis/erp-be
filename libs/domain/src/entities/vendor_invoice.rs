@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         currency::Currency,
+        document_event::DocumentEventRecord,
         goods_receipt::allocate_extra_cost,
         item::ItemRef,
         payable::InvoiceSettlement,
@@ -253,6 +254,7 @@ pub struct VendorInvoiceLineRecord {
 pub struct VendorInvoiceDetail {
     pub invoice: VendorInvoiceRecord,
     pub lines: Vec<VendorInvoiceLineRecord>,
+    pub events: Vec<DocumentEventRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

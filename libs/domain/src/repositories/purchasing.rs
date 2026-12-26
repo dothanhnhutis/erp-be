@@ -389,6 +389,7 @@ pub trait PurchaseOrderRepo: Send + Sync {
     fn reopen(
         &self,
         id: Uuid,
+        user_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<PoWrite<PurchaseOrderDetail>, RepoError>> + Send;
 }

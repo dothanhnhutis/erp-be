@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    entities::{currency::Currency, purchase_order::UserRef, vendor::VendorRef},
+    entities::{
+        currency::Currency, document_event::DocumentEventRecord, purchase_order::UserRef,
+        vendor::VendorRef,
+    },
     errors::DomainError,
 };
 
@@ -131,6 +134,7 @@ pub struct PaymentAllocation {
 pub struct VendorPaymentDetail {
     pub payment: VendorPaymentRecord,
     pub allocations: Vec<PaymentAllocation>,
+    pub events: Vec<DocumentEventRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

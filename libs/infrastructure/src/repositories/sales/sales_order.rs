@@ -4,6 +4,7 @@ use domain::{
     entities::{
         currency::Currency,
         customer::CustomerRef,
+        document_event::{DocumentAction, DocumentType},
         purchase_order::UserRef,
         sales_order::{
             SalesOrderDetail, SalesOrderLineRecord, SalesOrderRecord, SoIssueRef,
@@ -42,6 +43,7 @@ use crate::{
             count,
             item::{self as unit, ResolvedUnit, UnitRejection},
         },
+        document_event::{fetch_events, record_event},
         purchasing::item_ref,
         stock::user_ref,
     },
@@ -377,6 +379,7 @@ async fn fetch_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
+    let events = fetch_events(conn, DocumentType::SalesOrder, id).await?;
     Ok(Some(SalesOrderDetail {
         order: row.try_into()?,
         lines: lines
@@ -395,6 +398,7 @@ async fn fetch_detail(
                 })
             })
             .collect::<Result<_, DomainError>>()?,
+        events,
     }))
 }
 
@@ -957,6 +961,15 @@ impl SalesOrderRepo for PgSalesOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::SalesOrder,
+            id,
+            DocumentAction::Confirm,
+            None,
+            user_id,
+        )
+        .await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
@@ -993,6 +1006,15 @@ impl SalesOrderRepo for PgSalesOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::SalesOrder,
+            id,
+            DocumentAction::Cancel,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
@@ -1025,18 +1047,41 @@ impl SalesOrderRepo for PgSalesOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::SalesOrder,
+            id,
+            DocumentAction::Close,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(SoWrite::Done(detail))
     }
 
-    async fn reopen(&self, id: Uuid, actor: &str) -> Result<SoWrite<SalesOrderDetail>, RepoError> {
+    async fn reopen(
+        &self,
+        id: Uuid,
+        user_id: Uuid,
+        actor: &str,
+    ) -> Result<SoWrite<SalesOrderDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
         if let Err(refused) = lock_status(&mut tx, id, None, &[SoStatus::Closed]).await? {
             return Ok(refused);
         }
         sync_delivery_status(&mut tx, id).await?;
+        record_event(
+            &mut tx,
+            DocumentType::SalesOrder,
+            id,
+            DocumentAction::Reopen,
+            None,
+            user_id,
+        )
+        .await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;

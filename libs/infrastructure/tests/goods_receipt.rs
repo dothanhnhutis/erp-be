@@ -1,6 +1,7 @@
 use domain::{
     entities::{
         currency::Currency,
+        document_event::{DocumentAction, DocumentEventRecord},
         goods_receipt::{GoodsReceiptDetail, GrSourceType},
         notification::{NotificationEntity, NotificationType},
         purchase_order::PoStatus,
@@ -496,6 +497,15 @@ fn over(po_number: &str, po_line_no: i32, remaining: &str, uom_code: &str) -> Gr
         remaining: dec(remaining),
         uom_code: uom_code.into(),
     }
+}
+
+type Trail = Vec<(DocumentAction, Option<String>, Uuid)>;
+
+fn trail(events: &[DocumentEventRecord]) -> Trail {
+    events
+        .iter()
+        .map(|e| (e.action, e.reason.clone(), e.created_by.id))
+        .collect()
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
@@ -1456,23 +1466,33 @@ async fn short_delivered_order_can_be_closed_and_reopened(pool: PgPool) {
         GrWrite::OrdersRejected(vec![(po_number, PoRejection::NotOpen(PoStatus::Closed))])
     );
 
-    let PoWrite::Done(open) = orders.reopen(po, &fx.actor).await.unwrap() else {
+    let PoWrite::Done(open) = orders.reopen(po, fx.user, &fx.actor).await.unwrap() else {
         panic!("mở lại phiếu");
     };
     assert_eq!(open.order.status, PoStatus::PartiallyReceived);
     assert!(open.order.closed_by.is_none() && open.order.close_reason.is_none());
     assert_eq!(
-        orders.reopen(po, &fx.actor).await.unwrap(),
+        orders.reopen(po, fx.user, &fx.actor).await.unwrap(),
         PoWrite::WrongStatus(PoStatus::PartiallyReceived)
     );
 
     assert!(matches!(close(po).await, PoWrite::Done(_)));
     done(fx.cancel(receipt.receipt.id).await);
     assert_eq!(fx.po_state(po).await, ("CLOSED".into(), vec![dec("0")]));
-    let PoWrite::Done(open) = orders.reopen(po, &fx.actor).await.unwrap() else {
+    let PoWrite::Done(open) = orders.reopen(po, fx.user, &fx.actor).await.unwrap() else {
         panic!("mở lại phiếu chưa nhận");
     };
     assert_eq!(open.order.status, PoStatus::Confirmed);
+    let reason = Some("NCC hết hàng".to_owned());
+    assert_eq!(
+        trail(&open.events),
+        [
+            (DocumentAction::Close, reason.clone(), fx.user),
+            (DocumentAction::Reopen, None, fx.user),
+            (DocumentAction::Close, reason, fx.user),
+            (DocumentAction::Reopen, None, fx.user),
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]

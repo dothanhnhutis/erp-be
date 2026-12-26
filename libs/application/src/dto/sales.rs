@@ -19,6 +19,7 @@ use validator::Validate;
 
 use crate::dto::{
     auth::serialize_dt_to_3millis,
+    document_event::DocumentEventResponse,
     pagination::{
         SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys,
     },
@@ -521,6 +522,7 @@ pub struct SalesOrderDetailResponse {
     pub order: SalesOrderResponse,
     pub lines: Vec<SalesOrderLineResponse>,
     pub issues: Vec<SoIssueResponse>,
+    pub events: Vec<DocumentEventResponse>,
 }
 
 impl From<SalesOrderDetail> for SalesOrderDetailResponse {
@@ -529,6 +531,7 @@ impl From<SalesOrderDetail> for SalesOrderDetailResponse {
             order: d.order.into(),
             lines: d.lines.into_iter().map(Into::into).collect(),
             issues: d.issues.into_iter().map(Into::into).collect(),
+            events: d.events.into_iter().map(Into::into).collect(),
         }
     }
 }

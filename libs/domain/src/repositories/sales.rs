@@ -401,6 +401,7 @@ pub trait SalesOrderRepo: Send + Sync {
     fn reopen(
         &self,
         id: Uuid,
+        user_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<SoWrite<SalesOrderDetail>, RepoError>> + Send;
 }

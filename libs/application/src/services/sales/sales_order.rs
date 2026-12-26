@@ -459,8 +459,11 @@ impl<R: SalesOrderRepo> SalesOrderService<R> {
         actor: &Actor,
         id: Uuid,
     ) -> Result<SalesOrderDetailResponse, AppError> {
-        user_id(actor)?;
-        let detail = map_write(self.repo.reopen(id, &actor.audit_id()).await?, Op::Reopen)?;
+        let user = user_id(actor)?;
+        let detail = map_write(
+            self.repo.reopen(id, user, &actor.audit_id()).await?,
+            Op::Reopen,
+        )?;
         tracing::info!(actor = %actor.audit_id(), so_id = %id, "đã mở lại đơn bán");
         Ok(detail.into())
     }
@@ -605,7 +608,12 @@ mod tests {
             self.reasons.lock().unwrap().push(reason);
             Ok(self.answer())
         }
-        async fn reopen(&self, _: Uuid, _: &str) -> Result<SoWrite<SalesOrderDetail>, RepoError> {
+        async fn reopen(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+        ) -> Result<SoWrite<SalesOrderDetail>, RepoError> {
             Ok(self.answer())
         }
     }

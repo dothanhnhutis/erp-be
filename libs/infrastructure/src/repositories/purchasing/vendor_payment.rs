@@ -3,6 +3,7 @@ use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 use domain::{
     entities::{
         currency::Currency,
+        document_event::{DocumentAction, DocumentType},
         notification::{NotificationEntity, NotificationType},
         purchase_order::UserRef,
         vendor::VendorRef,
@@ -39,7 +40,12 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
-    repositories::{catalog::count, notification, stock::user_ref},
+    repositories::{
+        catalog::count,
+        document_event::{fetch_events, record_event},
+        notification,
+        stock::user_ref,
+    },
 };
 
 const DOC_TYPE: &str = "VP";
@@ -310,9 +316,11 @@ async fn fetch_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
+    let events = fetch_events(conn, DocumentType::VendorPayment, id).await?;
     Ok(Some(VendorPaymentDetail {
         payment: row.try_into()?,
         allocations: allocations.into_iter().map(Into::into).collect(),
+        events,
     }))
 }
 
@@ -814,6 +822,15 @@ impl VendorPaymentRepo for PgVendorPaymentRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::VendorPayment,
+            id,
+            DocumentAction::Submit,
+            None,
+            user_id,
+        )
+        .await?;
         notification::enqueue(
             &mut tx,
             &CreateNotificationJob::new(
@@ -858,6 +875,15 @@ impl VendorPaymentRepo for PgVendorPaymentRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::VendorPayment,
+            id,
+            DocumentAction::Approve,
+            None,
+            user_id,
+        )
+        .await?;
         notification::enqueue_recall(&mut tx, NotificationEntity::VendorPayment, id).await?;
         commit_detail(tx, id).await
     }
@@ -885,6 +911,15 @@ impl VendorPaymentRepo for PgVendorPaymentRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::VendorPayment,
+            id,
+            DocumentAction::Reject,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         commit_detail(tx, id).await
     }
 
@@ -909,6 +944,15 @@ impl VendorPaymentRepo for PgVendorPaymentRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::VendorPayment,
+            id,
+            DocumentAction::Cancel,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         notification::enqueue_recall(&mut tx, NotificationEntity::VendorPayment, id).await?;
         commit_detail(tx, id).await
     }

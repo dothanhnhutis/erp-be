@@ -26,6 +26,7 @@ use validator::Validate;
 
 use crate::dto::{
     auth::serialize_dt_to_3millis,
+    document_event::DocumentEventResponse,
     pagination::{
         SortParam, normalize_search, page_request, serialize_opt_dt_to_3millis, sort_keys,
     },
@@ -234,6 +235,7 @@ pub struct CustomerReceiptDetailResponse {
     #[serde(flatten)]
     pub receipt: CustomerReceiptResponse,
     pub allocations: Vec<ReceiptAllocationResponse>,
+    pub events: Vec<DocumentEventResponse>,
 }
 
 impl From<CustomerReceiptDetail> for CustomerReceiptDetailResponse {
@@ -241,6 +243,7 @@ impl From<CustomerReceiptDetail> for CustomerReceiptDetailResponse {
         Self {
             receipt: d.receipt.into(),
             allocations: d.allocations.into_iter().map(Into::into).collect(),
+            events: d.events.into_iter().map(Into::into).collect(),
         }
     }
 }

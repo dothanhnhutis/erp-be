@@ -7,6 +7,7 @@ use std::{
 use domain::{
     entities::{
         currency::Currency,
+        document_event::{DocumentAction, DocumentType},
         notification::{NotificationEntity, NotificationType},
         payable::{InvoicePaymentStatus, InvoiceSettlement},
         purchase_order::UserRef,
@@ -50,6 +51,7 @@ use crate::{
     },
     repositories::{
         catalog::{count, item_file::retire_document_files},
+        document_event::{fetch_events, record_event},
         notification,
         stock::{
             ITEM_COLUMNS, ItemCols,
@@ -769,12 +771,14 @@ async fn fetch_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
+    let events = fetch_events(conn, DocumentType::VendorInvoice, id).await?;
     Ok(Some(VendorInvoiceDetail {
         invoice: row.try_into()?,
         lines: lines
             .into_iter()
             .map(VendorInvoiceLineRecord::try_from)
             .collect::<Result<_, _>>()?,
+        events,
     }))
 }
 
@@ -1363,6 +1367,26 @@ async fn post_invoice(
     .execute(&mut **tx)
     .await
     .map_err(map_sqlx_error)?;
+    if let Some(approver) = approved_by {
+        record_event(
+            tx,
+            DocumentType::VendorInvoice,
+            id,
+            DocumentAction::Approve,
+            None,
+            approver,
+        )
+        .await?;
+    }
+    record_event(
+        tx,
+        DocumentType::VendorInvoice,
+        id,
+        DocumentAction::Post,
+        None,
+        user_id,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1774,6 +1798,15 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
             return Ok(InvoiceWrite::MatchBlocked(Box::new(matched)));
         }
         let status = matched.status();
+        record_event(
+            &mut tx,
+            DocumentType::VendorInvoice,
+            id,
+            DocumentAction::Submit,
+            None,
+            user_id,
+        )
+        .await?;
         match status {
             MatchStatus::Matched => {
                 post_invoice(&mut tx, id, &locked, &costs, status, user_id, None).await?;
@@ -1865,6 +1898,15 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::VendorInvoice,
+            id,
+            DocumentAction::Reject,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         commit_detail(tx, id).await
     }
 
@@ -1934,6 +1976,15 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::VendorInvoice,
+            id,
+            DocumentAction::Cancel,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         notification::enqueue_recall(&mut tx, NotificationEntity::VendorInvoice, id).await?;
         commit_detail(tx, id).await
     }

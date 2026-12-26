@@ -87,6 +87,9 @@ pub enum DomainError {
     #[error("Thao tác kỳ kho không hợp lệ: {0}")]
     InvalidPeriodAction(String),
 
+    #[error("Thao tác chứng từ không hợp lệ: {0}")]
+    InvalidDocumentAction(String),
+
     #[error("Loại sản xuất không hợp lệ: {0}")]
     InvalidProductionType(String),
 

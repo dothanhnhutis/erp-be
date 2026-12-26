@@ -1,6 +1,7 @@
 use chrono::{Duration, Months, NaiveDate};
 use domain::{
     entities::{
+        document_event::{DocumentAction, DocumentEventRecord},
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
         production::{BomProblem, BomStatus, ProductionOrderStatus, ProductionType},
@@ -446,6 +447,15 @@ fn rejected<T: std::fmt::Debug>(w: OrderWrite<T>) -> Vec<OrderProblem> {
     }
 }
 
+type Trail = Vec<(DocumentAction, Option<String>, Uuid)>;
+
+fn trail(events: &[DocumentEventRecord]) -> Trail {
+    events
+        .iter()
+        .map(|e| (e.action, e.reason.clone(), e.created_by.id))
+        .collect()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     let fx = Fx::new(pool).await;
@@ -622,7 +632,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     );
     let BomWrite::Done(_) = fx
         .boms
-        .reject(v1, "gửi lại".into(), &checker)
+        .reject(v1, fx.checker, "gửi lại".into(), &checker)
         .await
         .unwrap()
     else {
@@ -657,7 +667,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     );
     let BomWrite::Done(_) = fx
         .boms
-        .reject(v1, "người lập tự gửi".into(), &checker)
+        .reject(v1, fx.checker, "người lập tự gửi".into(), &checker)
         .await
         .unwrap()
     else {
@@ -666,6 +676,30 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     let BomWrite::Done(_) = fx.boms.submit(v1, fx.maker, &maker).await.unwrap() else {
         panic!("gửi duyệt lại");
     };
+    let history = fx.boms.find(v1).await.unwrap().unwrap().events;
+    assert_eq!(
+        trail(&history),
+        [
+            (DocumentAction::Submit, None, fx.maker),
+            (DocumentAction::Reject, Some("gửi lại".into()), fx.checker),
+            (DocumentAction::Submit, None, fx.checker),
+            (
+                DocumentAction::Reject,
+                Some("người lập tự gửi".into()),
+                fx.checker
+            ),
+            (DocumentAction::Submit, None, fx.maker),
+        ]
+    );
+    let refused = sqlx::query("DELETE FROM document_events WHERE id = $1")
+        .bind(history[0].id)
+        .execute(&fx.pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.as_database_error().unwrap().constraint(),
+        Some("chk_document_events_append_only")
+    );
     let seen = fx.revision(v1).await;
     assert_eq!(
         fx.boms
@@ -789,7 +823,7 @@ async fn bom_rules_versions_approval_and_cycles(pool: PgPool) {
     assert_eq!(blocking.iter().map(|b| b.id).collect::<Vec<_>>(), [v4]);
     let BomWrite::Done(_) = fx
         .boms
-        .reject(v3.bom.id, "sai ngày".into(), &checker)
+        .reject(v3.bom.id, fx.checker, "sai ngày".into(), &checker)
         .await
         .unwrap()
     else {

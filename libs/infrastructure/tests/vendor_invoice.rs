@@ -2,6 +2,7 @@ use chrono::NaiveDate;
 use domain::{
     entities::{
         currency::Currency,
+        document_event::{DocumentAction, DocumentEventRecord},
         goods_receipt::{GoodsReceiptDetail, GrSourceType},
         notification::{NotificationEntity, NotificationType},
         stock::{MovementType, StockDocKind, StockDocStatus},
@@ -432,6 +433,15 @@ fn lot_of(gr: &GoodsReceiptDetail, item: Uuid) -> (Uuid, Uuid) {
     (line.id, line.lot.as_ref().unwrap().id)
 }
 
+type Trail = Vec<(DocumentAction, Option<String>, Uuid)>;
+
+fn trail(events: &[DocumentEventRecord]) -> Trail {
+    events
+        .iter()
+        .map(|e| (e.action, e.reason.clone(), e.created_by.id))
+        .collect()
+}
+
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(pool: PgPool) {
     let fx = Fx::new(pool).await;
@@ -804,6 +814,20 @@ async fn price_variance_waits_for_another_approver(pool: PgPool) {
     assert_eq!(posted.invoice.match_status, Some(MatchStatus::Variance));
     assert_eq!(posted.invoice.approved_by.map(|u| u.id), Some(fx.approver));
     assert_eq!(fx.lot_cost(lot).await, dec("10500"));
+    assert_eq!(
+        trail(&posted.events),
+        [
+            (DocumentAction::Submit, None, fx.creator),
+            (
+                DocumentAction::Reject,
+                Some("xác nhận lại giá".into()),
+                fx.approver
+            ),
+            (DocumentAction::Submit, None, fx.creator),
+            (DocumentAction::Approve, None, fx.approver),
+            (DocumentAction::Post, None, fx.approver),
+        ]
+    );
     assert_eq!(fx.lot_value(lot).await, dec("1050000"));
     assert!(
         PgNotificationRepo::new(fx.pool.clone())

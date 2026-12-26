@@ -2,6 +2,7 @@ use chrono::NaiveDate;
 use domain::{
     entities::{
         currency::Currency,
+        document_event::{DocumentAction, DocumentEventRecord},
         sales_order::{SalesOrderDetail, SoStatus},
         stock::{LotStatus, StockDocStatus},
         stock_issue::{IssueType, StockIssueDetail},
@@ -266,6 +267,15 @@ impl Fx {
     }
 }
 
+type Trail = Vec<(DocumentAction, Option<String>, Uuid)>;
+
+fn trail(events: &[DocumentEventRecord]) -> Trail {
+    events
+        .iter()
+        .map(|e| (e.action, e.reason.clone(), e.created_by.id))
+        .collect()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn order_totals_follow_lines_and_stale_revisions_are_refused(pool: PgPool) {
     let fx = Fx::new(pool).await;
@@ -489,12 +499,19 @@ async fn close_cancel_and_reopen_respect_draft_and_posted_issues(pool: PgPool) {
         fx.cancel(first.issue.id).await,
         IssueWrite::SalesOrderClosed(order.order.so_number.clone())
     );
-    let reopened = so_done(fx.orders.reopen(id, &fx.actor).await.unwrap());
+    let reopened = so_done(fx.orders.reopen(id, fx.user, &fx.actor).await.unwrap());
     assert_eq!(reopened.order.status, SoStatus::PartiallyDelivered);
     issue_done(fx.cancel(first.issue.id).await);
+    let cancelled = so_done(cancel().await.unwrap());
+    assert_eq!(cancelled.order.status, SoStatus::Cancelled);
     assert_eq!(
-        so_done(cancel().await.unwrap()).order.status,
-        SoStatus::Cancelled
+        trail(&cancelled.events),
+        [
+            (DocumentAction::Confirm, None, fx.user),
+            (DocumentAction::Close, Some("giao thiếu".into()), fx.user),
+            (DocumentAction::Reopen, None, fx.user),
+            (DocumentAction::Cancel, Some("khách đổi ý".into()), fx.user),
+        ]
     );
 }
 

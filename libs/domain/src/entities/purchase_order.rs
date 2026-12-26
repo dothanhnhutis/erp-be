@@ -5,7 +5,10 @@ use uuid::Uuid;
 
 pub use crate::entities::currency::Currency;
 use crate::{
-    entities::{item::ItemRef, stock::StockDocStatus, vendor::VendorRef},
+    entities::{
+        document_event::DocumentEventRecord, item::ItemRef, stock::StockDocStatus,
+        vendor::VendorRef,
+    },
     errors::DomainError,
 };
 
@@ -127,6 +130,7 @@ pub struct PurchaseOrderDetail {
     pub order: PurchaseOrderRecord,
     pub lines: Vec<PurchaseOrderLineRecord>,
     pub receipts: Vec<PoReceiptRef>,
+    pub events: Vec<DocumentEventRecord>,
 }
 
 #[cfg(test)]

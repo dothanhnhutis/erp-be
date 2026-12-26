@@ -2,6 +2,7 @@ use std::str::FromStr;
 
 use domain::{
     entities::{
+        document_event::{DocumentAction, DocumentType},
         notification::{NotificationEntity, NotificationType},
         purchase_order::{
             Currency, PoReceiptRef, PoStatus, PurchaseOrderDetail, PurchaseOrderLineRecord,
@@ -40,6 +41,7 @@ use crate::{
     },
     repositories::{
         catalog::item::{self as unit, ResolvedUnit, UnitRejection},
+        document_event::{fetch_events, record_event},
         notification,
     },
 };
@@ -382,6 +384,7 @@ async fn fetch_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
+    let events = fetch_events(conn, DocumentType::PurchaseOrder, id).await?;
     Ok(Some(PurchaseOrderDetail {
         order: row.try_into()?,
         lines: lines
@@ -400,6 +403,7 @@ async fn fetch_detail(
                 })
             })
             .collect::<Result<_, DomainError>>()?,
+        events,
     }))
 }
 
@@ -857,6 +861,15 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::PurchaseOrder,
+            id,
+            DocumentAction::Confirm,
+            None,
+            user_id,
+        )
+        .await?;
         notification::enqueue(
             &mut tx,
             &CreateNotificationJob::new(
@@ -908,6 +921,15 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::PurchaseOrder,
+            id,
+            DocumentAction::Cancel,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         notification::enqueue_recall(&mut tx, NotificationEntity::PurchaseOrder, id).await?;
 
         let detail = refetch(&mut tx, id).await?;
@@ -958,6 +980,15 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::PurchaseOrder,
+            id,
+            DocumentAction::Close,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         notification::enqueue_recall(&mut tx, NotificationEntity::PurchaseOrder, id).await?;
 
         let detail = refetch(&mut tx, id).await?;
@@ -968,6 +999,7 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
     async fn reopen(
         &self,
         id: Uuid,
+        user_id: Uuid,
         actor: &str,
     ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
@@ -982,6 +1014,15 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::PurchaseOrder,
+            id,
+            DocumentAction::Reopen,
+            None,
+            user_id,
+        )
+        .await?;
 
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;

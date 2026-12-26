@@ -2,6 +2,7 @@ use std::{collections::HashMap, str::FromStr};
 
 use domain::{
     entities::{
+        document_event::{DocumentAction, DocumentType},
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
         production::{
@@ -41,6 +42,7 @@ use crate::{
             count,
             item::{UnitRejection, resolve_unit},
         },
+        document_event::{fetch_events, record_event},
         notification,
         stock::{ItemCols, user_ref},
     },
@@ -339,6 +341,7 @@ pub(crate) async fn fetch_detail(
         } else {
             Vec::new()
         };
+    let events = fetch_events(conn, DocumentType::Bom, id).await?;
     Ok(Some(BomDetail {
         supersedes: supersedes
             .into_iter()
@@ -359,6 +362,7 @@ pub(crate) async fn fetch_detail(
             .map(BomLineRecord::try_from)
             .collect::<Result<_, _>>()?,
         process_doc,
+        events,
     }))
 }
 
@@ -914,6 +918,15 @@ impl BomRepo for PgBomRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::Bom,
+            id,
+            DocumentAction::Submit,
+            None,
+            user_id,
+        )
+        .await?;
         notification::enqueue(
             &mut tx,
             &CreateNotificationJob::new(
@@ -1001,6 +1014,15 @@ impl BomRepo for PgBomRepo {
         {
             return cycle_or(e);
         }
+        record_event(
+            &mut tx,
+            DocumentType::Bom,
+            id,
+            DocumentAction::Approve,
+            None,
+            user_id,
+        )
+        .await?;
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(BomWrite::Done(detail))
@@ -1009,6 +1031,7 @@ impl BomRepo for PgBomRepo {
     async fn reject(
         &self,
         id: Uuid,
+        user_id: Uuid,
         reason: String,
         actor: &str,
     ) -> Result<BomWrite<BomDetail>, RepoError> {
@@ -1029,6 +1052,15 @@ impl BomRepo for PgBomRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::Bom,
+            id,
+            DocumentAction::Reject,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(BomWrite::Done(detail))
@@ -1056,6 +1088,15 @@ impl BomRepo for PgBomRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::Bom,
+            id,
+            DocumentAction::Obsolete,
+            None,
+            user_id,
+        )
+        .await?;
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(BomWrite::Done(detail))

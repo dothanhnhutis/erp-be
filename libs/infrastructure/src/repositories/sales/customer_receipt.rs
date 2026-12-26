@@ -8,6 +8,7 @@ use domain::{
         customer_receipt::{
             CustomerReceiptDetail, CustomerReceiptRecord, ReceiptAllocation, ReceiptInvoiceRef,
         },
+        document_event::{DocumentAction, DocumentType},
         notification::{NotificationEntity, NotificationType},
         purchase_order::UserRef,
         vendor_payment::{PaymentMethod, PaymentStatus},
@@ -40,7 +41,12 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
-    repositories::{catalog::count, notification, stock::user_ref},
+    repositories::{
+        catalog::count,
+        document_event::{fetch_events, record_event},
+        notification,
+        stock::user_ref,
+    },
 };
 
 const DOC_TYPE: &str = "RC";
@@ -321,12 +327,14 @@ async fn fetch_detail(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
+    let events = fetch_events(conn, DocumentType::CustomerReceipt, id).await?;
     Ok(Some(CustomerReceiptDetail {
         receipt: row.try_into()?,
         allocations: allocations
             .into_iter()
             .map(ReceiptAllocation::try_from)
             .collect::<Result<_, _>>()?,
+        events,
     }))
 }
 
@@ -800,6 +808,15 @@ impl CustomerReceiptRepo for PgCustomerReceiptRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::CustomerReceipt,
+            id,
+            DocumentAction::Submit,
+            None,
+            user_id,
+        )
+        .await?;
         notification::enqueue(
             &mut tx,
             &CreateNotificationJob::new(
@@ -844,6 +861,15 @@ impl CustomerReceiptRepo for PgCustomerReceiptRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::CustomerReceipt,
+            id,
+            DocumentAction::Approve,
+            None,
+            user_id,
+        )
+        .await?;
         notification::enqueue_recall(&mut tx, NotificationEntity::CustomerReceipt, id).await?;
         commit_detail(tx, id).await
     }
@@ -871,6 +897,15 @@ impl CustomerReceiptRepo for PgCustomerReceiptRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::CustomerReceipt,
+            id,
+            DocumentAction::Reject,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         commit_detail(tx, id).await
     }
 
@@ -895,6 +930,15 @@ impl CustomerReceiptRepo for PgCustomerReceiptRepo {
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
+        record_event(
+            &mut tx,
+            DocumentType::CustomerReceipt,
+            id,
+            DocumentAction::Cancel,
+            Some(&reason),
+            user_id,
+        )
+        .await?;
         notification::enqueue_recall(&mut tx, NotificationEntity::CustomerReceipt, id).await?;
         commit_detail(tx, id).await
     }

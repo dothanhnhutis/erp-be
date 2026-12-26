@@ -189,6 +189,7 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidPeriodMonth(m)
             | DomainError::InvalidPeriodStatus(m)
             | DomainError::InvalidPeriodAction(m)
+            | DomainError::InvalidDocumentAction(m)
             | DomainError::InvalidProductionType(m)
             | DomainError::InvalidBomStatus(m)
             | DomainError::InvalidProductionOrderStatus(m)

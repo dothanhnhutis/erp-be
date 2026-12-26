@@ -2,6 +2,7 @@ use chrono::{Duration, NaiveDate, Utc};
 use domain::{
     entities::{
         currency::Currency,
+        document_event::{DocumentAction, DocumentEventRecord},
         notification::{NotificationEntity, NotificationType},
         payable::{InvoicePaymentStatus, PayableAmounts},
         scheduled_job::vn_date,
@@ -257,6 +258,15 @@ impl Fx {
     }
 }
 
+type Trail = Vec<(DocumentAction, Option<String>, Uuid)>;
+
+fn trail(events: &[DocumentEventRecord]) -> Trail {
+    events
+        .iter()
+        .map(|e| (e.action, e.reason.clone(), e.created_by.id))
+        .collect()
+}
+
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn payment_goes_from_draft_to_posted_and_cancel_restores_the_debt(pool: PgPool) {
     let fx = Fx::new(pool).await;
@@ -328,6 +338,19 @@ async fn payment_goes_from_draft_to_posted_and_cancel_restores_the_debt(pool: Pg
         PaymentWrite::Stale
     );
     let posted = done(fx.approve(id, sent.payment.revision, fx.approver).await);
+    assert_eq!(
+        trail(&posted.events),
+        [
+            (DocumentAction::Submit, None, fx.sender),
+            (
+                DocumentAction::Reject,
+                Some("sai số tiền".into()),
+                fx.approver
+            ),
+            (DocumentAction::Submit, None, fx.sender),
+            (DocumentAction::Approve, None, fx.approver),
+        ]
+    );
     assert_eq!(posted.payment.status, PaymentStatus::Posted);
     assert_eq!(posted.allocations[0].invoice_outstanding, dec("400"));
     assert_eq!(

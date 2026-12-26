@@ -418,11 +418,13 @@ impl<R: BomRepo> BomService<R> {
         id: Uuid,
         req: ReasonRequest,
     ) -> Result<BomDetailResponse, AppError> {
-        user_id(actor)?;
+        let user = user_id(actor)?;
         let reason = normalize_optional_text(&req.reason)
             .ok_or_else(|| AppError::Validation(REASON_REQUIRED.into()))?;
         let detail = map_write(
-            self.repo.reject(id, reason, &actor.audit_id()).await?,
+            self.repo
+                .reject(id, user, reason, &actor.audit_id())
+                .await?,
             Op::Reject,
         )?;
         tracing::info!(actor = %actor.audit_id(), bom_id = %id, "đã trả lại công thức");
@@ -557,6 +559,7 @@ mod tests {
         }
         async fn reject(
             &self,
+            _: Uuid,
             _: Uuid,
             _: String,
             _: &str,

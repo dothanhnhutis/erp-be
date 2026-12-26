@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
-        currency::Currency, customer::CustomerRef, item::ItemRef, purchase_order::UserRef,
-        stock::StockDocStatus,
+        currency::Currency, customer::CustomerRef, document_event::DocumentEventRecord,
+        item::ItemRef, purchase_order::UserRef, stock::StockDocStatus,
     },
     errors::DomainError,
 };
@@ -141,6 +141,7 @@ pub struct SalesOrderDetail {
     pub order: SalesOrderRecord,
     pub lines: Vec<SalesOrderLineRecord>,
     pub issues: Vec<SoIssueRef>,
+    pub events: Vec<DocumentEventRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
