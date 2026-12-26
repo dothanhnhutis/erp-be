@@ -196,7 +196,14 @@ pub struct LotStatusLabelResponse {
     pub status_by: Option<UserRefResponse>,
     pub vendor_lot_code: Option<String>,
     pub market_lot_code: Option<String>,
+    pub qty_base: Decimal,
+    pub base_uom_code: String,
+    pub manufacturer: Option<String>,
+    pub mfg_date: Option<PartialDate>,
     pub expiry_date: Option<PartialDate>,
+    pub source_number: Option<String>,
+    #[serde(serialize_with = "serialize_dt_to_3millis")]
+    pub received_at: DateTime<Utc>,
 }
 
 impl From<LotStatusLabel> for LotStatusLabelResponse {
@@ -210,7 +217,13 @@ impl From<LotStatusLabel> for LotStatusLabelResponse {
             status_by: l.status_by.map(Into::into),
             vendor_lot_code: l.vendor_lot_code,
             market_lot_code: l.market_lot_code,
+            qty_base: l.qty_base.normalize(),
+            base_uom_code: l.base_uom_code,
+            manufacturer: l.manufacturer,
+            mfg_date: l.mfg,
             expiry_date: l.expiry,
+            source_number: l.source_number,
+            received_at: l.received_at,
         }
     }
 }

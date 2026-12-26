@@ -139,7 +139,13 @@ pub struct LotStatusLabel {
     pub status_by: Option<UserRef>,
     pub vendor_lot_code: Option<String>,
     pub market_lot_code: Option<String>,
+    pub qty_base: Decimal,
+    pub base_uom_code: String,
+    pub manufacturer: Option<String>,
+    pub mfg: Option<PartialDate>,
     pub expiry: Option<PartialDate>,
+    pub source_number: Option<String>,
+    pub received_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

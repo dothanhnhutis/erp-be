@@ -102,14 +102,30 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
      WHERE p.id = ANY($1)";
 
 const LOT_STATUS_LABELS: &str = "SELECT l.id, l.lot_code, i.code AS item_code, \
-     i.name AS item_name, l.status, vl.vendor_lot_code, l.market_lot_code, \
+     i.name AS item_name, l.status, vl.vendor_lot_code, l.market_lot_code, vl.manufacturer, \
+     l.received_at, bu.code AS base_uom_code, \
+     COALESCE((SELECT sum(x.qty_base) FROM stock_balances x WHERE x.lot_id = l.id), 0) \
+         AS qty_base, \
+     COALESCE(l.mfg_date, vl.mfg_date) AS mfg_date, \
+     CASE WHEN l.mfg_date IS NOT NULL THEN 'DAY' ELSE vl.mfg_date_precision END \
+         AS mfg_date_precision, \
      COALESCE(l.expiry_date, vl.expiry_date) AS expiry_date, \
      CASE WHEN l.expiry_date IS NOT NULL THEN 'DAY' ELSE vl.expiry_date_precision END \
          AS expiry_date_precision, \
+     COALESCE(gr.gr_number, \
+              (SELECT pr.receipt_number FROM production_receipts pr WHERE pr.lot_id = l.id), \
+              (SELECT so.opening_number FROM stock_opening_lines sol \
+                             JOIN stock_openings so ON so.id = sol.opening_id \
+                             WHERE sol.lot_id = l.id \
+                             ORDER BY so.status = 'CANCELLED', so.posted_at DESC LIMIT 1)) \
+      AS source_number, \
      e.created_at AS status_at, u.id AS status_by_id, u.username AS status_by_username, \
      u.email AS status_by_email \
      FROM lots l JOIN items i ON i.id = l.item_id \
+     JOIN uoms bu ON bu.id = i.base_uom_id \
      LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
+     LEFT JOIN goods_receipt_lines grl ON grl.lot_id = l.id \
+     LEFT JOIN goods_receipts gr ON gr.id = grl.gr_id \
      LEFT JOIN LATERAL (SELECT e.created_at, e.created_by FROM lot_status_events e \
                         WHERE e.lot_id = l.id AND e.to_status = l.status \
                         ORDER BY e.created_at DESC, e.id DESC LIMIT 1) e ON TRUE \
@@ -200,10 +216,17 @@ struct LotStatusLabelRow {
     item_code: String,
     item_name: String,
     status: String,
+    qty_base: Decimal,
+    base_uom_code: String,
+    received_at: DateTime<Utc>,
     vendor_lot_code: Option<String>,
     market_lot_code: Option<String>,
+    manufacturer: Option<String>,
+    mfg_date: Option<NaiveDate>,
+    mfg_date_precision: Option<String>,
     expiry_date: Option<NaiveDate>,
     expiry_date_precision: Option<String>,
+    source_number: Option<String>,
     status_at: Option<DateTime<Utc>>,
     status_by_id: Option<Uuid>,
     status_by_username: Option<String>,
@@ -539,6 +562,12 @@ impl PackageRepo for PgPackageRepo {
                         ),
                         vendor_lot_code: r.vendor_lot_code,
                         market_lot_code: r.market_lot_code,
+                        qty_base: r.qty_base,
+                        base_uom_code: r.base_uom_code,
+                        manufacturer: r.manufacturer,
+                        mfg: partial_date(r.mfg_date, r.mfg_date_precision.as_deref())?,
+                        source_number: r.source_number,
+                        received_at: r.received_at,
                         expiry: partial_date(r.expiry_date, r.expiry_date_precision.as_deref())?,
                     };
                     labels.insert(

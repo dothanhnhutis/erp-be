@@ -446,6 +446,16 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
     assert_eq!(label.status, LotStatus::Quarantine);
     assert_eq!(label.status_by.as_ref().unwrap().id, fx.user);
     assert!(label.status_at.is_some());
+    assert_eq!(
+        (label.qty_base.normalize(), label.base_uom_code.as_str()),
+        (dec("100"), "KG")
+    );
+    assert_eq!(
+        label.source_number.as_deref(),
+        Some(ob.opening.opening_number.as_str())
+    );
+    assert_eq!(label.mfg, None);
+    assert_eq!(label.manufacturer, None);
 
     let bin = done(fx.print(LabelKind::Bin, &[fx.a01], None).await);
     let LabelData::Bin(b) = &bin[0].data else {
