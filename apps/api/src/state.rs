@@ -9,6 +9,7 @@ use application::services::{
     avatar_service::AvatarService,
     catalog::{item::ItemService, item_file::ItemFileService, uom::UomService},
     notification::NotificationService,
+    operation_mode::OperationModeService,
     password_reset_service::PasswordResetService,
     production::{
         bom::BomService, dossier::DossierService, order::ProductionOrderService,
@@ -37,6 +38,7 @@ use application::services::{
         issue::StockIssueService,
         lot::LotService,
         lot_reevaluation::LotReevaluationService,
+        lot_test::LotTestService,
         material_receipt::MaterialReceiptService,
         opening::StockOpeningService,
         package::PackageService,
@@ -64,6 +66,7 @@ use infrastructure::{
         avatar_repo::PgAvatarRepo,
         catalog::{item::PgItemRepo, item_file::PgItemFileRepo, uom::PgUomRepo},
         notification::PgNotificationRepo,
+        operation_mode::PgOperationModeRepo,
         password_token_repo::PgPasswordTokenRepo,
         production::{
             bom::PgBomRepo, dossier::PgDossierRepo, order::PgProductionOrderRepo,
@@ -145,6 +148,8 @@ pub struct AppState {
     pub stock_query_service: Arc<StockQueryService<PgStockQueryRepo>>,
     pub lot_service: Arc<LotService<PgLotRepo>>,
     pub lot_reevaluation_service: Arc<LotReevaluationService<PgLotRepo, S3Storage>>,
+    pub lot_test_service: Arc<LotTestService<PgLotRepo, S3Storage>>,
+    pub operation_mode_service: Arc<OperationModeService<PgOperationModeRepo>>,
     pub vendor_lot_service: Arc<VendorLotService<PgVendorLotRepo, S3Storage>>,
     pub stock_opening_service: Arc<StockOpeningService<PgStockOpeningRepo>>,
     pub stock_transfer_service: Arc<StockTransferService<PgStockTransferRepo>>,
@@ -282,6 +287,13 @@ impl AppState {
             PgLotRepo::new(pg_pool.clone()),
             S3Storage::new(&config.storage),
         ));
+        let lot_test_service = Arc::new(LotTestService::new(
+            PgLotRepo::new(pg_pool.clone()),
+            S3Storage::new(&config.storage),
+        ));
+        let operation_mode_service = Arc::new(OperationModeService::new(PgOperationModeRepo::new(
+            pg_pool.clone(),
+        )));
         let vendor_lot_service = Arc::new(VendorLotService::new(
             PgVendorLotRepo::new(pg_pool.clone()),
             S3Storage::new(&config.storage),
@@ -390,6 +402,8 @@ impl AppState {
             stock_query_service,
             lot_service,
             lot_reevaluation_service,
+            lot_test_service,
+            operation_mode_service,
             vendor_lot_service,
             stock_opening_service,
             stock_transfer_service,

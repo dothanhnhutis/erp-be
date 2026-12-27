@@ -2,6 +2,7 @@ mod audit_log;
 mod auth;
 mod item;
 mod notification;
+mod operation_mode;
 mod production;
 mod purchasing;
 mod role;
@@ -104,6 +105,10 @@ where
         )
         .nest("/audit-logs", audit_log::create_audit_log_routes())
         .nest("/notifications", notification::create_notification_routes())
+        .nest(
+            "/operation-mode",
+            operation_mode::create_operation_mode_routes(),
+        )
         .nest("/auth", auth::create_private_routes())
         .route_layer(from_fn_with_state(state, auth_middleware::require_auth));
 

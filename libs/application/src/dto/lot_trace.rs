@@ -339,6 +339,11 @@ mod tests {
             expiry_extended: false,
             production_order_id: Some(Uuid::from_u128(4)),
             market_lot_code: None,
+            release_basis: None,
+            missing_coa: false,
+            test_status: None,
+            open_expired_input: false,
+            sale_blocked: false,
             qty_base: Decimal::new(700, 1),
             source: Some(StockDocRef {
                 kind: StockDocKind::ProductionReceipt,

@@ -17,6 +17,7 @@ pub mod lot_cost;
 pub mod lot_trace;
 pub mod material_receipt;
 pub mod notification;
+pub mod operation_mode;
 pub mod package;
 pub mod password_token;
 pub mod payable;

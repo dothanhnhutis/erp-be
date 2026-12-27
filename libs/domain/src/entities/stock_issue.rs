@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -196,6 +196,14 @@ pub struct StockIssueRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredUse {
+    pub reason: String,
+    pub expiry_date: Option<NaiveDate>,
+    pub allowed_by: UserRef,
+    pub allowed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StockIssueLineRecord {
     pub id: Uuid,
     pub issue_id: Uuid,
@@ -216,6 +224,8 @@ pub struct StockIssueLineRecord {
     pub weighed_at: Option<DateTime<Utc>>,
     pub verified_by: Option<UserRef>,
     pub verified_at: Option<DateTime<Utc>>,
+    pub expired_use: Option<ExpiredUse>,
+    pub needs_expired_use: bool,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

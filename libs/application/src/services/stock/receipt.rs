@@ -1,7 +1,9 @@
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use domain::{
     entities::{
-        currency::Currency, goods_receipt::GrSourceType, package::MAX_PACKAGES_PER_LINE,
+        currency::Currency,
+        goods_receipt::{GrSourceType, ReceiptCheck},
+        package::MAX_PACKAGES_PER_LINE,
         stock::StockDocStatus,
     },
     permissions::{
@@ -31,7 +33,7 @@ use crate::{
         goods_receipt::{
             CreateGoodsReceiptRequest, GoodsReceiptDetailResponse, GoodsReceiptListQuery,
             GoodsReceiptResponse, GrLineRequest, MAX_PREFILL_ORDERS, NewVendorLotRequest,
-            UpdateGoodsReceiptRequest, UpdateGrLineRequest,
+            ReceiptCheckRequest, UpdateGoodsReceiptRequest, UpdateGrLineRequest,
         },
         item_file::DocumentDownloadResponse,
         pagination::Page,
@@ -74,7 +76,9 @@ pub const PREFILL_LOCATION_REQUIRED: &str = "Vui lòng chọn kho nhận để �
 pub const RECEIVING_BINS_WITHOUT_PREFILL: &str =
     "Vị trí nhận mặc định chỉ dùng khi điền sẵn dòng từ phiếu mua hàng";
 pub const TOO_MANY_RECEIVING_BINS: &str = "Tối đa 5 vị trí nhận mặc định (một vị trí mỗi loại khu)";
-pub const RECEIVING_BIN_INVALID: &str = "Vị trí nhận mặc định phải là vị trí tạm trữ đang dùng \
+pub const CHECK_MISMATCH_INCOMPLETE: &str =
+    "Hàng không khớp: vui lòng chọn cách đối chiếu và ghi rõ chỗ không khớp";
+pub const RECEIVING_BIN_INVALID: &str = "Vị trí nhận mặc định phải là vị trí nhận hàng đang dùng \
                                          của kho nhận, mỗi loại khu một vị trí";
 const MAX_RECEIVING_BINS: usize = 5;
 pub const TOO_MANY_ORDERS: &str = "Tối đa 50 phiếu mua hàng mỗi lần điền sẵn";
@@ -176,10 +180,11 @@ fn rejection_reason(r: &GrLineRejection) -> String {
             "khu vực của vị trí không dành cho loại hàng này".into()
         }
         GrLineRejection::BinTypeMismatch { requires_qc: true } => {
-            "hàng cần kiểm nhập (QC) phải nhận vào vị trí tạm trữ".into()
+            "hàng phải giữ lại (chờ QC hoặc đối chiếu không khớp) phải nhận vào vị trí tạm trữ"
+                .into()
         }
         GrLineRejection::BinTypeMismatch { requires_qc: false } => {
-            "hàng không cần QC nhận vào vị trí bảo quản hoặc tạm trữ".into()
+            "hàng dùng được ngay nhận vào vị trí bảo quản hoặc tạm trữ".into()
         }
         GrLineRejection::BinCounting => "vị trí đang kiểm kê".into(),
         GrLineRejection::UomNotUsable => "đơn vị tính không dùng được cho hàng hoá này \
@@ -220,8 +225,16 @@ fn rejection_reason(r: &GrLineRejection) -> String {
         } => format!(
             "vượt số đặt của {po_number} dòng {po_line_no} (còn nhận được {remaining} {uom_code})"
         ),
+        GrLineRejection::CheckRequired => {
+            "chưa chọn cách đối chiếu (nhãn phụ, COA giấy hoặc COA qua mail)".into()
+        }
+        GrLineRejection::VendorLotRequired => {
+            "chưa có số lô NCC; nhập theo nhãn phụ, file COA có thể bổ sung sau".into()
+        }
         GrLineRejection::NoReceivingBin => {
-            "kho nhận không có vị trí tạm trữ đang bật ở khu dành cho loại hàng này".into()
+            "kho nhận không có vị trí nhận phù hợp đang bật ở khu dành cho loại hàng này \
+             (chế độ Cơ bản: vị trí bảo quản; chế độ GMP: vị trí tạm trữ)"
+                .into()
         }
     }
 }
@@ -349,6 +362,18 @@ fn vendor_lot_input(
     }
 }
 
+fn receipt_check(req: ReceiptCheckRequest) -> Result<ReceiptCheck, AppError> {
+    let notes = req.notes.as_deref().and_then(normalize_optional_text);
+    if !req.matched && (req.method.is_none() || notes.is_none()) {
+        return Err(AppError::Validation(CHECK_MISMATCH_INCOMPLETE.into()));
+    }
+    Ok(ReceiptCheck {
+        method: req.method,
+        matched: req.matched,
+        notes,
+    })
+}
+
 fn new_line(req: GrLineRequest) -> Result<NewGrLine, AppError> {
     let target = match (req.po_line_id, req.item_id, req.uom_id) {
         (Some(id), None, None) => GrLineTarget::PoLine(id),
@@ -376,6 +401,11 @@ fn new_line(req: GrLineRequest) -> Result<NewGrLine, AppError> {
         unit_cost,
         package_count: req.package_count.map(package_count).transpose()?,
         notes: req.notes.as_deref().and_then(normalize_optional_text),
+        check: req
+            .check
+            .map(receipt_check)
+            .transpose()?
+            .unwrap_or_default(),
         delivery_note_no: req
             .delivery_note_no
             .as_deref()
@@ -637,6 +667,7 @@ where
                 .map(|p| p.map(package_count).transpose())
                 .transpose()?,
             notes: req.notes.as_deref().map(normalize_optional_text),
+            check: req.check.map(receipt_check).transpose()?,
             delivery_note_no: req.delivery_note_no.as_deref().map(normalize_optional_text),
         };
         if patch.is_empty() {
@@ -1357,7 +1388,7 @@ mod tests {
             m,
             "Dòng 1: phiếu mua hàng PO2611-0001 đang ở trạng thái đã nhận đủ, không nhận hàng \
              được; Dòng 3: vượt số đặt của PO2611-0002 dòng 2 (còn nhận được 7.5 THUNG); \
-             Dòng 4: hàng cần kiểm nhập (QC) phải nhận vào vị trí tạm trữ"
+             Dòng 4: hàng phải giữ lại (chờ QC hoặc đối chiếu không khớp) phải nhận vào vị trí tạm trữ"
         );
 
         let svc = service(Some(GrWrite::PrefillRejected(vec![(
@@ -1367,7 +1398,7 @@ mod tests {
         )])));
         let m = validation(svc.post(grant(), &actor, id).await.unwrap_err());
         assert!(
-            m.starts_with("PO2611-0003 dòng 4: kho nhận không có vị trí tạm trữ"),
+            m.starts_with("PO2611-0003 dòng 4: kho nhận không có vị trí nhận phù hợp"),
             "{m}"
         );
 

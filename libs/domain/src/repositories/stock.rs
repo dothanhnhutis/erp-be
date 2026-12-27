@@ -7,9 +7,9 @@ use crate::{
         lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection},
         recall::LotRecall,
         stock::{
-            BalanceRecord, LotDetail, LotRecord, LotReevaluation, LotStatus, MovementRecord,
-            MovementType, PartialDate, QcAction, ReevaluationMethod, ReevaluationResult, StockCard,
-            StockSummaryRow, VendorLotRecord,
+            BalanceRecord, LotDetail, LotRecord, LotReevaluation, LotStatus, LotTest,
+            MovementRecord, MovementType, PartialDate, QcAction, ReevaluationMethod,
+            ReevaluationResult, StockCard, StockSummaryRow, VendorLotRecord,
         },
         warehouse::BinType,
     },
@@ -137,6 +137,16 @@ pub struct StockSummaryFilter {
     pub q: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LotPending {
+    MissingCoa,
+    Untested,
+    ExpiredInUse,
+    SaleBlocked,
+    WarehouseAccepted,
+}
+
 #[derive(Debug, Clone)]
 pub struct LotFilter {
     pub q: Option<String>,
@@ -146,6 +156,7 @@ pub struct LotFilter {
     pub has_stock: Option<bool>,
     pub bin_type: Option<BinType>,
     pub expired: Option<bool>,
+    pub pending: Option<LotPending>,
     pub sort: Vec<SortKey<LotSort>>,
 }
 
@@ -273,6 +284,24 @@ pub struct NewReevaluation {
     pub new_expiry_date: Option<NaiveDate>,
     pub new_retest_date: Option<NaiveDate>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewLotTest {
+    pub lot_id: Uuid,
+    pub result: ReevaluationResult,
+    pub lab_name: Option<String>,
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LotTestWrite<T> {
+    Done(T),
+    NotFound,
+    NotProduced,
+    Rejected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -483,4 +512,19 @@ pub trait LotReevaluationRepo: Send + Sync {
         lot_id: Uuid,
         id: Uuid,
     ) -> impl Future<Output = Result<Option<LotReevaluation>, RepoError>> + Send;
+}
+
+pub trait LotTestRepo: Send + Sync {
+    fn record_test(
+        &self,
+        input: NewLotTest,
+        file: NewCoaFile,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<LotTestWrite<LotDetail>, RepoError>> + Send;
+
+    fn find_test(
+        &self,
+        lot_id: Uuid,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<LotTest>, RepoError>> + Send;
 }

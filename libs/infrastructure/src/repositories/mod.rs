@@ -3,6 +3,7 @@ pub mod avatar_repo;
 pub mod catalog;
 pub(crate) mod document_event;
 pub mod notification;
+pub mod operation_mode;
 pub mod password_token_repo;
 pub mod production;
 pub mod purchasing;

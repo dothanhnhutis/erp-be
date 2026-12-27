@@ -4,11 +4,12 @@ use domain::{
     entities::{
         lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection, TraceLimits},
         notification::{NotificationEntity, NotificationType},
+        operation_mode::ReleaseBasis,
         purchase_order::UserRef,
         recall::LotRecall,
         stock::{
-            LotBalance, LotDetail, LotRecord, LotStatus, LotStatusEvent, QcAction, StockDocKind,
-            StockDocRef, VendorLotRef,
+            LotBalance, LotDetail, LotRecord, LotStatus, LotStatusEvent, LotTestStatus, QcAction,
+            ReevaluationResult, StockDocKind, StockDocRef, VendorLotRef,
         },
     },
     errors::DomainError,
@@ -16,7 +17,10 @@ use domain::{
     pagination::{PageRequest, Paged},
     repositories::{
         RepoError,
-        stock::{LotEditWrite, LotFilter, LotQcWrite, LotRepo, LotSort, LotWrite, MarketLotFilter},
+        stock::{
+            LotEditWrite, LotFilter, LotPending, LotQcWrite, LotRepo, LotSort, LotWrite,
+            MarketLotFilter,
+        },
     },
 };
 use rust_decimal::Decimal;
@@ -38,7 +42,7 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
-    repositories::{catalog::count, notification},
+    repositories::{catalog::count, notification, operation_mode::operation_mode},
 };
 
 #[derive(Clone)]
@@ -90,6 +94,12 @@ static SELECT_LOTS: LazyLock<String> = LazyLock::new(|| {
              AS expiry_date_precision, \
          l.mfg_date AS own_mfg_date, l.production_order_id, l.market_lot_code, \
          l.expiry_extended, \
+         CASE WHEN l.released_at IS NOT NULL THEN COALESCE(l.release_basis, 'WAREHOUSE') END \
+             AS release_basis, \
+         {missing_coa} AS missing_coa, {needs_test} AS needs_test, \
+         lot_test_result(l.id) AS test_result, \
+         CASE WHEN l.production_order_id IS NULL THEN FALSE \
+              ELSE lot_open_expired_input(l.id) END AS open_expired_input, \
          vl.coa_file_id IS NOT NULL AS has_coa, \
          lv.id AS vendor_id, lv.code AS vendor_code, lv.name AS vendor_name, \
          lv.is_active AS vendor_is_active, \
@@ -101,9 +111,36 @@ static SELECT_LOTS: LazyLock<String> = LazyLock::new(|| {
          COALESCE(gr.id, pr.id, ob.id) AS source_id, \
          COALESCE(gr.gr_number, pr.receipt_number, ob.opening_number) AS source_number, \
          CASE WHEN gr.id IS NULL THEN pr.production_order_id END AS source_order_id, \
-         {ITEM_COLUMNS} {LOT_FROM}"
+         {ITEM_COLUMNS} {LOT_FROM}",
+        missing_coa = MISSING_COA,
+        needs_test = NEEDS_TEST,
     )
 });
+
+const MISSING_COA: &str = "(i.is_lot_managed AND l.status <> 'REJECTED' \
+     AND i.item_type NOT IN ('SEMI_FINISHED', 'FINISHED_GOOD') AND vl.coa_file_id IS NULL)";
+
+const NEEDS_TEST: &str = "(i.item_type = 'FINISHED_GOOD' AND l.status <> 'REJECTED')";
+
+pub(crate) fn pending_condition(pending: LotPending) -> String {
+    match pending {
+        LotPending::MissingCoa => MISSING_COA.to_owned(),
+        LotPending::Untested => format!("({NEEDS_TEST} AND lot_test_result(l.id) IS NULL)"),
+        LotPending::ExpiredInUse => "EXISTS (SELECT 1 FROM stock_issue_lines xl \
+             JOIN stock_issues xi ON xi.id = xl.issue_id AND xi.status = 'POSTED' \
+             WHERE xl.lot_id = l.id AND xl.expired_use_at IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM lot_reevaluations xr \
+                               WHERE xr.lot_id = l.id AND xr.result = 'PASS' \
+                                 AND xr.created_at >= xl.expired_use_at))"
+            .to_owned(),
+        LotPending::SaleBlocked => "(l.production_order_id IS NOT NULL \
+             AND l.status <> 'REJECTED' AND lot_sale_blocked(l.id))"
+            .to_owned(),
+        LotPending::WarehouseAccepted => "(l.status IN ('RELEASED', 'RETEST') \
+             AND COALESCE(l.release_basis, 'WAREHOUSE') = 'WAREHOUSE')"
+            .to_owned(),
+    }
+}
 
 static SELECT_LOT_BALANCES: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -152,6 +189,11 @@ struct LotRow {
     production_order_id: Option<Uuid>,
     market_lot_code: Option<String>,
     expiry_extended: bool,
+    release_basis: Option<String>,
+    missing_coa: bool,
+    needs_test: bool,
+    test_result: Option<String>,
+    open_expired_input: bool,
     has_coa: Option<bool>,
     vendor_id: Option<Uuid>,
     vendor_code: Option<String>,
@@ -201,6 +243,11 @@ impl TryFrom<LotRow> for LotRecord {
             }),
             _ => None,
         };
+        let test_result = r
+            .test_result
+            .as_deref()
+            .map(ReevaluationResult::from_str)
+            .transpose()?;
         Ok(LotRecord {
             id: r.id,
             lot_code: r.lot_code,
@@ -231,6 +278,15 @@ impl TryFrom<LotRow> for LotRecord {
             market_lot_code: r.market_lot_code,
             qty_base: r.qty_base,
             source,
+            release_basis: r
+                .release_basis
+                .as_deref()
+                .map(ReleaseBasis::from_str)
+                .transpose()?,
+            missing_coa: r.missing_coa,
+            test_status: LotTestStatus::of(r.needs_test, test_result),
+            open_expired_input: r.open_expired_input,
+            sale_blocked: r.open_expired_input && test_result != Some(ReevaluationResult::Pass),
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -265,6 +321,7 @@ const SET_STATUS: &str = r#"
         retest_date = CASE WHEN $2::VARCHAR = 'RELEASED' THEN $5::DATE ELSE retest_date END,
         released_at = CASE WHEN $2::VARCHAR = 'RELEASED' THEN now() ELSE released_at END,
         released_by = CASE WHEN $2::VARCHAR = 'RELEASED' THEN $3::UUID ELSE released_by END,
+        release_basis = CASE WHEN $2::VARCHAR = 'RELEASED' THEN $6::VARCHAR ELSE release_basis END,
         rejected_at = CASE WHEN $2::VARCHAR = 'REJECTED' THEN now() ELSE rejected_at END,
         rejected_by = CASE WHEN $2::VARCHAR = 'REJECTED' THEN $3::UUID ELSE rejected_by END,
         qc_notes = $4
@@ -367,6 +424,9 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &LotFilter) {
             ))
             .push_bind(expired);
     }
+    if let Some(pending) = f.pending {
+        cond.next(qb).push(pending_condition(pending));
+    }
 }
 
 fn lot_order_by(f: &LotFilter) -> String {
@@ -427,6 +487,7 @@ pub(crate) async fn fetch_detail(
         .await
         .map_err(map_sqlx_error)?;
     let reevaluations = super::lot_reevaluation::fetch_reevaluations(conn, id).await?;
+    let tests = super::lot_test::fetch_tests(conn, id).await?;
     Ok(Some(LotDetail {
         lot: row.try_into()?,
         balances: balances
@@ -445,6 +506,7 @@ pub(crate) async fn fetch_detail(
             .map(LotStatusEvent::try_from)
             .collect::<Result<_, _>>()?,
         reevaluations,
+        tests,
     }))
 }
 
@@ -618,6 +680,7 @@ impl LotRepo for PgLotRepo {
         else {
             return Ok(LotQcWrite::NotFound);
         };
+        let mode = operation_mode(&mut tx).await?;
         let from = LotStatus::from_str(&status)?;
         if !action.allowed_from(from) {
             return Ok(LotQcWrite::WrongStatus(from));
@@ -641,7 +704,9 @@ impl LotRepo for PgLotRepo {
                 };
             match &vendor_lot {
                 None if lot_managed => return Ok(LotQcWrite::VendorLotMissing),
-                Some((false, ..)) if lot_managed => return Ok(LotQcWrite::CoaMissing),
+                Some((false, ..)) if lot_managed && mode.release_needs_coa() => {
+                    return Ok(LotQcWrite::CoaMissing);
+                }
                 Some((_, date, precision, true)) if own_expiry.is_none() => {
                     if let Some(expiry) = partial_date(*date, precision.as_deref())? {
                         return Ok(LotQcWrite::Expired(expiry));
@@ -658,6 +723,7 @@ impl LotRepo for PgLotRepo {
             .bind(user_id)
             .bind(notes.as_deref())
             .bind(retest_date)
+            .bind(mode.manual_release_basis().as_str())
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;

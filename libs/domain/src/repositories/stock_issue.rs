@@ -159,6 +159,10 @@ pub enum IssueLineRejection {
     SalesLineItemMismatch,
     SalesLineNotAllowed,
     OverDelivery { remaining: Decimal },
+    ExpiredUseNotApproved,
+    ExpiredUseNotAllowed,
+    ExpiredUseNotNeeded,
+    ExpiredInputUntested,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +286,15 @@ pub trait StockIssueRepo: Send + Sync {
         issue_id: Uuid,
         line_id: Uuid,
         user_id: Uuid,
+        actor: &str,
+    ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
+
+    fn allow_expired_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
+        reason: String,
         actor: &str,
     ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
 

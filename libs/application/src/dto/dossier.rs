@@ -21,6 +21,7 @@ pub struct DossierOrderResponse {
     pub status: ProductionOrderStatus,
     pub item: ItemRefResponse,
     pub market_lot_code: Option<String>,
+    pub used_expired_lots: Vec<String>,
 }
 
 impl From<ProductionOrderRecord> for DossierOrderResponse {
@@ -33,6 +34,7 @@ impl From<ProductionOrderRecord> for DossierOrderResponse {
             status: o.status,
             item: o.item.into(),
             market_lot_code: o.market_lot_code,
+            used_expired_lots: o.used_expired_lots,
         }
     }
 }

@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         currency::Currency,
-        goods_receipt::{GoodsReceiptDetail, GoodsReceiptRecord, GrSourceType},
+        goods_receipt::{GoodsReceiptDetail, GoodsReceiptRecord, GrSourceType, ReceiptCheck},
         purchase_order::PoStatus,
         stock::{PartialDate, StockDocStatus, StockShortfall},
     },
@@ -88,6 +88,7 @@ pub struct NewGrLine {
     pub package_count: Option<i32>,
     pub notes: Option<String>,
     pub delivery_note_no: Option<String>,
+    pub check: ReceiptCheck,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +161,7 @@ pub struct GrLinePatch {
     pub package_count: Option<Option<i32>>,
     pub notes: Option<Option<String>>,
     pub delivery_note_no: Option<Option<String>>,
+    pub check: Option<ReceiptCheck>,
 }
 
 impl GrLinePatch {
@@ -173,6 +175,7 @@ impl GrLinePatch {
             && self.package_count.is_none()
             && self.notes.is_none()
             && self.delivery_note_no.is_none()
+            && self.check.is_none()
     }
 }
 
@@ -196,6 +199,8 @@ pub enum GrLineRejection {
     BinTypeMismatch {
         requires_qc: bool,
     },
+    CheckRequired,
+    VendorLotRequired,
     BinCounting,
     UomNotUsable,
     FactorTooPrecise,

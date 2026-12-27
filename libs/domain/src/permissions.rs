@@ -68,6 +68,7 @@ define_permissions! {
     StockView         => STOCK_VIEW          : "Xem tồn kho, sổ kho, thẻ kho, báo cáo nhập – xuất – tồn; xem lô, lô NCC, tải COA";
     LotUpdate         => LOT_UPDATE          : "Tạo, sửa, xoá lô NCC; upload COA; gắn lô NCC cho lô; chia lại thùng của lô (trước lần in nhãn đầu)";
     LotQc             => LOT_QC              : "Duyệt / loại / tạm giữ lô (QC); nhận thông báo lô chờ kiểm nghiệm";
+    LotExpiredUse     => LOT_EXPIRED_USE     : "Cho phép dùng lô hết hạn / chờ đánh giá lại để xuất sản xuất (chế độ Cơ bản, phải ghi lý do)";
 
     StockOpeningView   => STOCK_OPENING_VIEW   : "Xem phiếu tồn đầu kỳ";
     StockOpeningCreate => STOCK_OPENING_CREATE : "Tạo phiếu tồn đầu kỳ";
@@ -166,6 +167,8 @@ define_permissions! {
     CustomerReceiptApprove => CUSTOMER_RECEIPT_APPROVE : "Duyệt / trả lại / huỷ phiếu thu (người duyệt khác người lập và người gửi duyệt); nhận thông báo phiếu thu chờ duyệt";
 
     AuditLogView      => AUDIT_LOG_VIEW      : "Xem nhật ký thay đổi dữ liệu của toàn hệ thống";
+
+    OperationModeChange => OPERATION_MODE_CHANGE : "Đổi chế độ vận hành Cơ bản / GMP; xem các lô còn thiếu trước khi lên GMP";
 
     LabelPrint        => LABEL_PRINT         : "In nhãn thùng, nhãn trạng thái QC của lô, nhãn vị trí (in lại phải ghi lý do)";
 }

@@ -90,6 +90,12 @@ pub enum DomainError {
     #[error("Thao tác chứng từ không hợp lệ: {0}")]
     InvalidDocumentAction(String),
 
+    #[error("Chế độ vận hành không hợp lệ: {0}")]
+    InvalidOperationMode(String),
+
+    #[error("Cách đối chiếu hàng nhập không hợp lệ: {0}")]
+    InvalidReceiptCheck(String),
+
     #[error("Loại sản xuất không hợp lệ: {0}")]
     InvalidProductionType(String),
 

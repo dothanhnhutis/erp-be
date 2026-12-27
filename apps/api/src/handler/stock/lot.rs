@@ -4,11 +4,13 @@ use application::{
         lot_trace::{LotMovementsQuery, LotTraceQuery, MarketLotListQuery, MarketLotQuery},
         stock::{
             LotDatesRequest, LotDetailResponse, LotListQuery, LotQcRequest, MarketLotCodeRequest,
-            ReevaluateLotRequest, RetestDateRequest, UpdateLotRequest,
+            RecordLotTestRequest, ReevaluateLotRequest, RetestDateRequest, UpdateLotRequest,
         },
     },
     media::coa::MAX_COA_BYTES,
-    services::stock::lot_reevaluation::REEVALUATION_FILE_TOO_LARGE,
+    services::stock::{
+        lot_reevaluation::REEVALUATION_FILE_TOO_LARGE, lot_test::TEST_FILE_TOO_LARGE,
+    },
 };
 use axum::{
     Json,
@@ -263,6 +265,46 @@ pub async fn download_reevaluation_file_handler(
         state
             .lot_reevaluation_service
             .download_file(granted, &actor, id, reevaluation_id)
+            .await?,
+    ))
+}
+
+const TEST_TEXT_BYTES: usize = 4 * 1024;
+
+pub async fn record_lot_test_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotQc>,
+    ValidPath(id): ValidPath<Uuid>,
+    mut multipart: Multipart,
+) -> Result<impl IntoResponse, ApiError> {
+    let upload = read_upload_with_text_limit(
+        &mut multipart,
+        MAX_COA_BYTES,
+        TEST_FILE_TOO_LARGE,
+        TEST_TEXT_BYTES,
+    )
+    .await?;
+    let req: RecordLotTestRequest = upload.fields()?;
+    req.validate()?;
+    Ok(Json(
+        state
+            .lot_test_service
+            .record(granted, &actor, id, upload.file_name, upload.bytes, req)
+            .await?,
+    ))
+}
+
+pub async fn download_lot_test_file_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<StockView>,
+    ValidPath((id, test_id)): ValidPath<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .lot_test_service
+            .download_file(granted, &actor, id, test_id)
             .await?,
     ))
 }

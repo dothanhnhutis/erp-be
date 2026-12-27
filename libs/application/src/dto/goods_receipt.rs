@@ -4,7 +4,7 @@ use domain::{
         currency::Currency,
         goods_receipt::{
             GoodsReceiptDetail, GoodsReceiptLineRecord, GoodsReceiptRecord, GrSourceType,
-            PoLineRef, ReceivedLot,
+            PoLineRef, ReceiptCheck, ReceiptCheckMethod, ReceivedLot,
         },
         purchase_order::PoReceiptRef,
         stock::{LotStatus, PartialDate, StockDocStatus},
@@ -87,6 +87,32 @@ pub struct NewVendorLotRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+pub struct ReceiptCheckRequest {
+    pub method: Option<ReceiptCheckMethod>,
+    pub matched: bool,
+    #[validate(length(max = 500, message = "Ghi chú đối chiếu tối đa 500 ký tự"))]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReceiptCheckResponse {
+    pub method: Option<ReceiptCheckMethod>,
+    pub matched: bool,
+    pub notes: Option<String>,
+}
+
+impl From<ReceiptCheck> for ReceiptCheckResponse {
+    fn from(c: ReceiptCheck) -> Self {
+        Self {
+            method: c.method,
+            matched: c.matched,
+            notes: c.notes,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct GrLineRequest {
     pub po_line_id: Option<Uuid>,
     pub item_id: Option<Uuid>,
@@ -104,6 +130,8 @@ pub struct GrLineRequest {
     pub notes: Option<String>,
     #[validate(length(max = 50, message = "Số phiếu giao hàng tối đa 50 ký tự"))]
     pub delivery_note_no: Option<String>,
+    #[validate(nested)]
+    pub check: Option<ReceiptCheckRequest>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -175,6 +203,8 @@ pub struct UpdateGrLineRequest {
     pub notes: Option<String>,
     #[validate(length(max = 50, message = "Số phiếu giao hàng tối đa 50 ký tự"))]
     pub delivery_note_no: Option<String>,
+    #[validate(nested)]
+    pub check: Option<ReceiptCheckRequest>,
 }
 
 #[derive(Debug, Serialize)]
@@ -320,6 +350,7 @@ pub struct GoodsReceiptLineResponse {
     pub line_amount_vnd: Decimal,
     pub package_count: Option<i32>,
     pub lot: Option<ReceivedLotResponse>,
+    pub check: ReceiptCheckResponse,
     pub delivery_note_no: Option<String>,
     pub notes: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -354,6 +385,7 @@ impl From<GoodsReceiptLineRecord> for GoodsReceiptLineResponse {
             line_amount_vnd: (r.line_amount * r.exchange_rate).round_dp(2).normalize(),
             package_count: r.package_count,
             lot: r.lot.map(Into::into),
+            check: r.check.into(),
             delivery_note_no: r.delivery_note_no,
             notes: r.notes,
             created_at: r.created_at,

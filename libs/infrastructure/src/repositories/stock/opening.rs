@@ -156,6 +156,7 @@ const RESET_LOT: &str = r#"
     SET vendor_lot_id = $2, status = $3::VARCHAR, unit_cost_vnd = $4, received_at = $5,
         released_at = CASE WHEN $3::VARCHAR = 'RELEASED' THEN now() END,
         released_by = CASE WHEN $3::VARCHAR = 'RELEASED' THEN $6::UUID END,
+        release_basis = CASE WHEN $3::VARCHAR = 'RELEASED' THEN 'WAREHOUSE' END,
         rejected_at = CASE WHEN $3::VARCHAR = 'REJECTED' THEN now() END,
         rejected_by = CASE WHEN $3::VARCHAR = 'REJECTED' THEN $6::UUID END,
         qc_notes = $7

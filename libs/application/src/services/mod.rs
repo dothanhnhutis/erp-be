@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod guards;
 pub mod master_data;
 pub mod notification;
+pub mod operation_mode;
 pub mod password_reset_service;
 pub mod production;
 pub mod purchasing;

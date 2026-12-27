@@ -329,6 +329,7 @@ impl Fx {
             package_count: None,
             notes: None,
             delivery_note_no: None,
+            check: domain::entities::goods_receipt::ReceiptCheck::default(),
         }
     }
 
@@ -346,6 +347,7 @@ impl Fx {
             package_count: None,
             notes: None,
             delivery_note_no: None,
+            check: domain::entities::goods_receipt::ReceiptCheck::default(),
         }
     }
 

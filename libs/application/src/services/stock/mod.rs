@@ -6,6 +6,7 @@ mod export;
 pub mod issue;
 pub mod lot;
 pub mod lot_reevaluation;
+pub mod lot_test;
 pub mod material_receipt;
 pub mod opening;
 pub mod package;

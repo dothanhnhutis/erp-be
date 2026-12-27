@@ -1,7 +1,10 @@
 use std::sync::LazyLock;
 
 use domain::{
-    entities::stock::{CoaFile, PartialDate, VendorLotRecord},
+    entities::{
+        operation_mode::OperationMode,
+        stock::{CoaFile, PartialDate, VendorLotRecord},
+    },
     errors::DomainError,
     pagination::{PageRequest, Paged},
     repositories::{
@@ -27,7 +30,10 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
-    repositories::catalog::{count, item_file::retire_document_files},
+    repositories::{
+        catalog::{count, item_file::retire_document_files},
+        operation_mode::operation_mode,
+    },
 };
 
 #[derive(Clone)]
@@ -270,13 +276,16 @@ async fn approved_lots(
     id: Uuid,
     expiry_only: bool,
 ) -> Result<Vec<String>, RepoError> {
+    let any_basis = operation_mode(tx).await? == OperationMode::Gmp;
     sqlx::query_scalar(
         "SELECT lot_code FROM lots WHERE vendor_lot_id = $1 \
          AND status IN ('RELEASED', 'RETEST') AND (NOT $2 OR expiry_date IS NULL) \
+         AND ($3 OR release_basis = 'QC') \
          ORDER BY lot_code",
     )
     .bind(id)
     .bind(expiry_only)
+    .bind(any_basis)
     .fetch_all(&mut **tx)
     .await
     .map_err(map_sqlx_error)

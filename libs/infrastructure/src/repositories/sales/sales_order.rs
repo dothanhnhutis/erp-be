@@ -115,6 +115,7 @@ const SELECT_DEMAND: &str = r#"
                  AND l.status = 'RELEASED'
                  AND COALESCE(COALESCE(l.expiry_date, vl.expiry_date) > t.today, TRUE)
                  AND COALESCE(l.retest_date > t.today, TRUE)
+                 AND NOT lot_sale_blocked(l.id)
            ), 0)
     FROM sales_order_lines ol
     CROSS JOIN (SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE AS today) t

@@ -56,6 +56,7 @@ use crate::{
             item::{UnitRejection, resolve_unit},
         },
         notification,
+        operation_mode::operation_mode,
         stock::{
             BIN_COLUMNS, BinCols, ITEM_COLUMNS, ItemCols, LOT_SUMMARY_COLUMNS, LotSummaryCols,
             TODAY_VN,
@@ -90,6 +91,11 @@ static SELECT_ORDER: LazyLock<String> = LazyLock::new(|| {
          o.uom_code, o.uom_name, o.conversion_factor, o.planned_qty_base, o.planned_start, \
          o.planned_end, o.status, o.notes, o.produced_qty_base, o.released_at, o.completed_at, \
          o.cancelled_at, o.cancel_reason, o.created_at, o.updated_at, \
+         ARRAY(SELECT DISTINCT xl.lot_code FROM stock_issues xi \
+               JOIN stock_issue_lines xg ON xg.issue_id = xi.id \
+               JOIN lots xl ON xl.id = xg.lot_id \
+               WHERE xi.production_order_id = o.id AND xi.status = 'POSTED' \
+                 AND xg.expired_use_at IS NOT NULL ORDER BY xl.lot_code) AS used_expired_lots, \
          b.id AS bom_id, b.version AS bom_version, b.status AS bom_status, \
          cu.id AS created_by_id, cu.username AS created_by_username, \
          cu.email AS created_by_email, \
@@ -307,6 +313,7 @@ struct OrderRow {
     completed_at: Option<DateTime<Utc>>,
     cancelled_at: Option<DateTime<Utc>>,
     cancel_reason: Option<String>,
+    used_expired_lots: Vec<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     bom_id: Uuid,
@@ -378,6 +385,7 @@ impl TryFrom<OrderRow> for ProductionOrderRecord {
             ),
             cancelled_at: r.cancelled_at,
             cancel_reason: r.cancel_reason,
+            used_expired_lots: r.used_expired_lots,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -2180,7 +2188,10 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             .or_else(|| locked.market_lot_code.clone());
 
         let bins = lock_bins(&mut tx, &[input.storage_bin_id]).await?;
-        let wanted = if requires_qc {
+        let quarantine = operation_mode(&mut tx)
+            .await?
+            .output_needs_quarantine(requires_qc);
+        let wanted = if quarantine {
             BinType::Temporary
         } else {
             BinType::Preservation
@@ -2246,7 +2257,7 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         .map_err(map_sqlx_error)?;
         let unit_cost = (value.max(Decimal::ZERO) / qty_base).round_dp(6);
 
-        let status = if requires_qc {
+        let status = if quarantine {
             LotStatus::Quarantine
         } else {
             LotStatus::Released

@@ -28,7 +28,9 @@ use super::{
     vendor_lot::INSERT_FILE,
 };
 use crate::{
-    persistence::error::map_sqlx_error, postgres::tx::begin_as, repositories::notification,
+    persistence::error::map_sqlx_error,
+    postgres::tx::begin_as,
+    repositories::{notification, operation_mode::operation_mode},
 };
 
 const NOTES_MAX_CHARS: usize = 1000;
@@ -66,6 +68,7 @@ const PASS_LOT: &str = r#"
     SET status = 'RELEASED',
         released_at = now(),
         released_by = $2,
+        release_basis = 'QC',
         qc_notes = $3,
         retest_date = $4,
         expiry_date = COALESCE($5, expiry_date),
@@ -73,7 +76,7 @@ const PASS_LOT: &str = r#"
     WHERE id = $1
 "#;
 
-const FAIL_LOT: &str = r#"
+pub(super) const FAIL_LOT: &str = r#"
     UPDATE lots
     SET status = 'REJECTED', rejected_at = now(), rejected_by = $2, qc_notes = $3
     WHERE id = $1
@@ -223,6 +226,7 @@ fn check_lot(
     lot: &LotState,
     main: &LotState,
     input: &NewReevaluation,
+    needs_coa: bool,
 ) -> Result<Option<ReevaluationWrite<()>>, DomainError> {
     let lot_code = || lot.lot_code.clone();
     let status = LotStatus::from_str(&lot.status)?;
@@ -277,7 +281,7 @@ fn check_lot(
                 lot_code: lot_code(),
             }));
         }
-        if !lot.has_coa.unwrap_or(false) {
+        if needs_coa && !lot.has_coa.unwrap_or(false) {
             return Ok(Some(ReevaluationWrite::CoaMissing {
                 lot_code: lot_code(),
             }));
@@ -362,13 +366,14 @@ impl LotReevaluationRepo for PgLotRepo {
             .iter()
             .find(|s| s.id == main_id)
             .ok_or(RepoError::NotFound)?;
+        let needs_coa = operation_mode(&mut tx).await?.release_needs_coa();
         let mut ordered = Vec::with_capacity(input.lot_ids.len());
         for id in &input.lot_ids {
             let lot = states
                 .iter()
                 .find(|s| s.id == *id)
                 .ok_or(RepoError::NotFound)?;
-            if let Some(problem) = check_lot(lot, main, &input)? {
+            if let Some(problem) = check_lot(lot, main, &input, needs_coa)? {
                 return Ok(reject(problem));
             }
             ordered.push(lot);
@@ -514,30 +519,30 @@ mod tests {
     fn check_lot_rules() {
         let pass = input(ReevaluationResult::Pass);
         let lot = state("RETEST", true);
-        assert_eq!(check_lot(&lot, &lot, &pass).unwrap(), None);
+        assert_eq!(check_lot(&lot, &lot, &pass, true).unwrap(), None);
 
         let released = state("RELEASED", false);
         assert!(matches!(
-            check_lot(&released, &released, &pass).unwrap(),
+            check_lot(&released, &released, &pass, true).unwrap(),
             Some(ReevaluationWrite::WrongStatus { .. })
         ));
         let fresh_quarantine = state("QUARANTINE", false);
         assert!(matches!(
-            check_lot(&fresh_quarantine, &fresh_quarantine, &pass).unwrap(),
+            check_lot(&fresh_quarantine, &fresh_quarantine, &pass, true).unwrap(),
             Some(ReevaluationWrite::WrongStatus { .. })
         ));
 
         let mut no_expiry = pass.clone();
         no_expiry.new_expiry_date = None;
         assert!(matches!(
-            check_lot(&lot, &lot, &no_expiry).unwrap(),
+            check_lot(&lot, &lot, &no_expiry, true).unwrap(),
             Some(ReevaluationWrite::ExpiryRequired { .. })
         ));
 
         let mut shorter = pass.clone();
         shorter.new_expiry_date = NaiveDate::from_ymd_opt(2026, 11, 1);
         assert!(matches!(
-            check_lot(&lot, &lot, &shorter).unwrap(),
+            check_lot(&lot, &lot, &shorter, true).unwrap(),
             Some(ReevaluationWrite::ExpiryNotExtended { .. })
         ));
 
@@ -545,25 +550,25 @@ mod tests {
         let mut late_retest = no_expiry.clone();
         late_retest.new_retest_date = NaiveDate::from_ymd_opt(2026, 12, 1);
         assert!(matches!(
-            check_lot(&valid, &valid, &late_retest).unwrap(),
+            check_lot(&valid, &valid, &late_retest, true).unwrap(),
             Some(ReevaluationWrite::RetestNotBeforeExpiry { .. })
         ));
 
         let mut vendor_coa = pass.clone();
         vendor_coa.method = ReevaluationMethod::VendorCoa;
         assert!(matches!(
-            check_lot(&lot, &lot, &vendor_coa).unwrap(),
+            check_lot(&lot, &lot, &vendor_coa, true).unwrap(),
             Some(ReevaluationWrite::NoVendorLot { .. })
         ));
 
         let mut fail = no_expiry.clone();
         fail.result = ReevaluationResult::Fail;
-        assert_eq!(check_lot(&lot, &lot, &fail).unwrap(), None);
+        assert_eq!(check_lot(&lot, &lot, &fail, true).unwrap(), None);
 
         let mut other = state("RETEST", true);
         other.id = Uuid::from_u128(1);
         assert!(matches!(
-            check_lot(&other, &lot, &pass).unwrap(),
+            check_lot(&other, &lot, &pass, true).unwrap(),
             Some(ReevaluationWrite::NotSameVendorLot { .. })
         ));
     }

@@ -2,8 +2,8 @@ use chrono::{DateTime, Duration, Utc};
 use domain::{
     entities::{stock::StockDocStatus, stock_issue::IssueType},
     permissions::{
-        StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate, StockIssueView,
-        StockIssueWeigh, StockView,
+        LotExpiredUse, StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate,
+        StockIssueView, StockIssueWeigh, StockView,
     },
     repositories::stock_issue::{
         IssueLinePatch, IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue,
@@ -24,10 +24,10 @@ use crate::{
         purchasing::MAX_LINES_PER_REQUEST,
         stock::CancelStockDocRequest,
         stock_issue::{
-            AddIssueLinesRequest, CreateStockIssueRequest, IssueLineRequest, PickSuggestionRequest,
-            PickSuggestionResponse, StockIssueDetailResponse, StockIssueListQuery,
-            StockIssueResponse, UpdateIssueLineRequest, UpdateStockIssueRequest,
-            WeighIssueLineRequest,
+            AddIssueLinesRequest, AllowExpiredLineRequest, CreateStockIssueRequest,
+            IssueLineRequest, PickSuggestionRequest, PickSuggestionResponse,
+            StockIssueDetailResponse, StockIssueListQuery, StockIssueResponse,
+            UpdateIssueLineRequest, UpdateStockIssueRequest, WeighIssueLineRequest,
         },
     },
     errors::AppError,
@@ -50,6 +50,7 @@ pub const PRODUCTION_ORDER_RULE: &str =
 pub const ORDER_NOT_FOUND: &str = "Không tìm thấy lệnh sản xuất của phiếu";
 pub const RETURN_TARGET_REQUIRED: &str =
     "Trả hàng nhà cung cấp phải chọn nhà cung cấp hoặc ghi bên nhận";
+pub const EXPIRED_USE_REASON_REQUIRED: &str = "Vui lòng ghi lý do dùng lô hết hạn";
 pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
 pub const SALE_CUSTOMER_REQUIRED: &str = "Phiếu xuất bán phải chọn khách hàng hoặc đơn bán hàng";
 pub const SALE_FIELDS_NOT_ALLOWED: &str =
@@ -142,6 +143,17 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
             "giao vượt số còn lại của đơn bán (còn phải giao {} theo đơn vị chính)",
             remaining.normalize()
         ),
+        ExpiredUseNotApproved => {
+            "lô đã hết hạn hoặc chờ đánh giá lại; cần người có quyền xác nhận cho dùng và ghi lý do"
+                .into()
+        }
+        ExpiredUseNotAllowed => "chỉ xuất sản xuất ở chế độ Cơ bản mới được dùng lô hết hạn; \
+             chế độ GMP phải đánh giá lại lô trước"
+            .into(),
+        ExpiredUseNotNeeded => "lô còn hạn, không cần xác nhận".into(),
+        ExpiredInputUntested => "lô này sản xuất từ nguyên liệu hết hạn chưa đánh giá lại; \
+             phải có kết quả kiểm nghiệm đạt mới được bán"
+            .into(),
     }
 }
 
@@ -524,6 +536,30 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(detail.into())
     }
 
+    pub async fn allow_expired_line(
+        &self,
+        _granted: Granted<LotExpiredUse>,
+        actor: &Actor,
+        issue_id: Uuid,
+        line_id: Uuid,
+        req: AllowExpiredLineRequest,
+    ) -> Result<StockIssueDetailResponse, AppError> {
+        let user = user_id(actor)?;
+        let reason = normalize_optional_text(&req.reason)
+            .ok_or_else(|| AppError::Validation(EXPIRED_USE_REASON_REQUIRED.into()))?;
+        let detail = map_write(
+            self.repo
+                .allow_expired_line(issue_id, line_id, user, reason, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), issue_id = %issue_id, line_id = %line_id,
+            "đã cho phép dùng lô hết hạn để xuất sản xuất"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn post(
         &self,
         _granted: Granted<StockIssuePost>,
@@ -752,6 +788,16 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: Uuid,
+            _: &str,
+        ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn allow_expired_line(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: String,
             _: &str,
         ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
             Ok(self.answer())

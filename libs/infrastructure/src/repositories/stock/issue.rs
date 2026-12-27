@@ -9,8 +9,8 @@ use domain::{
         sales_order::SoStatus,
         stock::{LotStatus, LotSummary, StockDocStatus},
         stock_issue::{
-            IssueType, PickPlan, PickedLot, PieceQty, StockIssueDetail, StockIssueLineRecord,
-            StockIssueRecord, plan_pick,
+            ExpiredUse, IssueType, PickPlan, PickedLot, PieceQty, StockIssueDetail,
+            StockIssueLineRecord, StockIssueRecord, plan_pick,
         },
     },
     errors::DomainError,
@@ -52,6 +52,7 @@ use crate::{
             count,
             item::{ResolvedUnit, UnitRejection, resolve_unit},
         },
+        operation_mode::operation_mode,
         sales::{
             CustomerCols,
             sales_order::{add_delivered, customer_active, lock_order, share_order},
@@ -106,10 +107,19 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
          gil.verified_at, vu.id AS verified_by_id, vu.username AS verified_by_username, \
          vu.email AS verified_by_email, gil.weighed_at, wu.id AS weighed_by_id, \
          wu.username AS weighed_by_username, wu.email AS weighed_by_email, \
+         gil.expired_use_reason, gil.expired_use_expiry, gil.expired_use_at, \
+         xu.id AS expired_use_by_id, xu.username AS expired_use_by_username, \
+         xu.email AS expired_use_by_email, \
+         COALESCE(l.status = 'RETEST' OR (l.status = 'RELEASED' \
+             AND LEAST(COALESCE(l.expiry_date, vl.expiry_date), l.retest_date) \
+                 <= (gi.issued_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE), FALSE) \
+             AS needs_expired_use, \
          {LOT_SUMMARY_COLUMNS}, {ITEM_COLUMNS}, {BIN_COLUMNS} \
          FROM stock_issue_lines gil \
+         JOIN stock_issues gi ON gi.id = gil.issue_id \
          LEFT JOIN users vu ON vu.id = gil.verified_by \
          LEFT JOIN users wu ON wu.id = gil.weighed_by \
+         LEFT JOIN users xu ON xu.id = gil.expired_use_by \
          JOIN lots l ON l.id = gil.lot_id \
          LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
          JOIN items i ON i.id = gil.item_id \
@@ -136,6 +146,12 @@ const UPDATE_LINE: &str = r#"
         verified_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN verified_at END,
         weighed_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN weighed_by END,
         weighed_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN weighed_at END,
+        expired_use_reason = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL
+                                  THEN expired_use_reason END,
+        expired_use_expiry = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL
+                                  THEN expired_use_expiry END,
+        expired_use_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN expired_use_by END,
+        expired_use_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN expired_use_at END,
         uom_id = COALESCE($3::UUID, uom_id),
         uom_code = COALESCE($4::VARCHAR, uom_code),
         uom_name = COALESCE($5::VARCHAR, uom_name),
@@ -149,7 +165,8 @@ const UPDATE_LINE: &str = r#"
 
 const SELECT_LOTS: &str = "SELECT l.id, l.item_id, l.status, l.received_at, \
      COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $2::DATE, FALSE) AS expired, \
-     COALESCE(l.status = 'RELEASED' AND l.retest_date <= $2::DATE, FALSE) AS retest_due \
+     COALESCE(l.status = 'RELEASED' AND l.retest_date <= $2::DATE, FALSE) AS retest_due, \
+     $3::BOOLEAN AND lot_sale_blocked(l.id) AS sale_blocked \
      FROM lots l LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id WHERE l.id = ANY($1)";
 static SELECT_LOTS_LOCKED: LazyLock<String> =
     LazyLock::new(|| format!("{SELECT_LOTS} ORDER BY l.id FOR SHARE OF l"));
@@ -175,6 +192,7 @@ const SELECT_CANDIDATES: &str = r#"
       AND ($6::VARCHAR IS NULL OR sb.bin_type = $6)
       AND NOT ($7 AND COALESCE(COALESCE(l.expiry_date, vl.expiry_date) <= $8::DATE, FALSE))
       AND NOT ($11 AND COALESCE(l.status = 'RELEASED' AND l.retest_date <= $8::DATE, FALSE))
+      AND NOT ($12 AND lot_sale_blocked(l.id))
       AND l.received_at <= $9
       AND NOT EXISTS (SELECT 1 FROM stock_counts sc
                       WHERE sc.status = 'COUNTING' AND sc.location_id = z.location_id
@@ -325,6 +343,13 @@ struct LineRow {
     weighed_by_id: Option<Uuid>,
     weighed_by_username: Option<String>,
     weighed_by_email: Option<String>,
+    expired_use_reason: Option<String>,
+    expired_use_expiry: Option<NaiveDate>,
+    expired_use_at: Option<DateTime<Utc>>,
+    expired_use_by_id: Option<Uuid>,
+    expired_use_by_username: Option<String>,
+    expired_use_by_email: Option<String>,
+    needs_expired_use: bool,
     #[sqlx(flatten)]
     lot: LotSummaryCols,
     #[sqlx(flatten)]
@@ -336,6 +361,11 @@ struct LineRow {
 impl TryFrom<LineRow> for StockIssueLineRecord {
     type Error = DomainError;
     fn try_from(r: LineRow) -> Result<Self, Self::Error> {
+        let expired_use_by = user_ref(
+            r.expired_use_by_id,
+            r.expired_use_by_username,
+            r.expired_use_by_email,
+        );
         Ok(StockIssueLineRecord {
             id: r.id,
             issue_id: r.issue_id,
@@ -360,6 +390,16 @@ impl TryFrom<LineRow> for StockIssueLineRecord {
                 r.verified_by_email,
             ),
             verified_at: r.verified_at,
+            expired_use: match (r.expired_use_reason, expired_use_by, r.expired_use_at) {
+                (Some(reason), Some(allowed_by), Some(allowed_at)) => Some(ExpiredUse {
+                    reason,
+                    expiry_date: r.expired_use_expiry,
+                    allowed_by,
+                    allowed_at,
+                }),
+                _ => None,
+            },
+            needs_expired_use: r.needs_expired_use,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -856,6 +896,60 @@ impl Planned {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct LotState {
+    id: Uuid,
+    item_id: Uuid,
+    status: String,
+    received_at: DateTime<Utc>,
+    expired: bool,
+    retest_due: bool,
+    sale_blocked: bool,
+}
+
+impl LotState {
+    fn status(&self) -> Result<LotStatus, DomainError> {
+        LotStatus::from_str(&self.status)
+    }
+
+    fn needs_expired_use(&self) -> Result<bool, DomainError> {
+        Ok(match self.status()? {
+            LotStatus::Retest => true,
+            LotStatus::Released => self.expired || self.retest_due,
+            LotStatus::Quarantine | LotStatus::Rejected => false,
+        })
+    }
+
+    fn problem(
+        &self,
+        issue_type: IssueType,
+        relaxed: bool,
+    ) -> Result<Option<IssueLineRejection>, DomainError> {
+        use IssueLineRejection::*;
+        let status = self.status()?;
+        Ok(if relaxed && self.needs_expired_use()? {
+            None
+        } else if !issue_type.allows_status(status) {
+            Some(LotStatusNotAllowed(status))
+        } else if self.expired && issue_type.rejects_expired() {
+            Some(LotExpired)
+        } else if self.retest_due && issue_type.rejects_retest_due() {
+            Some(LotRetestDue)
+        } else if self.sale_blocked {
+            Some(ExpiredInputUntested)
+        } else {
+            None
+        })
+    }
+}
+
+async fn expired_use_allowed(
+    conn: &mut PgConnection,
+    issue_type: IssueType,
+) -> Result<bool, RepoError> {
+    Ok(issue_type == IssueType::Production && operation_mode(conn).await?.allows_expired_use())
+}
+
 async fn plan_line(
     conn: &mut PgConnection,
     issue_type: IssueType,
@@ -883,27 +977,23 @@ async fn plan_line(
     if require_lot && item.is_lot_managed && line.lot_id.is_none() {
         return Ok(Err(LotRequired));
     }
+    let relaxed = line.lot_id.is_some() && expired_use_allowed(conn, issue_type).await?;
     if let Some(lot_id) = line.lot_id {
-        let lot: Option<(Uuid, Uuid, String, DateTime<Utc>, bool, bool)> =
-            sqlx::query_as(SELECT_LOTS)
-                .bind(vec![lot_id])
-                .bind(date)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(map_sqlx_error)?;
-        let Some((_, lot_item, status, received_at, expired, retest_due)) = lot else {
+        let lot: Option<LotState> = sqlx::query_as(SELECT_LOTS)
+            .bind(vec![lot_id])
+            .bind(date)
+            .bind(issue_type == IssueType::Sale)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+        let Some(lot) = lot else {
             return Ok(Err(LotNotFound));
         };
-        let status = LotStatus::from_str(&status)?;
-        let problem = if lot_item != line.item_id {
+        let problem = if lot.item_id != line.item_id {
             Some(LotItemMismatch)
-        } else if !issue_type.allows_status(status) {
-            Some(LotStatusNotAllowed(status))
-        } else if expired && issue_type.rejects_expired() {
-            Some(LotExpired)
-        } else if retest_due && issue_type.rejects_retest_due() {
-            Some(LotRetestDue)
-        } else if at < received_at {
+        } else if let Some(p) = lot.problem(issue_type, relaxed)? {
+            Some(p)
+        } else if at < lot.received_at {
             Some(BeforeLotReceived)
         } else {
             None
@@ -938,7 +1028,7 @@ async fn plan_line(
 
     let statuses: Vec<&str> = LotStatus::ALL
         .into_iter()
-        .filter(|s| issue_type.allows_status(*s))
+        .filter(|s| issue_type.allows_status(*s) || (relaxed && *s == LotStatus::Retest))
         .map(LotStatus::as_str)
         .collect();
     let rows: Vec<(Uuid, Uuid, Decimal)> = sqlx::query_as(SELECT_CANDIDATES)
@@ -948,11 +1038,12 @@ async fn plan_line(
         .bind(line.location_id)
         .bind(&statuses)
         .bind(issue_type.required_bin_type().map(|t| t.as_str()))
-        .bind(issue_type.rejects_expired())
+        .bind(issue_type.rejects_expired() && !relaxed)
         .bind(date)
         .bind(at)
         .bind(order_id)
-        .bind(issue_type.rejects_retest_due())
+        .bind(issue_type.rejects_retest_due() && !relaxed)
+        .bind(issue_type == IssueType::Sale)
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -1158,6 +1249,7 @@ struct PostLine {
     sales_order_line_id: Option<Uuid>,
     weighed: bool,
     verified: bool,
+    expired_use: bool,
 }
 
 async fn check_post_lines(
@@ -1171,50 +1263,36 @@ async fn check_post_lines(
     let mut lot_ids: Vec<Uuid> = lines.iter().map(|l| l.lot_id).collect();
     lot_ids.sort_unstable();
     lot_ids.dedup();
-    let rows: Vec<(Uuid, Uuid, String, DateTime<Utc>, bool, bool)> =
-        sqlx::query_as(SELECT_LOTS_LOCKED.as_str())
-            .bind(&lot_ids)
-            .bind(vn_date(issue.at))
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(map_sqlx_error)?;
-    let lots: HashMap<Uuid, (LotStatus, DateTime<Utc>, bool, bool)> = rows
-        .into_iter()
-        .map(|(id, _, status, received_at, expired, retest_due)| {
-            Ok((
-                id,
-                (
-                    LotStatus::from_str(&status)?,
-                    received_at,
-                    expired,
-                    retest_due,
-                ),
-            ))
-        })
-        .collect::<Result<_, DomainError>>()?;
-
     let t = issue.issue_type;
+    let rows: Vec<LotState> = sqlx::query_as(SELECT_LOTS_LOCKED.as_str())
+        .bind(&lot_ids)
+        .bind(vn_date(issue.at))
+        .bind(t == IssueType::Sale)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    let lots: HashMap<Uuid, LotState> = rows.into_iter().map(|l| (l.id, l)).collect();
+    let relaxed = expired_use_allowed(conn, t).await?;
+
     let mut rejected = Vec::new();
     for line in lines {
         let Some(bin) = bins.get(&line.storage_bin_id) else {
             rejected.push((line.line_no, BinNotFound));
             continue;
         };
-        let Some((status, received_at, expired, retest_due)) = lots.get(&line.lot_id) else {
+        let Some(lot) = lots.get(&line.lot_id) else {
             rejected.push((line.line_no, LotNotFound));
             continue;
         };
         let problem = if bin.counting {
             Some(BinCounting)
-        } else if !t.allows_status(*status) {
-            Some(LotStatusNotAllowed(*status))
-        } else if *expired && t.rejects_expired() {
-            Some(LotExpired)
-        } else if *retest_due && t.rejects_retest_due() {
-            Some(LotRetestDue)
+        } else if let Some(p) = lot.problem(t, relaxed)? {
+            Some(p)
+        } else if relaxed && lot.needs_expired_use()? && !line.expired_use {
+            Some(ExpiredUseNotApproved)
         } else if t.required_bin_type().is_some_and(|b| b != bin.bin_type) {
             Some(BinTypeNotAllowed)
-        } else if issue.at < *received_at {
+        } else if issue.at < lot.received_at {
             Some(BeforeLotReceived)
         } else {
             None
@@ -1676,7 +1754,8 @@ impl StockIssueRepo for PgStockIssueRepo {
             "SELECT id, line_no, lot_id, storage_bin_id, qty_base, \
              production_order_material_id AS material_id, sales_order_line_id, \
              weighed_by IS NOT NULL AS weighed, \
-             verified_by IS NOT NULL AS verified \
+             verified_by IS NOT NULL AS verified, \
+             expired_use_at IS NOT NULL AS expired_use \
              FROM stock_issue_lines WHERE issue_id = $1 ORDER BY line_no",
         )
         .bind(id)
@@ -1954,6 +2033,67 @@ impl StockIssueRepo for PgStockIssueRepo {
             "UPDATE stock_issue_lines SET verified_by = $2, verified_at = now() WHERE id = $1",
         )
         .bind(line_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+
+        let detail = refetch(&mut tx, issue_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(IssueWrite::Done(detail))
+    }
+
+    async fn allow_expired_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
+        reason: String,
+        actor: &str,
+    ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let locked = match lock_draft(&mut tx, issue_id).await? {
+            Ok(locked) => locked,
+            Err(w) => return Ok(retype(w)),
+        };
+        let line: Option<(i32, Uuid)> = sqlx::query_as(
+            "SELECT line_no, lot_id FROM stock_issue_lines WHERE id = $2 AND issue_id = $1",
+        )
+        .bind(issue_id)
+        .bind(line_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let Some((line_no, lot_id)) = line else {
+            return Ok(IssueWrite::LineNotFound);
+        };
+        let lot: LotState = sqlx::query_as(SELECT_LOTS_LOCKED.as_str())
+            .bind(vec![lot_id])
+            .bind(vn_date(locked.at))
+            .bind(false)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        let rejection = if !expired_use_allowed(&mut tx, locked.issue_type).await? {
+            Some(IssueLineRejection::ExpiredUseNotAllowed)
+        } else if let Some(p) = lot.problem(locked.issue_type, true)? {
+            Some(p)
+        } else if !lot.needs_expired_use()? {
+            Some(IssueLineRejection::ExpiredUseNotNeeded)
+        } else {
+            None
+        };
+        if let Some(r) = rejection {
+            return Ok(IssueWrite::LinesRejected(vec![(line_no, r)]));
+        }
+        sqlx::query(
+            "UPDATE stock_issue_lines gil SET expired_use_reason = $2, expired_use_by = $3, \
+             expired_use_at = now(), expired_use_expiry = COALESCE(l.expiry_date, vl.expiry_date) \
+             FROM lots l LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
+             WHERE gil.id = $1 AND l.id = gil.lot_id",
+        )
+        .bind(line_id)
+        .bind(&reason)
         .bind(user_id)
         .execute(&mut *tx)
         .await

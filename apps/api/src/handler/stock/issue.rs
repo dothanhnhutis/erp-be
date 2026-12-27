@@ -1,15 +1,15 @@
 use application::dto::{
     stock::CancelStockDocRequest,
     stock_issue::{
-        AddIssueLinesRequest, CreateStockIssueRequest, IssueLineRequest, PickSuggestionRequest,
-        StockIssueListQuery, UpdateIssueLineRequest, UpdateStockIssueRequest,
-        WeighIssueLineRequest,
+        AddIssueLinesRequest, AllowExpiredLineRequest, CreateStockIssueRequest, IssueLineRequest,
+        PickSuggestionRequest, StockIssueListQuery, UpdateIssueLineRequest,
+        UpdateStockIssueRequest, WeighIssueLineRequest,
     },
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{
-    StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate, StockIssueView,
-    StockIssueWeigh, StockView,
+    LotExpiredUse, StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate,
+    StockIssueView, StockIssueWeigh, StockView,
 };
 use uuid::Uuid;
 
@@ -162,6 +162,21 @@ pub async fn verify_stock_issue_line_handler(
         state
             .stock_issue_service
             .verify_line(granted, &actor, id, line_id)
+            .await?,
+    ))
+}
+
+pub async fn allow_expired_stock_issue_line_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<LotExpiredUse>,
+    ValidPath((id, line_id)): ValidPath<(Uuid, Uuid)>,
+    ValidatedBodyJson(body): ValidatedBodyJson<AllowExpiredLineRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .stock_issue_service
+            .allow_expired_line(granted, &actor, id, line_id, body)
             .await?,
     ))
 }

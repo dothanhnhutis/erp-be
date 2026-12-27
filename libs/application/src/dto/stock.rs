@@ -2,17 +2,19 @@ use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
         item::ItemType,
+        operation_mode::ReleaseBasis,
         stock::{
             BalanceRecord, CoaFile, LotBalance, LotDetail, LotRecord, LotReevaluation, LotStatus,
-            LotStatusEvent, LotSummary, MovementRecord, MovementType, PartialDate,
-            ReevaluationMethod, ReevaluationResult, StockBinRef, StockCard, StockCardEntry,
-            StockDocKind, StockDocRef, StockSummaryRow, StockTotals, VendorLotRecord, VendorLotRef,
+            LotStatusEvent, LotSummary, LotTest, LotTestStatus, MovementRecord, MovementType,
+            PartialDate, ReevaluationMethod, ReevaluationResult, StockBinRef, StockCard,
+            StockCardEntry, StockDocKind, StockDocRef, StockSummaryRow, StockTotals,
+            VendorLotRecord, VendorLotRef,
         },
         warehouse::BinType,
     },
     pagination::{PageRequest, SortKey, SortOrder},
     repositories::stock::{
-        BalanceFilter, BalanceSort, LotFilter, LotSort, MovementFilter, StockScope,
+        BalanceFilter, BalanceSort, LotFilter, LotPending, LotSort, MovementFilter, StockScope,
         StockSummaryFilter, VendorLotFilter, VendorLotSort,
     },
 };
@@ -180,6 +182,7 @@ pub struct LotListQuery {
     pub has_stock: Option<bool>,
     pub bin_type: Option<BinType>,
     pub expired: Option<bool>,
+    pub pending: Option<LotPending>,
     pub sort: Option<SortParam<LotSort>>,
 }
 
@@ -194,6 +197,7 @@ impl LotListQuery {
                 has_stock: self.has_stock,
                 bin_type: self.bin_type,
                 expired: self.expired,
+                pending: self.pending,
                 sort: sort_keys(
                     self.sort,
                     SortKey::new(LotSort::ReceivedAt, SortOrder::Desc),
@@ -286,6 +290,19 @@ pub struct ReevaluateLotRequest {
     #[serde(default, deserialize_with = "comma_separated_uuids")]
     #[validate(length(max = 50, message = "Áp chung tối đa 50 lô mỗi lần đánh giá lại"))]
     pub also_lot_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLotTestRequest {
+    pub result: ReevaluationResult,
+    #[validate(length(max = 255, message = "Tên đơn vị kiểm nghiệm tối đa 255 ký tự"))]
+    pub lab_name: Option<String>,
+    #[validate(length(max = 100, message = "Số phiếu kết quả tối đa 100 ký tự"))]
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    #[validate(length(max = 1000, message = "Ghi chú tối đa 1000 ký tự"))]
+    pub notes: Option<String>,
 }
 
 fn comma_separated_uuids<'de, D>(d: D) -> Result<Vec<Uuid>, D::Error>
@@ -655,6 +672,11 @@ pub struct LotResponse {
     pub market_lot_code: Option<String>,
     pub qty_base: Decimal,
     pub source: Option<StockDocResponse>,
+    pub release_basis: Option<ReleaseBasis>,
+    pub missing_coa: bool,
+    pub test_status: Option<LotTestStatus>,
+    pub open_expired_input: bool,
+    pub sale_blocked: bool,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -685,6 +707,11 @@ impl From<LotRecord> for LotResponse {
             market_lot_code: l.market_lot_code,
             qty_base: l.qty_base.normalize(),
             source: l.source.map(Into::into),
+            release_basis: l.release_basis,
+            missing_coa: l.missing_coa,
+            test_status: l.test_status,
+            open_expired_input: l.open_expired_input,
+            sale_blocked: l.sale_blocked,
             created_at: l.created_at,
             updated_at: l.updated_at,
         }
@@ -742,6 +769,7 @@ pub struct LotDetailResponse {
     pub balances: Vec<LotBalanceResponse>,
     pub qc_events: Vec<LotStatusEventResponse>,
     pub reevaluations: Vec<LotReevaluationResponse>,
+    pub tests: Vec<LotTestResponse>,
 }
 
 impl From<LotDetail> for LotDetailResponse {
@@ -751,6 +779,37 @@ impl From<LotDetail> for LotDetailResponse {
             balances: d.balances.into_iter().map(Into::into).collect(),
             qc_events: d.qc_events.into_iter().map(Into::into).collect(),
             reevaluations: d.reevaluations.into_iter().map(Into::into).collect(),
+            tests: d.tests.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LotTestResponse {
+    pub id: Uuid,
+    pub result: ReevaluationResult,
+    pub lab_name: Option<String>,
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    pub file: CoaResponse,
+    pub notes: Option<String>,
+    pub created_by: UserRefResponse,
+    #[serde(serialize_with = "serialize_dt_to_3millis")]
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<LotTest> for LotTestResponse {
+    fn from(t: LotTest) -> Self {
+        Self {
+            id: t.id,
+            result: t.result,
+            lab_name: t.lab_name,
+            report_no: t.report_no,
+            tested_on: t.tested_on,
+            file: t.file.into(),
+            notes: t.notes,
+            created_by: t.created_by.into(),
+            created_at: t.created_at,
         }
     }
 }

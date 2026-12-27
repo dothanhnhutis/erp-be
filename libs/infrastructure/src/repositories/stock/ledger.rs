@@ -148,13 +148,14 @@ pub(crate) struct NewLot<'a> {
 const INSERT_LOT: &str = r#"
     INSERT INTO lots (lot_code, item_id, vendor_lot_id, status, unit_cost_vnd, received_at,
                       released_at, released_by, rejected_at, rejected_by, qc_notes,
-                      mfg_date, expiry_date, production_order_id)
+                      mfg_date, expiry_date, production_order_id, release_basis)
     VALUES ($1, $2, $3, $4::VARCHAR, $5, $6,
             CASE WHEN $4::VARCHAR = 'RELEASED' THEN now() END,
             CASE WHEN $4::VARCHAR = 'RELEASED' THEN $7::UUID END,
             CASE WHEN $4::VARCHAR = 'REJECTED' THEN now() END,
             CASE WHEN $4::VARCHAR = 'REJECTED' THEN $7::UUID END,
-            $8, $9, $10, $11)
+            $8, $9, $10, $11,
+            CASE WHEN $4::VARCHAR = 'RELEASED' THEN 'WAREHOUSE' END)
     RETURNING id
 "#;
 

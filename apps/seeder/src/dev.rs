@@ -603,7 +603,8 @@ pub fn guard(env: AppEnv, db_url: &str, force: bool) -> Result<()> {
 pub async fn reset(pool: &PgPool) -> Result<()> {
     sqlx::query(
         r#"
-        TRUNCATE document_events, notification_recipients, notifications, notification_preferences,
+        TRUNCATE operation_mode_changes, document_events, notification_recipients, notifications,
+                 notification_preferences,
                  inventory_period_balances, inventory_period_events, inventory_periods,
                  stock_balances, inventory_movements, stock_reservations,
                  customer_return_lines, customer_returns,
@@ -614,7 +615,7 @@ pub async fn reset(pool: &PgPool) -> Result<()> {
                  stock_opening_lines, stock_openings,
                  label_prints, packages,
                  vendor_payment_allocations, vendor_payments,
-                 goods_receipt_lines, goods_receipts, lot_status_events, lots, vendor_lots,
+                 goods_receipt_lines, goods_receipts, lot_tests, lot_status_events, lots, vendor_lots,
                  user_avatars, password_tokens, user_sessions, user_roles, role_grantable_roles,
                  role_permissions, files, users, roles, permissions, audit_logs,
                  storage_bins, warehouse_zones, locations,

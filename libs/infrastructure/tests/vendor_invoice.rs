@@ -889,6 +889,7 @@ async fn hard_rules_reject_lines_and_block_over_invoicing(pool: PgPool) {
                 package_count: None,
                 notes: None,
                 delivery_note_no: None,
+                check: domain::entities::goods_receipt::ReceiptCheck::default(),
             }],
             ..fx.gr_header(fx.v1)
         })
@@ -1106,6 +1107,7 @@ async fn invoicing_more_than_ordered_is_a_quantity_variance(pool: PgPool) {
                 package_count: None,
                 notes: None,
                 delivery_note_no: None,
+                check: domain::entities::goods_receipt::ReceiptCheck::default(),
             }],
             ..fx.gr_header(fx.v1)
         })

@@ -7,8 +7,11 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
-        item::ItemRef, purchase_order::UserRef, vendor::VendorRef, warehouse::BinType,
-        warehouse::ParentRef,
+        item::ItemRef,
+        operation_mode::ReleaseBasis,
+        purchase_order::UserRef,
+        vendor::VendorRef,
+        warehouse::{BinType, ParentRef},
     },
     errors::DomainError,
 };
@@ -260,6 +263,38 @@ impl std::str::FromStr for ReevaluationResult {
             _ => Err(DomainError::InvalidReevaluation(s.to_owned())),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LotTestStatus {
+    Pending,
+    Pass,
+    Fail,
+}
+
+impl LotTestStatus {
+    pub fn of(needs_test: bool, latest: Option<ReevaluationResult>) -> Option<Self> {
+        match latest {
+            Some(ReevaluationResult::Pass) => Some(LotTestStatus::Pass),
+            Some(ReevaluationResult::Fail) => Some(LotTestStatus::Fail),
+            None => needs_test.then_some(LotTestStatus::Pending),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotTest {
+    pub id: Uuid,
+    pub lot_id: Uuid,
+    pub result: ReevaluationResult,
+    pub lab_name: Option<String>,
+    pub report_no: Option<String>,
+    pub tested_on: NaiveDate,
+    pub file: CoaFile,
+    pub notes: Option<String>,
+    pub created_by: UserRef,
+    pub created_at: DateTime<Utc>,
 }
 
 pub fn reevaluation_allowed(status: LotStatus, expired: bool) -> bool {
@@ -531,6 +566,11 @@ pub struct LotRecord {
     pub market_lot_code: Option<String>,
     pub qty_base: Decimal,
     pub source: Option<StockDocRef>,
+    pub release_basis: Option<ReleaseBasis>,
+    pub missing_coa: bool,
+    pub test_status: Option<LotTestStatus>,
+    pub open_expired_input: bool,
+    pub sale_blocked: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -549,6 +589,7 @@ pub struct LotDetail {
     pub balances: Vec<LotBalance>,
     pub qc_events: Vec<LotStatusEvent>,
     pub reevaluations: Vec<LotReevaluation>,
+    pub tests: Vec<LotTest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

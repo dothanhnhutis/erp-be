@@ -4,7 +4,8 @@ use domain::{
         delivery::{DeliveryBrief, DeliveryStatus},
         stock::StockDocStatus,
         stock_issue::{
-            IssueType, PickedLot, StockIssueDetail, StockIssueLineRecord, StockIssueRecord,
+            ExpiredUse, IssueType, PickedLot, StockIssueDetail, StockIssueLineRecord,
+            StockIssueRecord,
         },
     },
     pagination::{PageRequest, SortKey, SortOrder},
@@ -156,6 +157,13 @@ pub struct WeighIssueLineRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+pub struct AllowExpiredLineRequest {
+    #[validate(length(max = 500, message = "Lý do tối đa 500 ký tự"))]
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct PickSuggestionRequest {
     pub issue_type: IssueType,
     pub production_order_id: Option<Uuid>,
@@ -245,6 +253,26 @@ impl From<StockIssueRecord> for StockIssueResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ExpiredUseResponse {
+    pub reason: String,
+    pub expiry_date: Option<NaiveDate>,
+    pub allowed_by: UserRefResponse,
+    #[serde(serialize_with = "serialize_dt_to_3millis")]
+    pub allowed_at: DateTime<Utc>,
+}
+
+impl From<ExpiredUse> for ExpiredUseResponse {
+    fn from(e: ExpiredUse) -> Self {
+        Self {
+            reason: e.reason,
+            expiry_date: e.expiry_date,
+            allowed_by: e.allowed_by.into(),
+            allowed_at: e.allowed_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct StockIssueLineResponse {
     pub id: Uuid,
     pub line_no: i32,
@@ -266,6 +294,8 @@ pub struct StockIssueLineResponse {
     pub verified_by: Option<UserRefResponse>,
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub verified_at: Option<DateTime<Utc>>,
+    pub expired_use: Option<ExpiredUseResponse>,
+    pub needs_expired_use: bool,
     pub notes: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -294,6 +324,8 @@ impl From<StockIssueLineRecord> for StockIssueLineResponse {
             weighed_at: r.weighed_at,
             verified_by: r.verified_by.map(Into::into),
             verified_at: r.verified_at,
+            expired_use: r.expired_use.map(Into::into),
+            needs_expired_use: r.needs_expired_use,
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,

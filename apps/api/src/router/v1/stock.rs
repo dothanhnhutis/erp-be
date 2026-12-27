@@ -31,19 +31,21 @@ use crate::{
             delivery::{confirm_delivery_handler, delivery_note_handler, public_delivery_handler},
             issue::{
                 add_stock_issue_line_handler, add_stock_issue_lines_handler,
-                cancel_stock_issue_handler, create_stock_issue_handler, delete_stock_issue_handler,
+                allow_expired_stock_issue_line_handler, cancel_stock_issue_handler,
+                create_stock_issue_handler, delete_stock_issue_handler,
                 delete_stock_issue_line_handler, get_stock_issue_handler,
                 list_stock_issues_handler, pick_suggestions_handler, post_stock_issue_handler,
                 update_stock_issue_handler, update_stock_issue_line_handler,
                 verify_stock_issue_line_handler, weigh_stock_issue_line_handler,
             },
             lot::{
-                download_reevaluation_file_handler, get_lot_handler, get_market_lot_handler,
-                hold_lot_handler, list_lots_handler, list_market_lots_handler,
-                lot_movements_handler, recall_lot_handler, recall_market_lot_handler,
-                reevaluate_lot_handler, reject_lot_handler, release_lot_handler,
-                retest_lot_handler, set_lot_dates_handler, set_lot_market_lot_code_handler,
-                set_lot_retest_date_handler, trace_lot_handler, update_lot_handler,
+                download_lot_test_file_handler, download_reevaluation_file_handler,
+                get_lot_handler, get_market_lot_handler, hold_lot_handler, list_lots_handler,
+                list_market_lots_handler, lot_movements_handler, recall_lot_handler,
+                recall_market_lot_handler, record_lot_test_handler, reevaluate_lot_handler,
+                reject_lot_handler, release_lot_handler, retest_lot_handler, set_lot_dates_handler,
+                set_lot_market_lot_code_handler, set_lot_retest_date_handler, trace_lot_handler,
+                update_lot_handler,
             },
             material_receipt::{
                 get_report_signers_handler, material_receipts_docx_handler,
@@ -139,11 +141,21 @@ where
             "/{id}/reevaluations",
             post(reevaluate_lot_handler)
                 .layer(DefaultBodyLimit::max(MAX_COA_BYTES + MULTIPART_OVERHEAD))
-                .layer(upload_limit),
+                .layer(upload_limit.clone()),
         )
         .route(
             "/{id}/reevaluations/{reevaluation_id}/file",
             get(download_reevaluation_file_handler),
+        )
+        .route(
+            "/{id}/tests",
+            post(record_lot_test_handler)
+                .layer(DefaultBodyLimit::max(MAX_COA_BYTES + MULTIPART_OVERHEAD))
+                .layer(upload_limit),
+        )
+        .route(
+            "/{id}/tests/{test_id}/file",
+            get(download_lot_test_file_handler),
         )
         .route("/{id}/dates", put(set_lot_dates_handler))
         .route(
@@ -317,6 +329,10 @@ where
         .route(
             "/{id}/lines/{line_id}/verify",
             post(verify_stock_issue_line_handler),
+        )
+        .route(
+            "/{id}/lines/{line_id}/allow-expired",
+            post(allow_expired_stock_issue_line_handler),
         )
         .route("/{id}/post", post(post_stock_issue_handler))
         .route("/{id}/cancel", post(cancel_stock_issue_handler))

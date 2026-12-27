@@ -13,6 +13,7 @@ pub mod item_price;
 pub mod lot_cost;
 pub mod material_receipt;
 pub mod notification;
+pub mod operation_mode;
 pub mod package;
 pub mod payable;
 pub mod production;

@@ -44,16 +44,75 @@ impl std::str::FromStr for GrSourceType {
     }
 }
 
-pub fn receipt_lot_status(requires_qc: bool) -> LotStatus {
-    if requires_qc {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReceiptCheckMethod {
+    Label,
+    CoaPaper,
+    CoaEmail,
+}
+
+impl ReceiptCheckMethod {
+    pub const ALL: [ReceiptCheckMethod; 3] = [
+        ReceiptCheckMethod::Label,
+        ReceiptCheckMethod::CoaPaper,
+        ReceiptCheckMethod::CoaEmail,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReceiptCheckMethod::Label => "LABEL",
+            ReceiptCheckMethod::CoaPaper => "COA_PAPER",
+            ReceiptCheckMethod::CoaEmail => "COA_EMAIL",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReceiptCheckMethod::Label => "nhãn phụ",
+            ReceiptCheckMethod::CoaPaper => "COA giấy",
+            ReceiptCheckMethod::CoaEmail => "COA qua mail",
+        }
+    }
+}
+
+impl std::str::FromStr for ReceiptCheckMethod {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        ReceiptCheckMethod::ALL
+            .into_iter()
+            .find(|m| m.as_str() == s)
+            .ok_or_else(|| DomainError::InvalidReceiptCheck(s.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptCheck {
+    pub method: Option<ReceiptCheckMethod>,
+    pub matched: bool,
+    pub notes: Option<String>,
+}
+
+impl Default for ReceiptCheck {
+    fn default() -> Self {
+        Self {
+            method: None,
+            matched: true,
+            notes: None,
+        }
+    }
+}
+
+pub fn receipt_lot_status(quarantine: bool) -> LotStatus {
+    if quarantine {
         LotStatus::Quarantine
     } else {
         LotStatus::Released
     }
 }
 
-pub fn receipt_bin_allowed(requires_qc: bool, bin_type: BinType) -> bool {
-    opening_bin_allowed(receipt_lot_status(requires_qc), bin_type)
+pub fn receipt_bin_allowed(quarantine: bool, bin_type: BinType) -> bool {
+    opening_bin_allowed(receipt_lot_status(quarantine), bin_type)
 }
 
 pub fn allocate_extra_cost(extra: Decimal, lines: &[(Decimal, Decimal)]) -> Vec<Decimal> {
@@ -164,6 +223,7 @@ pub struct GoodsReceiptLineRecord {
     pub exchange_rate: Decimal,
     pub package_count: Option<i32>,
     pub lot: Option<ReceivedLot>,
+    pub check: ReceiptCheck,
     pub delivery_note_no: Option<String>,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,

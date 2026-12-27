@@ -184,6 +184,8 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidNotificationEntity(m)
             | DomainError::InvalidPackageStatus(m)
             | DomainError::InvalidIssueType(m)
+            | DomainError::InvalidOperationMode(m)
+            | DomainError::InvalidReceiptCheck(m)
             | DomainError::InvalidAdjustmentReason(m)
             | DomainError::InvalidCountStatus(m)
             | DomainError::InvalidPeriodMonth(m)

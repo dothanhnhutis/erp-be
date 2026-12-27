@@ -457,6 +457,7 @@ impl Fx {
             has_stock: None,
             bin_type: None,
             expired: None,
+            pending: None,
             sort: vec![SortKey::new(LotSort::ReceivedAt, SortOrder::Desc)],
         }
     }

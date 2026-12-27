@@ -510,6 +510,7 @@ mod tests {
             planned_end: day,
             status: ProductionOrderStatus::Completed,
             notes: None,
+            used_expired_lots: Vec::new(),
             produced_qty_base: Some(Decimal::ONE),
             created_by: user,
             released_by: None,

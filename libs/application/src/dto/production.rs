@@ -550,6 +550,7 @@ pub struct ProductionOrderResponse {
     #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
+    pub used_expired_lots: Vec<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -587,6 +588,7 @@ impl From<ProductionOrderRecord> for ProductionOrderResponse {
             cancelled_by: r.cancelled_by.map(Into::into),
             cancelled_at: r.cancelled_at,
             cancel_reason: r.cancel_reason,
+            used_expired_lots: r.used_expired_lots,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }

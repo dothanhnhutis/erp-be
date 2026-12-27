@@ -9,13 +9,16 @@ use domain::{
         currency::Currency,
         goods_receipt::{
             GoodsReceiptDetail, GoodsReceiptLineRecord, GoodsReceiptRecord, GrSourceType,
-            PoLineRef, ReceivedLot, allocate_extra_cost, receipt_bin_allowed, receipt_lot_status,
+            PoLineRef, ReceiptCheck, ReceiptCheckMethod, ReceivedLot, allocate_extra_cost,
+            receipt_bin_allowed, receipt_lot_status,
         },
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
+        operation_mode::OperationMode,
         package::split_packages,
         purchase_order::{PoStatus, UserRef},
         stock::{CoaFile, LotStatus, MovementType, StockDocStatus},
+        warehouse::BinType,
     },
     errors::DomainError,
     outbox::CreateNotificationJob,
@@ -61,7 +64,7 @@ use crate::{
         item::{ResolvedUnit, UnitRejection, resolve_unit},
         item_file::retire_document_files,
     },
-    repositories::notification,
+    repositories::{notification, operation_mode::operation_mode},
 };
 
 const DOC_TYPE: &str = "GR";
@@ -129,6 +132,7 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
          gl.conversion_factor, gl.received_qty, gl.received_qty_base, gl.invoice_qty, \
          gl.invoice_qty_base, gl.unit_cost, gl.exchange_rate, \
          gl.line_amount, gl.allocated_cost, gl.package_count, gl.notes, gl.delivery_note_no, \
+         gl.check_method, gl.check_matched, gl.check_notes, \
          gl.created_at, \
          gl.updated_at, i.requires_qc, \
          pol.id AS po_line_id, pol.po_id, po.po_number, pol.line_no AS po_line_no, \
@@ -161,8 +165,8 @@ const INSERT_LINE: &str = r#"
     INSERT INTO goods_receipt_lines
         (gr_id, line_no, po_line_id, item_id, uom_id, uom_code, uom_name, conversion_factor,
          received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, invoice_qty,
-         delivery_note_no, exchange_rate)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+         delivery_note_no, check_method, check_matched, check_notes, exchange_rate)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
         COALESCE(
             (SELECT po.exchange_rate FROM purchase_order_lines pol
              JOIN purchase_orders po ON po.id = pol.po_id WHERE pol.id = $3),
@@ -173,7 +177,8 @@ const UPDATE_LINE: &str = r#"
     UPDATE goods_receipt_lines
     SET uom_id = $3, uom_code = $4, uom_name = $5, conversion_factor = $6, received_qty = $7,
         storage_bin_id = $8, vendor_lot_id = $9, unit_cost = $10, package_count = $11, notes = $12,
-        invoice_qty = $13, delivery_note_no = $14
+        invoice_qty = $13, delivery_note_no = $14, check_method = $15, check_matched = $16,
+        check_notes = $17
     WHERE id = $2 AND gr_id = $1
 "#;
 
@@ -380,6 +385,9 @@ struct LineRow {
     package_count: Option<i32>,
     notes: Option<String>,
     delivery_note_no: Option<String>,
+    check_method: Option<String>,
+    check_matched: bool,
+    check_notes: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     requires_qc: bool,
@@ -412,6 +420,21 @@ struct LineRow {
     item: ItemCols,
     #[sqlx(flatten)]
     bin: BinCols,
+}
+
+fn receipt_check(
+    method: Option<String>,
+    matched: bool,
+    notes: Option<String>,
+) -> Result<ReceiptCheck, DomainError> {
+    Ok(ReceiptCheck {
+        method: method
+            .as_deref()
+            .map(ReceiptCheckMethod::from_str)
+            .transpose()?,
+        matched,
+        notes,
+    })
 }
 
 impl TryFrom<LineRow> for GoodsReceiptLineRecord {
@@ -498,6 +521,7 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
             exchange_rate: r.exchange_rate,
             package_count: r.package_count,
             lot,
+            check: receipt_check(r.check_method, r.check_matched, r.check_notes)?,
             delivery_note_no: r.delivery_note_no,
             notes: r.notes,
             created_at: r.created_at,
@@ -703,6 +727,8 @@ struct LineInput {
     vendor_lot_id: Option<Uuid>,
     po_line_id: Option<Uuid>,
     qty_base: Decimal,
+    checked: bool,
+    matched: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -728,7 +754,8 @@ struct Scope {
 
 struct LineChecks {
     rejected: Vec<(i32, GrLineRejection)>,
-    requires_qc: HashMap<Uuid, bool>,
+    quarantine: HashMap<i32, bool>,
+    mode: OperationMode,
     po_ids: Vec<Uuid>,
 }
 
@@ -776,6 +803,7 @@ async fn check_lines(
     over_receipt_pct: Decimal,
     lines: &[LineInput],
 ) -> Result<LineChecks, RepoError> {
+    let mode = operation_mode(conn).await?;
     let mut po_line_ids: Vec<Uuid> = lines.iter().filter_map(|l| l.po_line_id).collect();
     po_line_ids.sort_unstable();
     po_line_ids.dedup();
@@ -785,9 +813,9 @@ async fn check_lines(
     item_ids.sort_unstable();
     item_ids.dedup();
     #[allow(clippy::type_complexity)]
-    let items: HashMap<Uuid, (bool, bool, String, bool, bool)> = sqlx::query_as(
+    let items: HashMap<Uuid, (bool, bool, String, bool, bool, bool)> = sqlx::query_as(
         "SELECT i.id, i.is_active, i.is_stock_tracked, i.item_type, i.requires_qc, \
-         $2::UUID IS NULL OR EXISTS (SELECT 1 FROM vendor_items vi \
+         i.is_lot_managed, $2::UUID IS NULL OR EXISTS (SELECT 1 FROM vendor_items vi \
                                      WHERE vi.vendor_id = $2 AND vi.item_id = i.id) \
          FROM items i WHERE i.id = ANY($1) ORDER BY i.id FOR SHARE OF i",
     )
@@ -798,9 +826,15 @@ async fn check_lines(
     .map_err(map_sqlx_error)?
     .into_iter()
     .map(
-        |(id, active, tracked, t, qc, supplied): (Uuid, bool, bool, String, bool, bool)| {
-            (id, (active, tracked, t, qc, supplied))
-        },
+        |(id, active, tracked, t, qc, managed, supplied): (
+            Uuid,
+            bool,
+            bool,
+            String,
+            bool,
+            bool,
+            bool,
+        )| { (id, (active, tracked, t, qc, managed, supplied)) },
     )
     .collect();
 
@@ -868,7 +902,7 @@ async fn check_lines(
         .collect();
 
     let mut rejected = Vec::new();
-    let mut requires_qc = HashMap::new();
+    let mut quarantine = HashMap::new();
     for line in lines {
         let reject = |r: GrLineRejection| Some((line.line_no, r));
         let po_problem = match (header.source_type, line.po_line_id) {
@@ -903,11 +937,13 @@ async fn check_lines(
                 None => reject(GrLineRejection::ItemNotFound),
                 Some((false, ..)) => reject(GrLineRejection::ItemInactive),
                 Some((true, false, ..)) => reject(GrLineRejection::ItemUntracked),
-                Some((_, _, _, _, false)) if line.po_line_id.is_none() => {
+                Some((.., false)) if line.po_line_id.is_none() => {
                     reject(GrLineRejection::ItemNotSupplied)
                 }
-                Some((_, _, item_type, qc, _)) => {
-                    requires_qc.insert(line.item_id, *qc);
+                Some((_, _, item_type, qc, managed, _)) => {
+                    let hold = mode.needs_quarantine(*qc, line.matched);
+                    quarantine.insert(line.line_no, hold);
+                    let must_check = scope.posting && mode == OperationMode::Basic && *managed;
                     let zone_type = ItemType::from_str(item_type)?.zone_type();
                     match bins.get(&line.bin_id) {
                         None => reject(GrLineRejection::BinNotFound),
@@ -915,8 +951,12 @@ async fn check_lines(
                         Some(b) if b.zone_type != zone_type => {
                             reject(GrLineRejection::BinZoneMismatch)
                         }
-                        Some(b) if !receipt_bin_allowed(*qc, b.bin_type) => {
-                            reject(GrLineRejection::BinTypeMismatch { requires_qc: *qc })
+                        _ if must_check && line.vendor_lot_id.is_none() => {
+                            reject(GrLineRejection::VendorLotRequired)
+                        }
+                        _ if must_check && !line.checked => reject(GrLineRejection::CheckRequired),
+                        Some(b) if !receipt_bin_allowed(hold, b.bin_type) => {
+                            reject(GrLineRejection::BinTypeMismatch { requires_qc: hold })
                         }
                         Some(b) if scope.posting && b.counting => {
                             reject(GrLineRejection::BinCounting)
@@ -956,7 +996,8 @@ async fn check_lines(
     po_ids.dedup();
     Ok(LineChecks {
         rejected,
-        requires_qc,
+        quarantine,
+        mode,
         po_ids,
     })
 }
@@ -975,6 +1016,7 @@ struct Draft {
     package_count: Option<i32>,
     notes: Option<String>,
     delivery_note_no: Option<String>,
+    check: ReceiptCheck,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1051,6 +1093,7 @@ async fn to_drafts(
             package_count: line.package_count,
             notes: line.notes,
             delivery_note_no: line.delivery_note_no,
+            check: line.check,
         });
     }
     Ok((drafts, rejected))
@@ -1194,6 +1237,8 @@ async fn vet(
                 .unit
                 .as_ref()
                 .map_or(Decimal::ZERO, |u| d.invoice_qty * u.factor),
+            checked: d.check.method.is_some(),
+            matched: d.check.matched,
         })
         .collect();
     let mut rejected = check_lines(conn, header, scope, over_receipt_pct, &inputs)
@@ -1267,6 +1312,9 @@ async fn insert_draft(conn: &mut PgConnection, gr_id: Uuid, d: &Draft) -> Result
         .bind(d.notes.as_deref())
         .bind(d.invoice_qty)
         .bind(d.delivery_note_no.as_deref())
+        .bind(d.check.method.map(ReceiptCheckMethod::as_str))
+        .bind(d.check.matched)
+        .bind(d.check.notes.as_deref())
         .execute(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
@@ -1366,22 +1414,27 @@ async fn prefill(
         return Ok(Err(GrWrite::NothingToReceive));
     }
 
-    let temporary: Vec<(String, Uuid)> = sqlx::query_as(
+    let bin_type = match operation_mode(conn).await? {
+        OperationMode::Basic => BinType::Preservation,
+        OperationMode::Gmp => BinType::Temporary,
+    };
+    let receiving: Vec<(String, Uuid)> = sqlx::query_as(
         "SELECT z.zone_type, sb.id \
          FROM storage_bins sb \
          JOIN warehouse_zones z ON z.id = sb.zone_id \
          JOIN locations lo ON lo.id = z.location_id \
-         WHERE z.location_id = $1 AND sb.bin_type = 'TEMPORARY' \
+         WHERE z.location_id = $1 AND sb.bin_type = $2 \
            AND sb.is_active AND z.is_active AND lo.is_active \
          ORDER BY z.zone_type, z.code, sb.code",
     )
     .bind(p.location_id)
+    .bind(bin_type.as_str())
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
     let mut chosen: HashMap<String, Uuid> = HashMap::new();
     for id in &p.receiving_bin_ids {
-        let Some((zone, _)) = temporary.iter().find(|(_, b)| b == id) else {
+        let Some((zone, _)) = receiving.iter().find(|(_, b)| b == id) else {
             return Ok(Err(GrWrite::ReceivingBinInvalid));
         };
         if chosen.insert(zone.clone(), *id).is_some() {
@@ -1389,7 +1442,7 @@ async fn prefill(
         }
     }
     let mut bins = chosen;
-    for (zone, id) in temporary {
+    for (zone, id) in receiving {
         bins.entry(zone).or_insert(id);
     }
 
@@ -1415,6 +1468,7 @@ async fn prefill(
                     package_count: None,
                     notes: None,
                     delivery_note_no: None,
+                    check: ReceiptCheck::default(),
                 });
                 out.labels.push((l.po_number, l.line_no));
             }
@@ -1424,6 +1478,28 @@ async fn prefill(
         return Ok(Err(GrWrite::PrefillRejected(no_bin)));
     }
     Ok(Ok(out))
+}
+
+#[derive(sqlx::FromRow)]
+struct EditLine {
+    line_no: i32,
+    po_line_id: Option<Uuid>,
+    item_id: Uuid,
+    uom_id: Uuid,
+    uom_code: String,
+    uom_name: String,
+    conversion_factor: Decimal,
+    received_qty: Decimal,
+    storage_bin_id: Uuid,
+    vendor_lot_id: Option<Uuid>,
+    unit_cost: Decimal,
+    package_count: Option<i32>,
+    notes: Option<String>,
+    invoice_qty: Decimal,
+    delivery_note_no: Option<String>,
+    check_method: Option<String>,
+    check_matched: bool,
+    check_notes: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1438,6 +1514,9 @@ struct PostLine {
     invoice_qty_base: Decimal,
     line_amount: Decimal,
     package_count: Option<i32>,
+    check_method: Option<String>,
+    check_matched: bool,
+    check_notes: Option<String>,
 }
 
 async fn apply_to_orders(
@@ -1461,6 +1540,34 @@ async fn apply_to_orders(
         .await
         .map_err(map_sqlx_error)?;
     Ok(())
+}
+
+fn accept_notes(
+    mode: OperationMode,
+    number: &str,
+    line: &PostLine,
+    quarantine: bool,
+) -> Result<Option<String>, DomainError> {
+    let method = line
+        .check_method
+        .as_deref()
+        .map(ReceiptCheckMethod::from_str)
+        .transpose()?
+        .map_or("chưa ghi cách đối chiếu", ReceiptCheckMethod::label);
+    let notes = line.check_notes.as_deref().unwrap_or_default();
+    Ok(if !line.check_matched {
+        Some(format!(
+            "Giữ lại: đối chiếu {method} không khớp ({notes}), phiếu nhập {number}"
+        ))
+    } else if quarantine {
+        None
+    } else if mode == OperationMode::Basic {
+        Some(format!(
+            "Kho tiếp nhận, đối chiếu {method}, phiếu nhập {number}"
+        ))
+    } else {
+        Some(format!("Hàng không cần kiểm nhập, phiếu nhập {number}"))
+    })
 }
 
 fn change<T>(value: &Option<Option<T>>) -> (bool, Option<&T>) {
@@ -1778,81 +1885,52 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         if locked.status != StockDocStatus::Draft {
             return Ok(GrWrite::WrongStatus(locked.status));
         }
-        #[allow(clippy::type_complexity)]
-        let current: Option<(
-            i32,
-            Option<Uuid>,
-            Uuid,
-            Uuid,
-            String,
-            String,
-            Decimal,
-            Decimal,
-            Uuid,
-            Option<Uuid>,
-            Decimal,
-            Option<i32>,
-            Option<String>,
-            Decimal,
-            Option<String>,
-        )> = sqlx::query_as(
+        let current: Option<EditLine> = sqlx::query_as(
             "SELECT line_no, po_line_id, item_id, uom_id, uom_code, uom_name, conversion_factor, \
              received_qty, storage_bin_id, vendor_lot_id, unit_cost, package_count, notes, \
-             invoice_qty, delivery_note_no FROM goods_receipt_lines WHERE id = $2 AND gr_id = $1",
+             invoice_qty, delivery_note_no, check_method, check_matched, check_notes \
+             FROM goods_receipt_lines WHERE id = $2 AND gr_id = $1",
         )
         .bind(gr_id)
         .bind(line_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let Some((
-            line_no,
-            po_line_id,
-            item_id,
-            uom_id,
-            uom_code,
-            uom_name,
-            factor,
-            qty,
-            bin_id,
-            current_vendor_lot,
-            unit_cost,
-            package_count,
-            notes,
-            invoice_qty,
-            delivery_note_no,
-        )) = current
-        else {
+        let Some(line) = current else {
             return Ok(GrWrite::LineNotFound);
         };
-        let new_uom = patch.uom_id.filter(|u| *u != uom_id);
-        if new_uom.is_some() && po_line_id.is_some() {
+        let new_uom = patch.uom_id.filter(|u| *u != line.uom_id);
+        if new_uom.is_some() && line.po_line_id.is_some() {
             return Ok(GrWrite::LinesRejected(vec![(
-                line_no,
+                line.line_no,
                 GrLineRejection::UomFixedByPo,
             )]));
         }
         let mut drafts = [Draft {
-            line_no,
-            po_line_id,
-            item_id,
-            uom_id: new_uom.unwrap_or(uom_id),
+            line_no: line.line_no,
+            po_line_id: line.po_line_id,
+            item_id: line.item_id,
+            uom_id: new_uom.unwrap_or(line.uom_id),
             unit: new_uom.is_none().then_some(ResolvedUnit {
-                uom_code,
-                uom_name,
-                factor,
+                uom_code: line.uom_code,
+                uom_name: line.uom_name,
+                factor: line.conversion_factor,
             }),
-            received_qty: patch.received_qty.unwrap_or(qty),
-            invoice_qty: patch.invoice_qty.unwrap_or(invoice_qty),
-            bin_id: patch.storage_bin_id.unwrap_or(bin_id),
+            received_qty: patch.received_qty.unwrap_or(line.received_qty),
+            invoice_qty: patch.invoice_qty.unwrap_or(line.invoice_qty),
+            bin_id: patch.storage_bin_id.unwrap_or(line.storage_bin_id),
             vendor_lot: match patch.vendor_lot {
                 Some(v) => v,
-                None => current_vendor_lot.map(VendorLotInput::Existing),
+                None => line.vendor_lot_id.map(VendorLotInput::Existing),
             },
-            unit_cost: patch.unit_cost.unwrap_or(unit_cost),
-            package_count: patch.package_count.unwrap_or(package_count),
-            notes: patch.notes.unwrap_or(notes),
-            delivery_note_no: patch.delivery_note_no.unwrap_or(delivery_note_no),
+            unit_cost: patch.unit_cost.unwrap_or(line.unit_cost),
+            package_count: patch.package_count.unwrap_or(line.package_count),
+            notes: patch.notes.unwrap_or(line.notes),
+            delivery_note_no: patch.delivery_note_no.unwrap_or(line.delivery_note_no),
+            check: match patch.check {
+                Some(c) => c,
+                None => receipt_check(line.check_method, line.check_matched, line.check_notes)?,
+            },
         }];
         let scope = Scope {
             gr_id: Some(gr_id),
@@ -1890,6 +1968,9 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
             .bind(d.notes.as_deref())
             .bind(d.invoice_qty)
             .bind(d.delivery_note_no.as_deref())
+            .bind(d.check.method.map(ReceiptCheckMethod::as_str))
+            .bind(d.check.matched)
+            .bind(d.check.notes.as_deref())
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
@@ -1938,7 +2019,8 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         }
         let lines: Vec<PostLine> = sqlx::query_as(
             "SELECT id, line_no, po_line_id, item_id, storage_bin_id, vendor_lot_id, \
-             received_qty_base, invoice_qty_base, line_amount, package_count \
+             received_qty_base, invoice_qty_base, line_amount, package_count, \
+             check_method, check_matched, check_notes \
              FROM goods_receipt_lines \
              WHERE gr_id = $1 ORDER BY line_no",
         )
@@ -1962,6 +2044,8 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                 vendor_lot_id: l.vendor_lot_id,
                 po_line_id: l.po_line_id,
                 qty_base: l.invoice_qty_base,
+                checked: l.check_method.is_some(),
+                matched: l.check_matched,
             })
             .collect();
         let scope = Scope {
@@ -2014,18 +2098,18 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         .into_iter()
         .collect();
 
-        let qc_notes = format!("Hàng không cần kiểm nhập — phiếu nhập {}", locked.number);
         let created_note = format!("Phiếu nhập {}", locked.number);
         let mut moves = Vec::with_capacity(lines.len());
         let mut lot_ids = Vec::with_capacity(lines.len());
         let mut qc_pending = false;
         for line in &lines {
-            let qc = checks
-                .requires_qc
-                .get(&line.item_id)
+            let hold = checks
+                .quarantine
+                .get(&line.line_no)
                 .copied()
                 .unwrap_or(true);
-            let status = receipt_lot_status(qc);
+            let status = receipt_lot_status(hold);
+            let qc_notes = accept_notes(checks.mode, &locked.number, line, hold)?;
             qc_pending |= status == LotStatus::Quarantine;
             let unit_cost_vnd = costs
                 .get(&line.id)
@@ -2041,7 +2125,7 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
                     unit_cost_vnd,
                     received_at: locked.received_at,
                     qc_by: user_id,
-                    qc_notes: (status == LotStatus::Released).then_some(qc_notes.as_str()),
+                    qc_notes: qc_notes.as_deref(),
                     created_note: &created_note,
                     mfg_date: None,
                     expiry_date: None,
