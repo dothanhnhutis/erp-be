@@ -376,10 +376,10 @@ async fn list_filters_by_vendor_type_and_text(pool: PgPool) {
         .await;
     assert_eq!(text.len(), 1);
 
-    let tomorrow = chrono::Utc::now().date_naive() + chrono::Days::new(1);
+    let later = chrono::Utc::now().date_naive() + chrono::Days::new(2);
     let future = fx
         .list(ItemPriceFilter {
-            date_from: Some(tomorrow),
+            date_from: Some(later),
             priced_only: true,
             ..Default::default()
         })
