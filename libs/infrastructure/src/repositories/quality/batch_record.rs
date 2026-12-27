@@ -2,6 +2,7 @@ use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
     entities::{
+        operation_mode::OperationMode,
         production::{ProductionOrderStatus, ProductionType},
         quality::{
             DocStatus, QualityDoc,
@@ -43,6 +44,7 @@ use crate::{
     repositories::{
         catalog::count,
         document_event::fetch_events,
+        operation_mode::operation_mode,
         stock::{ITEM_COLUMNS, ItemCols},
     },
 };
@@ -487,6 +489,17 @@ async fn insert_step(
     Ok(())
 }
 
+async fn has_deviation(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool, RepoError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deviations d JOIN batch_records r ON r.order_id = d.order_id \
+         WHERE r.id = $1 AND d.status <> 'CANCELLED')",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(map_sqlx_error)
+}
+
 async fn draft_step(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -805,10 +818,14 @@ impl BatchRecordRepo for PgBatchRecordRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let missing = unfinished(
-            ProductionOrderStatus::from_str(&status)?,
-            &fetch_steps(&mut tx, id).await?,
-        );
+        let steps = fetch_steps(&mut tx, id).await?;
+        let mut missing = unfinished(ProductionOrderStatus::from_str(&status)?, &steps);
+        if operation_mode(&mut tx).await? == OperationMode::Gmp
+            && steps.iter().any(|s| s.passed == Some(false))
+            && !has_deviation(&mut tx, id).await?
+        {
+            missing.push("phiếu sai lệch của lệnh cho các bước không đạt".to_owned());
+        }
         if !missing.is_empty() {
             return Ok(Err(QualityRefusal::Incomplete(missing)));
         }

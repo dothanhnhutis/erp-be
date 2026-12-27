@@ -1,10 +1,14 @@
 pub mod batch_record;
+pub mod case;
+pub mod complaint;
+pub mod deviation;
 pub mod file;
 pub mod spec;
 pub mod test_report;
 
 use domain::{
     entities::quality::{QualityDoc, ReleaseCheckItem, ReleaseCheckKind, ReleaseCheckState},
+    permissions::codes,
     repositories::quality::{QualityRefusal, Refusable},
 };
 use uuid::Uuid;
@@ -28,6 +32,8 @@ pub const NO_CRITERIA: &str = "Tiêu chuẩn phải có ít nhất một chỉ t
 pub const SPEC_MISSING: &str =
     "Hàng của lô chưa có tiêu chuẩn đang dùng; lập và duyệt tiêu chuẩn trước";
 pub const LOT_NOT_FOUND: &str = "Không tìm thấy lô";
+pub const ITEM_NOT_FOUND: &str = "Không tìm thấy hàng hoá";
+pub const CUSTOMER_NOT_FOUND: &str = "Không tìm thấy khách hàng";
 pub const ORDER_NOT_FOUND: &str = "Không tìm thấy lệnh sản xuất";
 pub const BOM_LOCKED: &str =
     "Chỉ sửa được các bước sản xuất khi công thức còn nháp và chưa gửi duyệt";
@@ -79,6 +85,10 @@ pub fn release_item_message(item: ReleaseCheckItem) -> &'static str {
         }
         (ReleaseCheckKind::TestReport, _) => "chưa có phiếu kiểm nghiệm đạt đã duyệt",
         (ReleaseCheckKind::BatchRecord, _) => "hồ sơ lô sản xuất chưa được duyệt",
+        (ReleaseCheckKind::Deviation, ReleaseCheckState::Failed) => {
+            "phiếu sai lệch kết luận loại bỏ lô"
+        }
+        (ReleaseCheckKind::Deviation, _) => "còn phiếu sai lệch chưa đóng",
     }
 }
 
@@ -134,6 +144,8 @@ fn refusal(doc: QualityDoc, r: QualityRefusal) -> AppError {
             AppError::Validation(format!("Còn thiếu: {}", missing.join("; ")))
         }
         QualityRefusal::ReleaseBlocked(items) => release_blocked(&items),
+        QualityRefusal::ItemNotFound => AppError::NotFound(ITEM_NOT_FOUND.into()),
+        QualityRefusal::CustomerNotFound => AppError::NotFound(CUSTOMER_NOT_FOUND.into()),
         QualityRefusal::OrderNotFound => AppError::NotFound(ORDER_NOT_FOUND.into()),
         QualityRefusal::OrderWrongStatus(status) => AppError::Conflict(format!(
             "Không lập được {name} khi lệnh sản xuất ở trạng thái {}",
@@ -151,6 +163,12 @@ fn refusal(doc: QualityDoc, r: QualityRefusal) -> AppError {
         QualityRefusal::SelfCheck => AppError::Conflict(SELF_CHECK.into()),
         QualityRefusal::Participated => AppError::Conflict(PARTICIPATED.into()),
     }
+}
+
+pub(crate) fn may_write(actor: &Actor, doc: QualityDoc) -> bool {
+    actor.has(codes::LOT_QC)
+        || (matches!(doc, QualityDoc::BatchRecord | QualityDoc::Deviation)
+            && actor.has(codes::PRODUCTION_ORDER_UPDATE))
 }
 
 pub(crate) fn require_user(actor: &Actor) -> Result<Uuid, AppError> {
@@ -195,6 +213,17 @@ mod tests {
             }])),
             "Chưa đủ điều kiện duyệt lô theo GMP: chưa có phiếu kiểm nghiệm đạt đã duyệt"
         );
+    }
+
+    #[test]
+    fn production_staff_may_only_write_batch_records_and_deviations() {
+        let maker = Actor::user(Uuid::nil(), [codes::PRODUCTION_ORDER_UPDATE.to_owned()]);
+        assert!(may_write(&maker, QualityDoc::BatchRecord));
+        assert!(may_write(&maker, QualityDoc::Deviation));
+        assert!(!may_write(&maker, QualityDoc::Complaint));
+        assert!(!may_write(&maker, QualityDoc::ItemSpec));
+        let qc = Actor::user(Uuid::nil(), [codes::LOT_QC.to_owned()]);
+        assert!(QualityDoc::ALL.iter().all(|d| may_write(&qc, *d)));
     }
 
     #[test]

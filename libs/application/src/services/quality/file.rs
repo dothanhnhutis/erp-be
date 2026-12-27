@@ -1,12 +1,12 @@
 use domain::{
     entities::quality::QualityDoc,
-    permissions::{StockView, codes},
+    permissions::StockView,
     repositories::{quality::file::QualityFileRepo, stock::NewCoaFile},
     storage::ObjectStorage,
 };
 use uuid::Uuid;
 
-use super::{not_found, require_user, text};
+use super::{may_write, not_found, require_user, text};
 use crate::{
     authz::{Actor, FORBIDDEN_MESSAGE, Granted},
     dto::{
@@ -27,15 +27,6 @@ pub const FILE_TOO_LARGE: &str = "File đính kèm tối đa 20 MB";
 pub const FILE_UNSUPPORTED: &str = "Chỉ nhận file PDF hoặc ảnh JPG, PNG, WebP";
 pub const FILE_NOT_FOUND: &str = "Không tìm thấy file của hồ sơ";
 const STORAGE_FAILED: &str = "Không lưu được file, vui lòng thử lại sau";
-
-fn may_attach(actor: &Actor, doc: QualityDoc) -> bool {
-    match doc {
-        QualityDoc::BatchRecord => {
-            actor.has(codes::LOT_QC) || actor.has(codes::PRODUCTION_ORDER_UPDATE)
-        }
-        _ => actor.has(codes::LOT_QC),
-    }
-}
 
 fn file_error(e: CoaError) -> AppError {
     match e {
@@ -90,7 +81,7 @@ where
         bytes: Vec<u8>,
         req: QualityFileRequest,
     ) -> Result<Vec<QualityFileResponse>, AppError> {
-        if !may_attach(actor, doc) {
+        if !may_write(actor, doc) {
             return Err(AppError::Forbidden(FORBIDDEN_MESSAGE.into()));
         }
         let user_id = require_user(actor)?;
@@ -181,19 +172,5 @@ where
         if let Err(e) = self.storage.delete_private(&[key.to_owned()]).await {
             tracing::warn!(%key, "không xoá được file hồ sơ mồ côi: {e}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn production_staff_may_only_attach_to_batch_records() {
-        let maker = Actor::user(Uuid::nil(), [codes::PRODUCTION_ORDER_UPDATE.to_owned()]);
-        assert!(may_attach(&maker, QualityDoc::BatchRecord));
-        assert!(!may_attach(&maker, QualityDoc::ItemSpec));
-        let qc = Actor::user(Uuid::nil(), [codes::LOT_QC.to_owned()]);
-        assert!(QualityDoc::ALL.iter().all(|d| may_attach(&qc, *d)));
     }
 }

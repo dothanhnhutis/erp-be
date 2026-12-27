@@ -1,4 +1,7 @@
 pub mod batch_record;
+pub mod case;
+pub mod complaint;
+pub mod deviation;
 pub mod file;
 pub mod spec;
 pub mod test_report;
@@ -9,13 +12,14 @@ use std::str::FromStr;
 use domain::{
     entities::{
         document_event::DocumentAction,
-        notification::NotificationType,
+        notification::{NotificationEntity, NotificationType},
         operation_mode::OperationMode,
         purchase_order::UserRef,
         quality::{
             QualityDoc, ReleaseCheck, ReleaseCheckItem, ReleaseCheckKind, ReleaseCheckState,
             Signature,
         },
+        stock::LotStatus,
     },
     outbox::CreateNotificationJob,
     repositories::{RepoError, notification::NotificationFacts},
@@ -29,7 +33,12 @@ use sqlx::{
     },
 };
 
-use super::{document_event::record_event, notification, operation_mode::operation_mode};
+use super::{
+    document_event::record_event,
+    notification,
+    operation_mode::operation_mode,
+    stock::{ledger::record_status_event, lot_reevaluation::FAIL_LOT},
+};
 use crate::persistence::error::map_sqlx_error;
 
 macro_rules! accept {
@@ -127,6 +136,19 @@ const BATCH_RECORD_FACTS: &str = "SELECT 'Hồ sơ lô ' || r.record_number, \
      FROM batch_records r JOIN production_orders o ON o.id = r.order_id \
      JOIN items i ON i.id = o.item_id WHERE r.id = $1 AND r.status = 'SUBMITTED'";
 
+const DEVIATION_FACTS: &str = "SELECT 'Phiếu sai lệch ' || d.doc_number, \
+     d.title || E'\\nMức độ: ' || CASE d.severity WHEN 'MINOR' THEN 'nhẹ' \
+     WHEN 'MAJOR' THEN 'nặng' ELSE 'nghiêm trọng' END || \
+     E'\\nKết luận: ' || CASE d.disposition WHEN 'ACCEPT' THEN 'chấp nhận' \
+     WHEN 'REWORK' THEN 'làm lại' WHEN 'REJECT' THEN 'loại bỏ' ELSE 'không liên quan lô hàng' END \
+     FROM deviations d WHERE d.id = $1 AND d.status = 'SUBMITTED'";
+
+const COMPLAINT_FACTS: &str = "SELECT 'Khiếu nại ' || d.doc_number, \
+     d.title || E'\\nKhách: ' || COALESCE((SELECT c.name FROM customers c \
+     WHERE c.id = d.customer_id), d.contact) || \
+     CASE WHEN d.recall_needed THEN E'\\nCần thu hồi hàng' ELSE '' END \
+     FROM complaints d WHERE d.id = $1 AND d.status = 'SUBMITTED'";
+
 pub(crate) async fn review_facts(
     pool: &PgPool,
     doc: QualityDoc,
@@ -136,6 +158,8 @@ pub(crate) async fn review_facts(
         QualityDoc::ItemSpec => SPEC_FACTS,
         QualityDoc::LotTestReport => TEST_REPORT_FACTS,
         QualityDoc::BatchRecord => BATCH_RECORD_FACTS,
+        QualityDoc::Deviation => DEVIATION_FACTS,
+        QualityDoc::Complaint => COMPLAINT_FACTS,
         _ => return Ok(None),
     };
     let row: Option<(String, String)> = sqlx::query_as(sql)
@@ -151,7 +175,8 @@ const SELECT_RELEASE_STATE: &str = "SELECT \
           WHEN EXISTS (SELECT 1 FROM vendor_lots v \
                        WHERE v.id = l.vendor_lot_id AND v.coa_file_id IS NOT NULL) THEN 'OK' \
           ELSE 'MISSING' END, \
-     lot_report_state(l.id), lot_batch_record_state(l.id) \
+     lot_report_state(l.id), lot_batch_record_state(l.id), \
+     lot_deviation_state(l.id) \
      FROM lots l JOIN items i ON i.id = l.item_id WHERE l.id = $1";
 
 fn report_state(code: &str) -> Result<ReleaseCheckState, RepoError> {
@@ -167,12 +192,12 @@ pub(crate) async fn release_check(
     lot_id: Uuid,
     mode: OperationMode,
 ) -> Result<Option<ReleaseCheck>, RepoError> {
-    let row: Option<(String, String, String)> = sqlx::query_as(SELECT_RELEASE_STATE)
+    let row: Option<(String, String, String, String)> = sqlx::query_as(SELECT_RELEASE_STATE)
         .bind(lot_id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
-    let Some((coa, report, batch)) = row else {
+    let Some((coa, report, batch, deviation)) = row else {
         return Ok(None);
     };
     Ok(Some(ReleaseCheck {
@@ -190,6 +215,10 @@ pub(crate) async fn release_check(
                 kind: ReleaseCheckKind::BatchRecord,
                 state: ReleaseCheckState::from_str(&batch)?,
             },
+            ReleaseCheckItem {
+                kind: ReleaseCheckKind::Deviation,
+                state: ReleaseCheckState::from_str(&deviation)?,
+            },
         ],
     }))
 }
@@ -201,4 +230,47 @@ pub(crate) async fn current_release_check(
     let mut conn = pool.acquire().await.map_err(map_sqlx_error)?;
     let mode = operation_mode(&mut conn).await?;
     release_check(&mut conn, lot_id, mode).await
+}
+
+pub(crate) async fn reject_lot(
+    tx: &mut Transaction<'_, Postgres>,
+    lot_id: Uuid,
+    notes: &str,
+    user_id: Uuid,
+) -> Result<(), RepoError> {
+    let status: String = sqlx::query_scalar("SELECT status FROM lots WHERE id = $1 FOR UPDATE")
+        .bind(lot_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(map_sqlx_error)?;
+    let from = LotStatus::from_str(&status)?;
+    if from == LotStatus::Rejected {
+        return Ok(());
+    }
+    sqlx::query(FAIL_LOT)
+        .bind(lot_id)
+        .bind(user_id)
+        .bind(notes)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_sqlx_error)?;
+    record_status_event(
+        tx,
+        lot_id,
+        Some(from),
+        LotStatus::Rejected,
+        Some(notes),
+        user_id,
+    )
+    .await?;
+    notification::enqueue(
+        tx,
+        &CreateNotificationJob::new(
+            NotificationType::LotRejected,
+            NotificationEntity::Lot,
+            lot_id,
+            Some(user_id),
+        ),
+    )
+    .await
 }

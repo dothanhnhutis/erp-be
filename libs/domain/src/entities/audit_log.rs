@@ -427,6 +427,17 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         ID,
         line_of!("record_id", "batch_records"),
     ),
+    table("deviations", "Phiếu sai lệch", ID, number!("doc_number")),
+    table(
+        "deviation_lots",
+        "Lô của phiếu sai lệch",
+        ID,
+        &[
+            reference("deviation_id", "deviations"),
+            reference("lot_id", "lots"),
+        ],
+    ),
+    table("complaints", "Khiếu nại", ID, number!("doc_number")),
     table(
         "production_orders",
         "Lệnh sản xuất",

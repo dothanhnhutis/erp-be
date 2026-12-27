@@ -1,4 +1,7 @@
 pub mod batch_record;
+pub mod case;
+pub mod complaint;
+pub mod deviation;
 pub mod spec;
 pub mod test_report;
 
@@ -108,6 +111,7 @@ code_enum!(ReleaseCheckKind {
     Coa => "COA",
     TestReport => "TEST_REPORT",
     BatchRecord => "BATCH_RECORD",
+    Deviation => "DEVIATION",
 });
 
 code_enum!(ReleaseCheckState {

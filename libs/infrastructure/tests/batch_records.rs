@@ -582,3 +582,42 @@ async fn gmp_holds_the_batch_until_its_record_is_approved(pool: PgPool) {
         .unwrap();
     assert!(matches!(release().await.unwrap(), LotQcWrite::Done(_)));
 }
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn gmp_wants_a_deviation_report_for_failed_steps(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let bom = fx.bom().await;
+    fx.records
+        .replace_plan(bom, 1, vec![ph()], fx.worker)
+        .await
+        .unwrap()
+        .unwrap();
+    fx.activate(bom).await;
+    let order = fx.order(bom, "MO3").await;
+    fx.release(order).await;
+    fx.complete(order).await;
+    let d = fx.records.create(order, fx.worker).await.unwrap().unwrap();
+    let high = StepResult {
+        value: Some(Decimal::from(8)),
+        observed: Some("pH cao".into()),
+        ..StepResult::default()
+    };
+    let d = fx.record(&d, 0, high, fx.worker).await.unwrap();
+    let d = fx.check(&d, 0, fx.checker).await.unwrap();
+    let submit = || fx.records.submit(d.record.id, fx.worker);
+    let Err(QualityRefusal::Incomplete(missing)) = submit().await.unwrap() else {
+        panic!("gửi duyệt được khi chưa có phiếu sai lệch");
+    };
+    assert_eq!(missing.len(), 1);
+    sqlx::query(
+        "INSERT INTO deviations (doc_number, area, severity, title, occurred_on, description, \
+         order_id, created_by) VALUES ('SL1', 'PRODUCTION', 'MAJOR', 'pH cao', '2026-12-01', \
+         'pH 8', $1, $2)",
+    )
+    .bind(order)
+    .bind(fx.worker)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert!(submit().await.unwrap().is_ok());
+}

@@ -81,6 +81,8 @@ fn exists_sql(doc: QualityDoc) -> &'static str {
         QualityDoc::ItemSpec => "SELECT EXISTS (SELECT 1 FROM item_specs WHERE id = $1)",
         QualityDoc::LotTestReport => "SELECT EXISTS (SELECT 1 FROM lot_test_reports WHERE id = $1)",
         QualityDoc::BatchRecord => "SELECT EXISTS (SELECT 1 FROM batch_records WHERE id = $1)",
+        QualityDoc::Deviation => "SELECT EXISTS (SELECT 1 FROM deviations WHERE id = $1)",
+        QualityDoc::Complaint => "SELECT EXISTS (SELECT 1 FROM complaints WHERE id = $1)",
         _ => "SELECT $1::UUID IS NULL",
     }
 }

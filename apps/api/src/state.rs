@@ -25,8 +25,8 @@ use application::services::{
         vendor_payment::VendorPaymentService,
     },
     quality::{
-        batch_record::BatchRecordService, file::QualityFileService, spec::SpecService,
-        test_report::TestReportService,
+        batch_record::BatchRecordService, case::CaseService, file::QualityFileService,
+        spec::SpecService, test_report::TestReportService,
     },
     role_service::RoleService,
     sales::{
@@ -57,6 +57,7 @@ use application::services::{
     warehouse::{bin::BinService, location::LocationService, zone::ZoneService},
 };
 use axum::extract::FromRef;
+use domain::entities::quality::{complaint::Complaints, deviation::Deviations};
 use tokio::sync::watch;
 
 use infrastructure::{
@@ -83,8 +84,8 @@ use infrastructure::{
             vendor_invoice::PgVendorInvoiceRepo, vendor_payment::PgVendorPaymentRepo,
         },
         quality::{
-            batch_record::PgBatchRecordRepo, file::PgQualityFileRepo, spec::PgSpecRepo,
-            test_report::PgTestReportRepo,
+            batch_record::PgBatchRecordRepo, case::PgCaseRepo, file::PgQualityFileRepo,
+            spec::PgSpecRepo, test_report::PgTestReportRepo,
         },
         role_repo::PgRoleRepo,
         sales::{
@@ -161,6 +162,8 @@ pub struct AppState {
     pub spec_service: Arc<SpecService<PgSpecRepo>>,
     pub test_report_service: Arc<TestReportService<PgTestReportRepo>>,
     pub batch_record_service: Arc<BatchRecordService<PgBatchRecordRepo>>,
+    pub deviation_service: Arc<CaseService<Deviations, PgCaseRepo<Deviations>>>,
+    pub complaint_service: Arc<CaseService<Complaints, PgCaseRepo<Complaints>>>,
     pub quality_file_service: Arc<QualityFileService<PgQualityFileRepo, S3Storage>>,
     pub company: Arc<CompanyResponse>,
     pub operation_mode_service: Arc<OperationModeService<PgOperationModeRepo>>,
@@ -312,6 +315,8 @@ impl AppState {
         let batch_record_service = Arc::new(BatchRecordService::new(PgBatchRecordRepo::new(
             pg_pool.clone(),
         )));
+        let deviation_service = Arc::new(CaseService::new(PgCaseRepo::new(pg_pool.clone())));
+        let complaint_service = Arc::new(CaseService::new(PgCaseRepo::new(pg_pool.clone())));
         let quality_file_service = Arc::new(QualityFileService::new(
             PgQualityFileRepo::new(pg_pool.clone()),
             S3Storage::new(&config.storage),
@@ -431,6 +436,8 @@ impl AppState {
             spec_service,
             test_report_service,
             batch_record_service,
+            deviation_service,
+            complaint_service,
             quality_file_service,
             company: Arc::new((&config.company).into()),
             operation_mode_service,

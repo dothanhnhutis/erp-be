@@ -15,6 +15,11 @@ use crate::{
                 record_batch_step_handler, reject_batch_record_handler, remove_batch_step_handler,
                 submit_batch_record_handler, update_batch_record_handler,
             },
+            case::{
+                ApiCase, approve_case_handler, cancel_case_handler, create_case_handler,
+                get_case_handler, list_cases_handler, reject_case_handler, submit_case_handler,
+                update_case_handler,
+            },
             file::{
                 attach_quality_file_handler, download_quality_file_handler,
                 list_quality_files_handler,
@@ -106,6 +111,27 @@ where
         .route("/{id}/submit", post(submit_batch_record_handler))
         .route("/{id}/approve", post(approve_batch_record_handler))
         .route("/{id}/reject", post(reject_batch_record_handler))
+}
+
+pub fn create_case_routes<C, S>() -> Router<S>
+where
+    C: ApiCase,
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_cases_handler::<C>).post(create_case_handler::<C>),
+        )
+        .route(
+            "/{id}",
+            get(get_case_handler::<C>).put(update_case_handler::<C>),
+        )
+        .route("/{id}/submit", post(submit_case_handler::<C>))
+        .route("/{id}/approve", post(approve_case_handler::<C>))
+        .route("/{id}/reject", post(reject_case_handler::<C>))
+        .route("/{id}/cancel", post(cancel_case_handler::<C>))
 }
 
 pub fn create_quality_file_routes<S>(state: AppState) -> Router<S>

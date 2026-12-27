@@ -3,7 +3,6 @@ use std::{str::FromStr, sync::LazyLock};
 use domain::{
     entities::{
         document_event::DocumentAction,
-        notification::{NotificationEntity, NotificationType},
         quality::{
             QualityDoc, ReleaseCheck,
             spec::{Criterion, CriterionKind},
@@ -15,7 +14,6 @@ use domain::{
         stock::{LotStatus, ReevaluationResult},
     },
     errors::DomainError,
-    outbox::CreateNotificationJob,
     pagination::{PageRequest, Paged},
     repositories::{
         RepoError,
@@ -35,8 +33,8 @@ use sqlx::{
 };
 
 use super::{
-    UserCol, accept, current_release_check, log, request_review, sign, spec::CriterionCols,
-    user_json,
+    UserCol, accept, current_release_check, log, reject_lot, request_review, sign,
+    spec::CriterionCols, user_json,
 };
 use crate::{
     persistence::error::map_sqlx_error,
@@ -48,8 +46,7 @@ use crate::{
     repositories::{
         catalog::count,
         document_event::fetch_events,
-        notification,
-        stock::{ITEM_COLUMNS, ItemCols, ledger::record_status_event, lot_reevaluation::FAIL_LOT},
+        stock::{ITEM_COLUMNS, ItemCols},
     },
 };
 
@@ -355,49 +352,6 @@ fn fail_notes(report_number: &str, results: &[TestResultLine]) -> String {
         notes.push('…');
     }
     notes
-}
-
-async fn reject_lot(
-    tx: &mut Transaction<'_, Postgres>,
-    lot_id: Uuid,
-    notes: &str,
-    user_id: Uuid,
-) -> Result<(), RepoError> {
-    let status: String = sqlx::query_scalar("SELECT status FROM lots WHERE id = $1 FOR UPDATE")
-        .bind(lot_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(map_sqlx_error)?;
-    let from = LotStatus::from_str(&status)?;
-    if from == LotStatus::Rejected {
-        return Ok(());
-    }
-    sqlx::query(FAIL_LOT)
-        .bind(lot_id)
-        .bind(user_id)
-        .bind(notes)
-        .execute(&mut **tx)
-        .await
-        .map_err(map_sqlx_error)?;
-    record_status_event(
-        tx,
-        lot_id,
-        Some(from),
-        LotStatus::Rejected,
-        Some(notes),
-        user_id,
-    )
-    .await?;
-    notification::enqueue(
-        tx,
-        &CreateNotificationJob::new(
-            NotificationType::LotRejected,
-            NotificationEntity::Lot,
-            lot_id,
-            Some(user_id),
-        ),
-    )
-    .await
 }
 
 impl TestReportRepo for PgTestReportRepo {

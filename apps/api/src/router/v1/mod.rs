@@ -14,6 +14,7 @@ mod warehouse;
 
 use crate::{handler::company::get_company_handler, middlewares::auth_middleware, state::AppState};
 use axum::{Router, extract::FromRef, middleware::from_fn_with_state, routing::get};
+use domain::entities::quality::{complaint::Complaints, deviation::Deviations};
 
 pub fn router_v1<S>(state: AppState) -> Router<S>
 where
@@ -108,6 +109,14 @@ where
         .nest("/item-specs", quality::create_item_spec_routes())
         .nest("/test-reports", quality::create_test_report_routes())
         .nest("/batch-records", quality::create_batch_record_routes())
+        .nest(
+            "/deviations",
+            quality::create_case_routes::<Deviations, _>(),
+        )
+        .nest(
+            "/complaints",
+            quality::create_case_routes::<Complaints, _>(),
+        )
         .nest(
             "/quality-files",
             quality::create_quality_file_routes(state.clone()),
