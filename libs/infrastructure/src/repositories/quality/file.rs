@@ -80,6 +80,7 @@ fn exists_sql(doc: QualityDoc) -> &'static str {
     match doc {
         QualityDoc::ItemSpec => "SELECT EXISTS (SELECT 1 FROM item_specs WHERE id = $1)",
         QualityDoc::LotTestReport => "SELECT EXISTS (SELECT 1 FROM lot_test_reports WHERE id = $1)",
+        QualityDoc::BatchRecord => "SELECT EXISTS (SELECT 1 FROM batch_records WHERE id = $1)",
         _ => "SELECT $1::UUID IS NULL",
     }
 }

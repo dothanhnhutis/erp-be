@@ -1169,6 +1169,17 @@ impl BomRepo for PgBomRepo {
         {
             return cycle_or(e);
         }
+        sqlx::query(
+            "INSERT INTO bom_steps (bom_id, line_no, section, name, method, kind, min_value, \
+             max_value, unit, expected) \
+             SELECT $2, line_no, section, name, method, kind, min_value, max_value, unit, \
+             expected FROM bom_steps WHERE bom_id = $1",
+        )
+        .bind(id)
+        .bind(new_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
         let detail = refetch(&mut tx, new_id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(BomWrite::Done(detail))

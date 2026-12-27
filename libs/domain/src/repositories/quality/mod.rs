@@ -1,8 +1,11 @@
+pub mod batch_record;
 pub mod file;
 pub mod spec;
 pub mod test_report;
 
-use crate::entities::{quality::ReleaseCheckItem, stock::LotStatus};
+use crate::entities::{
+    production::ProductionOrderStatus, quality::ReleaseCheckItem, stock::LotStatus,
+};
 
 pub type Refusable<T> = Result<T, QualityRefusal>;
 
@@ -23,4 +26,15 @@ pub enum QualityRefusal {
     UnknownLine(i32),
     Incomplete(Vec<String>),
     ReleaseBlocked(Vec<ReleaseCheckItem>),
+    OrderNotFound,
+    OrderWrongStatus(ProductionOrderStatus),
+    RecordExists(String),
+    BomLocked,
+    StepNotFound,
+    StepNotDone,
+    StepKept,
+    ReasonNeeded,
+    FailureUnexplained,
+    SelfCheck,
+    Participated,
 }

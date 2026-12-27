@@ -1,6 +1,8 @@
+pub mod batch_record;
 pub mod file;
 pub mod spec;
 pub mod test_report;
+mod workflow;
 
 use std::str::FromStr;
 
@@ -118,6 +120,13 @@ const TEST_REPORT_FACTS: &str = "SELECT 'Phiếu kiểm nghiệm ' || r.report_n
      FROM lot_test_reports r JOIN lots l ON l.id = r.lot_id JOIN items i ON i.id = l.item_id \
      WHERE r.id = $1 AND r.status = 'SUBMITTED'";
 
+const BATCH_RECORD_FACTS: &str = "SELECT 'Hồ sơ lô ' || r.record_number, \
+     'Lệnh: ' || o.order_number || ' – lô ' || o.batch_no || \
+     E'\\nHàng: ' || i.code || ' – ' || i.name || E'\\nBước không đạt: ' || \
+     (SELECT count(*) FROM batch_record_steps s WHERE s.record_id = r.id AND NOT s.passed) \
+     FROM batch_records r JOIN production_orders o ON o.id = r.order_id \
+     JOIN items i ON i.id = o.item_id WHERE r.id = $1 AND r.status = 'SUBMITTED'";
+
 pub(crate) async fn review_facts(
     pool: &PgPool,
     doc: QualityDoc,
@@ -126,6 +135,7 @@ pub(crate) async fn review_facts(
     let sql = match doc {
         QualityDoc::ItemSpec => SPEC_FACTS,
         QualityDoc::LotTestReport => TEST_REPORT_FACTS,
+        QualityDoc::BatchRecord => BATCH_RECORD_FACTS,
         _ => return Ok(None),
     };
     let row: Option<(String, String)> = sqlx::query_as(sql)
@@ -141,7 +151,7 @@ const SELECT_RELEASE_STATE: &str = "SELECT \
           WHEN EXISTS (SELECT 1 FROM vendor_lots v \
                        WHERE v.id = l.vendor_lot_id AND v.coa_file_id IS NOT NULL) THEN 'OK' \
           ELSE 'MISSING' END, \
-     lot_report_state(l.id) \
+     lot_report_state(l.id), lot_batch_record_state(l.id) \
      FROM lots l JOIN items i ON i.id = l.item_id WHERE l.id = $1";
 
 fn report_state(code: &str) -> Result<ReleaseCheckState, RepoError> {
@@ -157,12 +167,12 @@ pub(crate) async fn release_check(
     lot_id: Uuid,
     mode: OperationMode,
 ) -> Result<Option<ReleaseCheck>, RepoError> {
-    let row: Option<(String, String)> = sqlx::query_as(SELECT_RELEASE_STATE)
+    let row: Option<(String, String, String)> = sqlx::query_as(SELECT_RELEASE_STATE)
         .bind(lot_id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
-    let Some((coa, report)) = row else {
+    let Some((coa, report, batch)) = row else {
         return Ok(None);
     };
     Ok(Some(ReleaseCheck {
@@ -175,6 +185,10 @@ pub(crate) async fn release_check(
             ReleaseCheckItem {
                 kind: ReleaseCheckKind::TestReport,
                 state: report_state(&report)?,
+            },
+            ReleaseCheckItem {
+                kind: ReleaseCheckKind::BatchRecord,
+                state: ReleaseCheckState::from_str(&batch)?,
             },
         ],
     }))

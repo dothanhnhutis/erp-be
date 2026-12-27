@@ -1,3 +1,4 @@
+pub mod batch_record;
 pub mod file;
 pub mod spec;
 pub mod test_report;
@@ -14,6 +15,7 @@ use crate::{
     errors::AppError,
     services::{
         master_data::{DecimalLimit, normalize_optional_text},
+        production::order::status_label as production_order_status_label,
         stock::lot::lot_status_label,
     },
 };
@@ -26,6 +28,17 @@ pub const NO_CRITERIA: &str = "Tiêu chuẩn phải có ít nhất một chỉ t
 pub const SPEC_MISSING: &str =
     "Hàng của lô chưa có tiêu chuẩn đang dùng; lập và duyệt tiêu chuẩn trước";
 pub const LOT_NOT_FOUND: &str = "Không tìm thấy lô";
+pub const ORDER_NOT_FOUND: &str = "Không tìm thấy lệnh sản xuất";
+pub const BOM_LOCKED: &str =
+    "Chỉ sửa được các bước sản xuất khi công thức còn nháp và chưa gửi duyệt";
+pub const STEP_NOT_FOUND: &str = "Không tìm thấy bước này trong hồ sơ lô";
+pub const STEP_NOT_DONE: &str = "Bước này chưa ghi kết quả nên chưa kiểm được";
+pub const STEP_KEPT: &str = "Không xoá được bước đã ghi hoặc bước lấy từ công thức";
+pub const REASON_NEEDED: &str = "Bước này đã ghi rồi; nhập lý do sửa để lưu lại";
+pub const FAILURE_UNEXPLAINED: &str = "Bước không đạt phải ghi rõ thực tế thế nào";
+pub const SELF_CHECK: &str = "Người kiểm phải khác người làm bước này";
+pub const PARTICIPATED: &str =
+    "Người duyệt hồ sơ lô phải là người không làm và không kiểm bước nào trong hồ sơ";
 
 pub(crate) const VALUE_LIMIT: DecimalLimit = DecimalLimit {
     max_scale: 6,
@@ -65,6 +78,7 @@ pub fn release_item_message(item: ReleaseCheckItem) -> &'static str {
             "phiếu kiểm nghiệm gần nhất không đạt"
         }
         (ReleaseCheckKind::TestReport, _) => "chưa có phiếu kiểm nghiệm đạt đã duyệt",
+        (ReleaseCheckKind::BatchRecord, _) => "hồ sơ lô sản xuất chưa được duyệt",
     }
 }
 
@@ -120,6 +134,22 @@ fn refusal(doc: QualityDoc, r: QualityRefusal) -> AppError {
             AppError::Validation(format!("Còn thiếu: {}", missing.join("; ")))
         }
         QualityRefusal::ReleaseBlocked(items) => release_blocked(&items),
+        QualityRefusal::OrderNotFound => AppError::NotFound(ORDER_NOT_FOUND.into()),
+        QualityRefusal::OrderWrongStatus(status) => AppError::Conflict(format!(
+            "Không lập được {name} khi lệnh sản xuất ở trạng thái {}",
+            production_order_status_label(status)
+        )),
+        QualityRefusal::RecordExists(number) => {
+            AppError::Conflict(format!("Lệnh sản xuất này đã có {name} {number}"))
+        }
+        QualityRefusal::BomLocked => AppError::Conflict(BOM_LOCKED.into()),
+        QualityRefusal::StepNotFound => AppError::NotFound(STEP_NOT_FOUND.into()),
+        QualityRefusal::StepNotDone => AppError::Conflict(STEP_NOT_DONE.into()),
+        QualityRefusal::StepKept => AppError::Conflict(STEP_KEPT.into()),
+        QualityRefusal::ReasonNeeded => AppError::Validation(REASON_NEEDED.into()),
+        QualityRefusal::FailureUnexplained => AppError::Validation(FAILURE_UNEXPLAINED.into()),
+        QualityRefusal::SelfCheck => AppError::Conflict(SELF_CHECK.into()),
+        QualityRefusal::Participated => AppError::Conflict(PARTICIPATED.into()),
     }
 }
 

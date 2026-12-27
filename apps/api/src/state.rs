@@ -24,7 +24,10 @@ use application::services::{
         vendor_invoice::{LotCostService, VendorInvoiceService},
         vendor_payment::VendorPaymentService,
     },
-    quality::{file::QualityFileService, spec::SpecService, test_report::TestReportService},
+    quality::{
+        batch_record::BatchRecordService, file::QualityFileService, spec::SpecService,
+        test_report::TestReportService,
+    },
     role_service::RoleService,
     sales::{
         customer::CustomerService, customer_invoice::CustomerInvoiceService,
@@ -79,7 +82,10 @@ use infrastructure::{
             purchase_order::PgPurchaseOrderRepo, vendor::PgVendorRepo,
             vendor_invoice::PgVendorInvoiceRepo, vendor_payment::PgVendorPaymentRepo,
         },
-        quality::{file::PgQualityFileRepo, spec::PgSpecRepo, test_report::PgTestReportRepo},
+        quality::{
+            batch_record::PgBatchRecordRepo, file::PgQualityFileRepo, spec::PgSpecRepo,
+            test_report::PgTestReportRepo,
+        },
         role_repo::PgRoleRepo,
         sales::{
             customer::PgCustomerRepo, customer_invoice::PgCustomerInvoiceRepo,
@@ -154,6 +160,7 @@ pub struct AppState {
     pub lot_test_service: Arc<LotTestService<PgLotRepo, S3Storage>>,
     pub spec_service: Arc<SpecService<PgSpecRepo>>,
     pub test_report_service: Arc<TestReportService<PgTestReportRepo>>,
+    pub batch_record_service: Arc<BatchRecordService<PgBatchRecordRepo>>,
     pub quality_file_service: Arc<QualityFileService<PgQualityFileRepo, S3Storage>>,
     pub company: Arc<CompanyResponse>,
     pub operation_mode_service: Arc<OperationModeService<PgOperationModeRepo>>,
@@ -302,6 +309,9 @@ impl AppState {
         let test_report_service = Arc::new(TestReportService::new(PgTestReportRepo::new(
             pg_pool.clone(),
         )));
+        let batch_record_service = Arc::new(BatchRecordService::new(PgBatchRecordRepo::new(
+            pg_pool.clone(),
+        )));
         let quality_file_service = Arc::new(QualityFileService::new(
             PgQualityFileRepo::new(pg_pool.clone()),
             S3Storage::new(&config.storage),
@@ -420,6 +430,7 @@ impl AppState {
             lot_test_service,
             spec_service,
             test_report_service,
+            batch_record_service,
             quality_file_service,
             company: Arc::new((&config.company).into()),
             operation_mode_service,

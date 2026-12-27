@@ -38,21 +38,28 @@ const MAX_CRITERIA: usize = 100;
 
 pub const TOO_MANY_CRITERIA: &str = "Tiêu chuẩn tối đa 100 chỉ tiêu";
 
-fn limit(line: usize, value: Option<Decimal>) -> Result<Option<Decimal>, AppError> {
+fn limit(label: &str, line: usize, value: Option<Decimal>) -> Result<Option<Decimal>, AppError> {
     let message = format!(
-        "Chỉ tiêu {line}: giới hạn phải từ 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân"
+        "{label} {line}: giới hạn phải từ 0, tối đa 12 chữ số phần nguyên và 6 chữ số thập phân"
     );
     value
         .map(|v| check_decimal(v, VALUE_LIMIT, &message))
         .transpose()
 }
 
-fn criterion(line: usize, req: CriterionRequest) -> Result<Criterion, AppError> {
-    let invalid = |m: &str| AppError::Validation(format!("Chỉ tiêu {line}: {m}"));
+pub(super) fn criterion(
+    label: &str,
+    line: usize,
+    req: CriterionRequest,
+) -> Result<Criterion, AppError> {
+    let invalid = |m: &str| AppError::Validation(format!("{label} {line}: {m}"));
     let name = text(Some(req.name)).ok_or_else(|| invalid("chưa có tên"))?;
     let (min_value, max_value, unit, expected) = match req.kind {
         CriterionKind::Numeric => {
-            let (min, max) = (limit(line, req.min_value)?, limit(line, req.max_value)?);
+            let (min, max) = (
+                limit(label, line, req.min_value)?,
+                limit(label, line, req.max_value)?,
+            );
             match (min, max) {
                 (None, None) => return Err(invalid("nhập giới hạn dưới hoặc giới hạn trên")),
                 (Some(a), Some(b)) if a > b => {
@@ -92,7 +99,7 @@ fn content(
         notes: text(notes),
         criteria: (1..)
             .zip(criteria)
-            .map(|(line, c)| criterion(line, c))
+            .map(|(line, c)| criterion("Chỉ tiêu", line, c))
             .collect::<Result<_, _>>()?,
     })
 }
@@ -281,7 +288,7 @@ mod tests {
     }
 
     fn message(r: CriterionRequest) -> String {
-        match criterion(2, r) {
+        match criterion("Chỉ tiêu", 2, r) {
             Err(AppError::Validation(m)) => m,
             other => panic!("{other:?}"),
         }
@@ -302,6 +309,7 @@ mod tests {
             "Chỉ tiêu 2: giới hạn dưới lớn hơn giới hạn trên"
         );
         let ok = criterion(
+            "Chỉ tiêu",
             1,
             CriterionRequest {
                 max_value: Some(Decimal::from(5)),
@@ -319,6 +327,7 @@ mod tests {
     fn qualitative_criteria_need_an_expected_result() {
         assert!(message(req(CriterionKind::Qualitative)).contains("nhập yêu cầu"));
         let ok = criterion(
+            "Chỉ tiêu",
             1,
             CriterionRequest {
                 expected: Some("Không màu".into()),

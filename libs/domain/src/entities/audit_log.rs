@@ -410,6 +410,24 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         line_of!("report_id", "lot_test_reports"),
     ),
     table(
+        "bom_steps",
+        "Bước sản xuất của công thức",
+        ID,
+        line_of!("bom_id", "boms"),
+    ),
+    table(
+        "batch_records",
+        "Hồ sơ lô sản xuất",
+        ID,
+        number!("record_number"),
+    ),
+    table(
+        "batch_record_steps",
+        "Bước của hồ sơ lô",
+        ID,
+        line_of!("record_id", "batch_records"),
+    ),
+    table(
         "production_orders",
         "Lệnh sản xuất",
         ID,

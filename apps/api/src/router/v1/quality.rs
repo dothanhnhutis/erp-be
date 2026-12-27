@@ -3,12 +3,18 @@ use axum::{
     Router,
     extract::{DefaultBodyLimit, FromRef},
     middleware::from_fn_with_state,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 
 use crate::{
     handler::{
         quality::{
+            batch_record::{
+                add_batch_step_handler, approve_batch_record_handler, check_batch_step_handler,
+                create_batch_record_handler, get_batch_record_handler, list_batch_records_handler,
+                record_batch_step_handler, reject_batch_record_handler, remove_batch_step_handler,
+                submit_batch_record_handler, update_batch_record_handler,
+            },
             file::{
                 attach_quality_file_handler, download_quality_file_handler,
                 list_quality_files_handler,
@@ -72,6 +78,34 @@ where
         .route("/{id}/approve", post(approve_test_report_handler))
         .route("/{id}/reject", post(reject_test_report_handler))
         .route("/{id}/cancel", post(cancel_test_report_handler))
+}
+
+pub fn create_batch_record_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_batch_records_handler).post(create_batch_record_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_batch_record_handler).put(update_batch_record_handler),
+        )
+        .route("/{id}/steps", post(add_batch_step_handler))
+        .route(
+            "/{id}/steps/{step_id}",
+            put(record_batch_step_handler).delete(remove_batch_step_handler),
+        )
+        .route(
+            "/{id}/steps/{step_id}/check",
+            post(check_batch_step_handler),
+        )
+        .route("/{id}/submit", post(submit_batch_record_handler))
+        .route("/{id}/approve", post(approve_batch_record_handler))
+        .route("/{id}/reject", post(reject_batch_record_handler))
 }
 
 pub fn create_quality_file_routes<S>(state: AppState) -> Router<S>

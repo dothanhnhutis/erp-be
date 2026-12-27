@@ -6,29 +6,32 @@ use axum::{
 };
 
 use crate::{
-    handler::production::{
-        bom::{
-            approve_bom_handler, copy_bom_handler, create_bom_handler, delete_bom_handler,
-            get_bom_handler, list_boms_handler, obsolete_bom_handler, reject_bom_handler,
-            replace_bom_content_handler, submit_bom_handler, update_bom_handler,
+    handler::{
+        production::{
+            bom::{
+                approve_bom_handler, copy_bom_handler, create_bom_handler, delete_bom_handler,
+                get_bom_handler, list_boms_handler, obsolete_bom_handler, reject_bom_handler,
+                replace_bom_content_handler, submit_bom_handler, update_bom_handler,
+            },
+            dossier::{download_dossier_handler, get_dossier_handler},
+            order::{
+                cancel_production_order_handler, cancel_production_return_handler,
+                complete_production_order_handler, create_production_order_handler,
+                create_production_return_handler, delete_production_order_handler,
+                get_production_order_handler, list_production_orders_handler,
+                production_order_completion_defaults_handler, production_order_materials_handler,
+                release_production_order_handler, reserve_production_order_handler,
+                unreserve_production_order_handler, update_production_order_handler,
+            },
+            plan::{
+                cancel_production_plan_handler, confirm_production_plan_handler,
+                create_plan_purchase_orders_handler, create_production_plan_handler,
+                delete_production_plan_handler, export_production_plan_handler,
+                get_production_plan_handler, list_production_plans_handler,
+                production_plan_requirements_handler, update_production_plan_handler,
+            },
         },
-        dossier::{download_dossier_handler, get_dossier_handler},
-        order::{
-            cancel_production_order_handler, cancel_production_return_handler,
-            complete_production_order_handler, create_production_order_handler,
-            create_production_return_handler, delete_production_order_handler,
-            get_production_order_handler, list_production_orders_handler,
-            production_order_completion_defaults_handler, production_order_materials_handler,
-            release_production_order_handler, reserve_production_order_handler,
-            unreserve_production_order_handler, update_production_order_handler,
-        },
-        plan::{
-            cancel_production_plan_handler, confirm_production_plan_handler,
-            create_plan_purchase_orders_handler, create_production_plan_handler,
-            delete_production_plan_handler, export_production_plan_handler,
-            get_production_plan_handler, list_production_plans_handler,
-            production_plan_requirements_handler, update_production_plan_handler,
-        },
+        quality::batch_record::{get_bom_steps_handler, replace_bom_steps_handler},
     },
     middlewares::route_limit::{RouteLimit, policy, route_limit},
     state::AppState,
@@ -48,6 +51,10 @@ where
                 .delete(delete_bom_handler),
         )
         .route("/{id}/content", put(replace_bom_content_handler))
+        .route(
+            "/{id}/steps",
+            get(get_bom_steps_handler).put(replace_bom_steps_handler),
+        )
         .route("/{id}/submit", post(submit_bom_handler))
         .route("/{id}/approve", post(approve_bom_handler))
         .route("/{id}/reject", post(reject_bom_handler))

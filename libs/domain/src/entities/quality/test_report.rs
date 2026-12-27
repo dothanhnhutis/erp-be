@@ -2,7 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{Signature, code_enum, spec::Criterion};
+use super::{Signature, spec::Criterion};
 use crate::entities::{
     document_event::DocumentEventRecord,
     item::ItemRef,
@@ -11,12 +11,7 @@ use crate::entities::{
     stock::{LotStatus, ReevaluationResult},
 };
 
-code_enum!(TestReportStatus {
-    Draft => "DRAFT",
-    Submitted => "SUBMITTED",
-    Approved => "APPROVED",
-    Cancelled => "CANCELLED",
-});
+pub use super::DocStatus as TestReportStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportLot {

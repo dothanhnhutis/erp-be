@@ -107,6 +107,7 @@ where
         .route("/company", get(get_company_handler))
         .nest("/item-specs", quality::create_item_spec_routes())
         .nest("/test-reports", quality::create_test_report_routes())
+        .nest("/batch-records", quality::create_batch_record_routes())
         .nest(
             "/quality-files",
             quality::create_quality_file_routes(state.clone()),

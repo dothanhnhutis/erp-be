@@ -1,3 +1,4 @@
+pub mod batch_record;
 pub mod spec;
 pub mod test_report;
 
@@ -83,6 +84,13 @@ impl QualityDoc {
     }
 }
 
+code_enum!(DocStatus {
+    Draft => "DRAFT",
+    Submitted => "SUBMITTED",
+    Approved => "APPROVED",
+    Cancelled => "CANCELLED",
+});
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub by: UserRef,
@@ -99,6 +107,7 @@ pub struct QualityFile {
 code_enum!(ReleaseCheckKind {
     Coa => "COA",
     TestReport => "TEST_REPORT",
+    BatchRecord => "BATCH_RECORD",
 });
 
 code_enum!(ReleaseCheckState {
