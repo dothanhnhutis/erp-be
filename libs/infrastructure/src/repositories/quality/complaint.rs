@@ -109,7 +109,11 @@ impl PgCase for Complaints {
         })
     }
 
-    async fn check(tx: &mut Tx<'_>, c: &ComplaintContent) -> Result<Refusable<()>, RepoError> {
+    async fn check(
+        tx: &mut Tx<'_>,
+        _id: Option<Uuid>,
+        c: &ComplaintContent,
+    ) -> Result<Refusable<()>, RepoError> {
         for (table, id, refusal) in [
             ("customers", c.customer_id, QualityRefusal::CustomerNotFound),
             ("items", c.item_id, QualityRefusal::ItemNotFound),

@@ -6,7 +6,7 @@ use domain::{
 };
 use uuid::Uuid;
 
-use super::{may_write, not_found, require_user, text};
+use super::{may_write, not_found, require_user, text, unwrap};
 use crate::{
     authz::{Actor, FORBIDDEN_MESSAGE, Granted},
     dto::{
@@ -124,8 +124,7 @@ where
             .attach(doc, id, file, text(req.notes), user_id)
             .await
         {
-            Ok(Some(files)) => Ok(files),
-            Ok(None) => Err(not_found(doc)),
+            Ok(written) => unwrap(doc, written),
             Err(e) => Err(e.into()),
         };
         match outcome {

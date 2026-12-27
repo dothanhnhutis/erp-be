@@ -439,6 +439,31 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
     ),
     table("complaints", "Khiếu nại", ID, number!("doc_number")),
     table(
+        "controlled_documents",
+        "Tài liệu",
+        ID,
+        number!("doc_number"),
+    ),
+    table(
+        "training_records",
+        "Hồ sơ đào tạo",
+        ID,
+        number!("doc_number"),
+    ),
+    table(
+        "internal_audits",
+        "Đợt tự kiểm tra",
+        ID,
+        number!("doc_number"),
+    ),
+    table("equipment", "Thiết bị", ID, number!("code")),
+    table(
+        "equipment_logs",
+        "Nhật ký thiết bị",
+        ID,
+        &[reference("equipment_id", "equipment")],
+    ),
+    table(
         "production_orders",
         "Lệnh sản xuất",
         ID,

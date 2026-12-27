@@ -154,7 +154,11 @@ impl PgCase for Deviations {
         })
     }
 
-    async fn check(tx: &mut Tx<'_>, c: &DeviationContent) -> Result<Refusable<()>, RepoError> {
+    async fn check(
+        tx: &mut Tx<'_>,
+        _id: Option<Uuid>,
+        c: &DeviationContent,
+    ) -> Result<Refusable<()>, RepoError> {
         if let Some(order_id) = c.order_id
             && !known(tx, "production_orders", &[order_id]).await?
         {

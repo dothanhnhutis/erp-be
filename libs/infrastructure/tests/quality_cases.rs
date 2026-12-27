@@ -5,13 +5,19 @@ use domain::{
         notification::{NotificationEntity, NotificationType},
         operation_mode::OperationMode,
         quality::{
-            DocStatus, ReleaseCheckKind, ReleaseCheckState,
+            DocStatus, QualityDoc, ReleaseCheckKind, ReleaseCheckState,
             case::{QualityCase, Severity},
             complaint::{ComplaintContent, ComplaintFilter, ComplaintText, Complaints},
             deviation::{
                 DeviationArea, DeviationContent, DeviationFilter, DeviationText, Deviations,
                 Disposition,
             },
+            document::{
+                ControlledDocumentContent, ControlledDocumentFilter, ControlledDocuments,
+                DocumentCategory,
+            },
+            internal_audit::{Finding, InternalAudit, InternalAudits},
+            training::{Attendee, TrainingContent, TrainingFilter, TrainingText, Trainings},
         },
         stock::LotStatus,
     },
@@ -19,7 +25,10 @@ use domain::{
     repositories::{
         notification::{NotificationDispatchRepo, NotificationFacts},
         operation_mode::OperationModeRepo,
-        quality::{QualityRefusal, case::CaseRepo, test_report::TestReportRepo},
+        quality::{
+            QualityRefusal, case::CaseRepo, file::QualityFileRepo, test_report::TestReportRepo,
+        },
+        stock::NewCoaFile,
     },
 };
 use infrastructure::{
@@ -28,6 +37,7 @@ use infrastructure::{
         operation_mode::PgOperationModeRepo,
         quality::{
             case::{PgCase, PgCaseRepo},
+            file::PgQualityFileRepo,
             test_report::PgTestReportRepo,
         },
     },
@@ -463,4 +473,198 @@ async fn deviations_do_not_hold_lots_in_basic_mode(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(blocking().await, 0);
+}
+
+fn document(code: &str) -> ControlledDocumentContent {
+    ControlledDocumentContent {
+        code: code.into(),
+        category: DocumentCategory::Sop,
+        title: "Vệ sinh phòng pha chế".into(),
+        owner: None,
+        change_summary: Some("Ban hành lần đầu".into()),
+        effective_on: Some(day(28)),
+        review_on: None,
+        training_required: true,
+    }
+}
+
+async fn attach(fx: &Fx, id: Uuid) -> Result<usize, QualityRefusal> {
+    let file_id = Uuid::now_v7();
+    PgQualityFileRepo::new(fx.pool.clone())
+        .attach(
+            QualityDoc::ControlledDocument,
+            id,
+            NewCoaFile {
+                file_id,
+                destination: "quality/thu".into(),
+                file_name: format!("{file_id}.pdf"),
+                original_name: "sop.pdf".into(),
+                mime_type: "application/pdf",
+                size: 10,
+            },
+            None,
+            fx.author,
+        )
+        .await
+        .unwrap()
+        .map(|files| files.len())
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn a_new_document_version_replaces_the_old_one(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let repo = fx.cases::<ControlledDocuments>();
+    let create = |code| repo.create(document(code), fx.author);
+    let first = create("SOP-01").await.unwrap().unwrap().case;
+    let id = first.header.id;
+    assert_eq!(first.body.version, 1);
+    assert_eq!(
+        create("SOP-01").await.unwrap().unwrap_err(),
+        QualityRefusal::VersionOpen(first.header.doc_number)
+    );
+    let Err(QualityRefusal::Incomplete(missing)) = repo.submit(id, fx.author).await.unwrap() else {
+        panic!("gửi duyệt được khi chưa có file");
+    };
+    assert_eq!(missing.len(), 1);
+    assert_eq!(attach(&fx, id).await, Ok(1));
+    fx.close::<ControlledDocuments>(id).await;
+    assert_eq!(
+        attach(&fx, id).await,
+        Err(QualityRefusal::WrongStatus("APPROVED"))
+    );
+
+    let second = create("SOP-01").await.unwrap().unwrap().case;
+    assert_eq!(second.body.version, 2);
+    let current = |current| ControlledDocumentFilter {
+        current: Some(current),
+        ..ControlledDocumentFilter::default()
+    };
+    let now = repo.list(&current(true), PAGE).await.unwrap();
+    assert_eq!(now.items[0].header.id, id);
+    attach(&fx, second.header.id).await.unwrap();
+    fx.close::<ControlledDocuments>(second.header.id).await;
+    let now = repo.list(&current(true), PAGE).await.unwrap();
+    assert_eq!(now.total, 1);
+    assert_eq!(now.items[0].header.id, second.header.id);
+    let old = repo.find(id).await.unwrap().unwrap().case;
+    assert!(old.body.superseded_at.is_some());
+
+    let other = create("SOP-02").await.unwrap().unwrap().case;
+    let moved = repo
+        .update(
+            other.header.id,
+            other.header.revision,
+            document("SOP-01"),
+            fx.author,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .case;
+    assert_eq!(moved.body.version, 3);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn trainings_need_a_result_for_every_attendee(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let documents = fx.cases::<ControlledDocuments>();
+    let doc = documents
+        .create(document("SOP-01"), fx.author)
+        .await
+        .unwrap()
+        .unwrap()
+        .case
+        .header
+        .id;
+    let training = |document_id, passed| TrainingContent {
+        text: TrainingText {
+            title: "Vệ sinh tay".into(),
+            held_on: day(20),
+            trainer: Some("Chị Lan".into()),
+            content: Some("Các bước rửa tay".into()),
+            assessment: None,
+            attendees: vec![Attendee {
+                name: "Nguyễn An".into(),
+                department: Some("Pha chế".into()),
+                passed,
+                notes: None,
+            }],
+        },
+        document_id: Some(document_id),
+    };
+    let repo = fx.cases::<Trainings>();
+    assert_eq!(
+        repo.create(training(Uuid::nil(), None), fx.author)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        QualityRefusal::DocumentNotFound
+    );
+    let t = repo
+        .create(training(doc, None), fx.author)
+        .await
+        .unwrap()
+        .unwrap()
+        .case;
+    let id = t.header.id;
+    assert_eq!(t.body.document.as_ref().unwrap().code, "SOP-01");
+    assert_eq!(Trainings::missing(&t.body), ["kết quả của từng người dự"]);
+    repo.update(id, 1, training(doc, Some(true)), fx.author)
+        .await
+        .unwrap()
+        .unwrap();
+    fx.close::<Trainings>(id).await;
+    let found = repo
+        .list(
+            &TrainingFilter {
+                q: Some("nguyễn an".into()),
+                document_id: Some(doc),
+                ..TrainingFilter::default()
+            },
+            PAGE,
+        )
+        .await
+        .unwrap();
+    assert_eq!(found.total, 1);
+    let d = documents.find(doc).await.unwrap().unwrap().case;
+    assert_eq!(d.body.training_count, 1);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn internal_audits_close_when_every_finding_is_fixed(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let repo = fx.cases::<InternalAudits>();
+    let audit = |done_on| InternalAudit {
+        title: "Quý 4".into(),
+        scope: "Kho và phòng pha chế".into(),
+        planned_on: day(20),
+        held_on: Some(day(21)),
+        auditors: Some("Ban chất lượng".into()),
+        findings: vec![Finding {
+            description: "Thiếu nhãn vệ sinh".into(),
+            severity: Severity::Minor,
+            action: Some("In nhãn".into()),
+            responsible: Some("Tổ pha chế".into()),
+            due_on: Some(day(25)),
+            done_on,
+        }],
+        conclusion: Some("Đạt".into()),
+    };
+    let id = repo
+        .create(audit(None), fx.author)
+        .await
+        .unwrap()
+        .unwrap()
+        .case
+        .header
+        .id;
+    assert!(matches!(
+        repo.submit(id, fx.author).await.unwrap(),
+        Err(QualityRefusal::Incomplete(_))
+    ));
+    repo.update(id, 1, audit(Some(day(24))), fx.author)
+        .await
+        .unwrap()
+        .unwrap();
+    fx.close::<InternalAudits>(id).await;
 }

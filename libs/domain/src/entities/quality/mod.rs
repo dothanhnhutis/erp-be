@@ -2,8 +2,12 @@ pub mod batch_record;
 pub mod case;
 pub mod complaint;
 pub mod deviation;
+pub mod document;
+pub mod equipment;
+pub mod internal_audit;
 pub mod spec;
 pub mod test_report;
+pub mod training;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -58,6 +62,7 @@ code_enum!(QualityDoc {
     Equipment => "EQUIPMENT",
     ControlledDocument => "CONTROLLED_DOCUMENT",
     InternalAudit => "INTERNAL_AUDIT",
+    Training => "TRAINING",
 });
 
 impl QualityDoc {
@@ -71,6 +76,7 @@ impl QualityDoc {
             QualityDoc::Equipment => DocumentType::Equipment,
             QualityDoc::ControlledDocument => DocumentType::ControlledDocument,
             QualityDoc::InternalAudit => DocumentType::InternalAudit,
+            QualityDoc::Training => DocumentType::Training,
         }
     }
 
@@ -82,7 +88,9 @@ impl QualityDoc {
             QualityDoc::Deviation => Some(NotificationEntity::Deviation),
             QualityDoc::Complaint => Some(NotificationEntity::Complaint),
             QualityDoc::ControlledDocument => Some(NotificationEntity::ControlledDocument),
-            QualityDoc::Equipment | QualityDoc::InternalAudit => None,
+            QualityDoc::InternalAudit => Some(NotificationEntity::InternalAudit),
+            QualityDoc::Training => Some(NotificationEntity::Training),
+            QualityDoc::Equipment => None,
         }
     }
 }

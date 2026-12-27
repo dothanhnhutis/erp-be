@@ -594,7 +594,7 @@ async fn quality_files_belong_to_an_existing_document(pool: PgPool) {
             .attach(doc, Uuid::now_v7(), file(), None, fx.tester)
             .await
             .unwrap()
-            .is_none()
+            .is_err()
     );
     let spec = fx.draft_spec(vec![]).await.spec.id;
     let files = fx

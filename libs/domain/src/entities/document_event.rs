@@ -22,6 +22,7 @@ pub enum DocumentType {
     Equipment,
     ControlledDocument,
     InternalAudit,
+    Training,
 }
 
 impl DocumentType {
@@ -41,6 +42,7 @@ impl DocumentType {
             DocumentType::Equipment => "EQUIPMENT",
             DocumentType::ControlledDocument => "CONTROLLED_DOCUMENT",
             DocumentType::InternalAudit => "INTERNAL_AUDIT",
+            DocumentType::Training => "TRAINING",
         }
     }
 }

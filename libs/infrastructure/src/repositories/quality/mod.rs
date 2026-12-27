@@ -2,9 +2,13 @@ pub mod batch_record;
 pub mod case;
 pub mod complaint;
 pub mod deviation;
+pub mod document;
+pub mod equipment;
 pub mod file;
+pub mod internal_audit;
 pub mod spec;
 pub mod test_report;
+pub mod training;
 mod workflow;
 
 use std::str::FromStr;
@@ -149,6 +153,18 @@ const COMPLAINT_FACTS: &str = "SELECT 'Khiếu nại ' || d.doc_number, \
      CASE WHEN d.recall_needed THEN E'\\nCần thu hồi hàng' ELSE '' END \
      FROM complaints d WHERE d.id = $1 AND d.status = 'SUBMITTED'";
 
+const DOCUMENT_FACTS: &str = "SELECT 'Tài liệu ' || d.code || ' v' || d.version, \
+     d.title || E'\\nThay đổi: ' || d.change_summary \
+     FROM controlled_documents d WHERE d.id = $1 AND d.status = 'SUBMITTED'";
+
+const TRAINING_FACTS: &str = "SELECT 'Hồ sơ đào tạo ' || d.doc_number, \
+     d.title || E'\\nSố người dự: ' || jsonb_array_length(d.attendees) \
+     FROM training_records d WHERE d.id = $1 AND d.status = 'SUBMITTED'";
+
+const INTERNAL_AUDIT_FACTS: &str = "SELECT 'Đợt tự kiểm tra ' || d.doc_number, \
+     d.title || E'\\nSố điểm phát hiện: ' || jsonb_array_length(d.findings) \
+     FROM internal_audits d WHERE d.id = $1 AND d.status = 'SUBMITTED'";
+
 pub(crate) async fn review_facts(
     pool: &PgPool,
     doc: QualityDoc,
@@ -160,6 +176,9 @@ pub(crate) async fn review_facts(
         QualityDoc::BatchRecord => BATCH_RECORD_FACTS,
         QualityDoc::Deviation => DEVIATION_FACTS,
         QualityDoc::Complaint => COMPLAINT_FACTS,
+        QualityDoc::ControlledDocument => DOCUMENT_FACTS,
+        QualityDoc::Training => TRAINING_FACTS,
+        QualityDoc::InternalAudit => INTERNAL_AUDIT_FACTS,
         _ => return Ok(None),
     };
     let row: Option<(String, String)> = sqlx::query_as(sql)

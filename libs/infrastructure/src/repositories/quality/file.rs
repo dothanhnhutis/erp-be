@@ -1,22 +1,26 @@
-use std::sync::LazyLock;
+use std::{str::FromStr, sync::LazyLock};
 
 use domain::{
     entities::{
         purchase_order::UserRef,
-        quality::{QualityDoc, QualityFile},
+        quality::{DocStatus, QualityDoc, QualityFile},
         stock::CoaFile,
     },
-    repositories::{RepoError, quality::file::QualityFileRepo, stock::NewCoaFile},
+    repositories::{
+        RepoError,
+        quality::{QualityRefusal, Refusable, file::QualityFileRepo},
+        stock::NewCoaFile,
+    },
 };
 use sqlx::{
-    PgConnection, PgPool,
+    AssertSqlSafe, PgConnection, PgPool,
     types::{
         chrono::{DateTime, Utc},
         uuid::Uuid,
     },
 };
 
-use super::{UserCol, user_json};
+use super::{UserCol, accept, user_json};
 use crate::{
     persistence::error::map_sqlx_error, postgres::tx::begin_as,
     repositories::stock::vendor_lot::INSERT_FILE,
@@ -76,23 +80,55 @@ impl From<FileRow> for QualityFile {
     }
 }
 
-fn exists_sql(doc: QualityDoc) -> &'static str {
+fn table(doc: QualityDoc) -> &'static str {
     match doc {
-        QualityDoc::ItemSpec => "SELECT EXISTS (SELECT 1 FROM item_specs WHERE id = $1)",
-        QualityDoc::LotTestReport => "SELECT EXISTS (SELECT 1 FROM lot_test_reports WHERE id = $1)",
-        QualityDoc::BatchRecord => "SELECT EXISTS (SELECT 1 FROM batch_records WHERE id = $1)",
-        QualityDoc::Deviation => "SELECT EXISTS (SELECT 1 FROM deviations WHERE id = $1)",
-        QualityDoc::Complaint => "SELECT EXISTS (SELECT 1 FROM complaints WHERE id = $1)",
-        _ => "SELECT $1::UUID IS NULL",
+        QualityDoc::ItemSpec => "item_specs",
+        QualityDoc::LotTestReport => "lot_test_reports",
+        QualityDoc::BatchRecord => "batch_records",
+        QualityDoc::Deviation => "deviations",
+        QualityDoc::Complaint => "complaints",
+        QualityDoc::Equipment => "equipment",
+        QualityDoc::ControlledDocument => "controlled_documents",
+        QualityDoc::InternalAudit => "internal_audits",
+        QualityDoc::Training => "training_records",
     }
 }
 
 async fn exists(conn: &mut PgConnection, doc: QualityDoc, id: Uuid) -> Result<bool, RepoError> {
-    sqlx::query_scalar(exists_sql(doc))
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1)", table(doc));
+    sqlx::query_scalar(AssertSqlSafe(sql))
         .bind(id)
         .fetch_one(&mut *conn)
         .await
         .map_err(map_sqlx_error)
+}
+
+async fn accepts(
+    conn: &mut PgConnection,
+    doc: QualityDoc,
+    id: Uuid,
+) -> Result<Refusable<()>, RepoError> {
+    if doc != QualityDoc::ControlledDocument {
+        let found = exists(conn, doc, id).await?;
+        return Ok(if found {
+            Ok(())
+        } else {
+            Err(QualityRefusal::NotFound)
+        });
+    }
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM controlled_documents WHERE id = $1 FOR SHARE")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+    let Some(status) = status else {
+        return Ok(Err(QualityRefusal::NotFound));
+    };
+    Ok(match DocStatus::from_str(&status)? {
+        DocStatus::Draft => Ok(()),
+        other => Err(QualityRefusal::WrongStatus(other.as_str())),
+    })
 }
 
 async fn fetch(
@@ -127,13 +163,11 @@ impl QualityFileRepo for PgQualityFileRepo {
         file: NewCoaFile,
         notes: Option<String>,
         user_id: Uuid,
-    ) -> Result<Option<Vec<QualityFile>>, RepoError> {
+    ) -> Result<Refusable<Vec<QualityFile>>, RepoError> {
         let mut tx = begin_as(&self.pool, &user_id.to_string())
             .await
             .map_err(map_sqlx_error)?;
-        if !exists(&mut tx, doc, id).await? {
-            return Ok(None);
-        }
+        accept!(accepts(&mut tx, doc, id).await?);
         sqlx::query(INSERT_FILE)
             .bind(file.file_id)
             .bind(&file.original_name)
@@ -160,7 +194,7 @@ impl QualityFileRepo for PgQualityFileRepo {
         .map_err(map_sqlx_error)?;
         let files = fetch(&mut tx, doc, id, None).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
-        Ok(Some(files))
+        Ok(Ok(files))
     }
 
     async fn find(

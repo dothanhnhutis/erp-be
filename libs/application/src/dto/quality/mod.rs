@@ -2,8 +2,12 @@ pub mod batch_record;
 pub mod case;
 pub mod complaint;
 pub mod deviation;
+pub mod document;
+pub mod equipment;
+pub mod internal_audit;
 pub mod spec;
 pub mod test_report;
+pub mod training;
 
 use chrono::{DateTime, Utc};
 use domain::entities::{

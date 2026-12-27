@@ -72,6 +72,8 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::Deviation => "sai lệch",
         NotificationEntity::Complaint => "khiếu nại",
         NotificationEntity::ControlledDocument => "tài liệu kiểm soát",
+        NotificationEntity::InternalAudit => "đợt tự kiểm tra",
+        NotificationEntity::Training => "hồ sơ đào tạo",
     }
 }
 

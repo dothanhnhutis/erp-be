@@ -2,9 +2,13 @@ pub mod batch_record;
 pub mod case;
 pub mod complaint;
 pub mod deviation;
+pub mod document;
+pub mod equipment;
 pub mod file;
+pub mod internal_audit;
 pub mod spec;
 pub mod test_report;
+pub mod training;
 
 use domain::{
     entities::quality::{QualityDoc, ReleaseCheckItem, ReleaseCheckKind, ReleaseCheckState},
@@ -34,6 +38,10 @@ pub const SPEC_MISSING: &str =
 pub const LOT_NOT_FOUND: &str = "Không tìm thấy lô";
 pub const ITEM_NOT_FOUND: &str = "Không tìm thấy hàng hoá";
 pub const CUSTOMER_NOT_FOUND: &str = "Không tìm thấy khách hàng";
+pub const DOCUMENT_NOT_FOUND: &str = "Không tìm thấy tài liệu";
+pub const CODE_TAKEN: &str = "Mã này đã được dùng";
+pub const LOG_NOT_FOUND: &str = "Không tìm thấy dòng nhật ký này";
+pub const LOG_CHECKED: &str = "Dòng nhật ký này đã có người kiểm";
 pub const ORDER_NOT_FOUND: &str = "Không tìm thấy lệnh sản xuất";
 pub const BOM_LOCKED: &str =
     "Chỉ sửa được các bước sản xuất khi công thức còn nháp và chưa gửi duyệt";
@@ -42,7 +50,7 @@ pub const STEP_NOT_DONE: &str = "Bước này chưa ghi kết quả nên chưa k
 pub const STEP_KEPT: &str = "Không xoá được bước đã ghi hoặc bước lấy từ công thức";
 pub const REASON_NEEDED: &str = "Bước này đã ghi rồi; nhập lý do sửa để lưu lại";
 pub const FAILURE_UNEXPLAINED: &str = "Bước không đạt phải ghi rõ thực tế thế nào";
-pub const SELF_CHECK: &str = "Người kiểm phải khác người làm bước này";
+pub const SELF_CHECK: &str = "Người kiểm phải khác người làm";
 pub const PARTICIPATED: &str =
     "Người duyệt hồ sơ lô phải là người không làm và không kiểm bước nào trong hồ sơ";
 
@@ -62,6 +70,7 @@ pub fn doc_name(doc: QualityDoc) -> &'static str {
         QualityDoc::Equipment => "thiết bị",
         QualityDoc::ControlledDocument => "tài liệu",
         QualityDoc::InternalAudit => "đợt tự kiểm tra",
+        QualityDoc::Training => "hồ sơ đào tạo",
     }
 }
 
@@ -146,6 +155,13 @@ fn refusal(doc: QualityDoc, r: QualityRefusal) -> AppError {
         QualityRefusal::ReleaseBlocked(items) => release_blocked(&items),
         QualityRefusal::ItemNotFound => AppError::NotFound(ITEM_NOT_FOUND.into()),
         QualityRefusal::CustomerNotFound => AppError::NotFound(CUSTOMER_NOT_FOUND.into()),
+        QualityRefusal::DocumentNotFound => AppError::NotFound(DOCUMENT_NOT_FOUND.into()),
+        QualityRefusal::VersionOpen(number) => AppError::Conflict(format!(
+            "Mã tài liệu này đang có bản {number} chưa duyệt xong; hoàn tất hoặc huỷ bản đó trước"
+        )),
+        QualityRefusal::CodeTaken => AppError::Conflict(CODE_TAKEN.into()),
+        QualityRefusal::LogNotFound => AppError::NotFound(LOG_NOT_FOUND.into()),
+        QualityRefusal::LogChecked => AppError::Conflict(LOG_CHECKED.into()),
         QualityRefusal::OrderNotFound => AppError::NotFound(ORDER_NOT_FOUND.into()),
         QualityRefusal::OrderWrongStatus(status) => AppError::Conflict(format!(
             "Không lập được {name} khi lệnh sản xuất ở trạng thái {}",
@@ -167,8 +183,10 @@ fn refusal(doc: QualityDoc, r: QualityRefusal) -> AppError {
 
 pub(crate) fn may_write(actor: &Actor, doc: QualityDoc) -> bool {
     actor.has(codes::LOT_QC)
-        || (matches!(doc, QualityDoc::BatchRecord | QualityDoc::Deviation)
-            && actor.has(codes::PRODUCTION_ORDER_UPDATE))
+        || (matches!(
+            doc,
+            QualityDoc::BatchRecord | QualityDoc::Deviation | QualityDoc::Equipment
+        ) && actor.has(codes::PRODUCTION_ORDER_UPDATE))
 }
 
 pub(crate) fn require_user(actor: &Actor) -> Result<Uuid, AppError> {
@@ -216,10 +234,11 @@ mod tests {
     }
 
     #[test]
-    fn production_staff_may_only_write_batch_records_and_deviations() {
+    fn production_staff_write_only_what_happens_on_the_floor() {
         let maker = Actor::user(Uuid::nil(), [codes::PRODUCTION_ORDER_UPDATE.to_owned()]);
         assert!(may_write(&maker, QualityDoc::BatchRecord));
         assert!(may_write(&maker, QualityDoc::Deviation));
+        assert!(may_write(&maker, QualityDoc::Equipment));
         assert!(!may_write(&maker, QualityDoc::Complaint));
         assert!(!may_write(&maker, QualityDoc::ItemSpec));
         let qc = Actor::user(Uuid::nil(), [codes::LOT_QC.to_owned()]);

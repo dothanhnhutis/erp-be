@@ -1,5 +1,6 @@
 pub mod batch_record;
 pub mod case;
+pub mod equipment;
 pub mod file;
 pub mod spec;
 pub mod test_report;
@@ -29,6 +30,11 @@ pub enum QualityRefusal {
     ReleaseBlocked(Vec<ReleaseCheckItem>),
     ItemNotFound,
     CustomerNotFound,
+    DocumentNotFound,
+    VersionOpen(String),
+    CodeTaken,
+    LogNotFound,
+    LogChecked,
     OrderNotFound,
     OrderWrongStatus(ProductionOrderStatus),
     RecordExists(String),

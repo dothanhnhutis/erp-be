@@ -40,6 +40,30 @@ pub(super) fn needed(value: String, label: &str) -> Result<String, AppError> {
     text(Some(value)).ok_or_else(|| AppError::Validation(format!("Vui lòng nhập {label}")))
 }
 
+pub(super) fn cell(
+    place: &str,
+    label: &str,
+    value: Option<String>,
+    max: usize,
+) -> Result<Option<String>, AppError> {
+    match text(value) {
+        Some(v) if v.chars().count() > max => Err(AppError::Validation(format!(
+            "{place}: {label} tối đa {max} ký tự"
+        ))),
+        v => Ok(v),
+    }
+}
+
+pub(super) fn row_cell(
+    place: &str,
+    label: &str,
+    value: String,
+    max: usize,
+) -> Result<String, AppError> {
+    cell(place, label, Some(value), max)?
+        .ok_or_else(|| AppError::Validation(format!("{place}: chưa nhập {label}")))
+}
+
 pub struct CaseService<C, R> {
     repo: R,
     kind: PhantomData<C>,

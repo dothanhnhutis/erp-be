@@ -235,6 +235,8 @@ pub enum NotificationEntity {
     Deviation,
     Complaint,
     ControlledDocument,
+    InternalAudit,
+    Training,
 }
 
 impl NotificationEntity {
@@ -260,6 +262,8 @@ impl NotificationEntity {
             NotificationEntity::Deviation => "DEVIATION",
             NotificationEntity::Complaint => "COMPLAINT",
             NotificationEntity::ControlledDocument => "CONTROLLED_DOCUMENT",
+            NotificationEntity::InternalAudit => "INTERNAL_AUDIT",
+            NotificationEntity::Training => "TRAINING",
         }
     }
 
@@ -285,6 +289,8 @@ impl NotificationEntity {
             NotificationEntity::Deviation => "deviations",
             NotificationEntity::Complaint => "complaints",
             NotificationEntity::ControlledDocument => "documents",
+            NotificationEntity::InternalAudit => "internal-audits",
+            NotificationEntity::Training => "trainings",
         };
         format!("/{base}/{id}")
     }
@@ -314,6 +320,8 @@ impl std::str::FromStr for NotificationEntity {
             "DEVIATION" => Ok(NotificationEntity::Deviation),
             "COMPLAINT" => Ok(NotificationEntity::Complaint),
             "CONTROLLED_DOCUMENT" => Ok(NotificationEntity::ControlledDocument),
+            "INTERNAL_AUDIT" => Ok(NotificationEntity::InternalAudit),
+            "TRAINING" => Ok(NotificationEntity::Training),
             other => Err(DomainError::InvalidNotificationEntity(other.to_owned())),
         }
     }

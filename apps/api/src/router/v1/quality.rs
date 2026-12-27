@@ -20,6 +20,11 @@ use crate::{
                 get_case_handler, list_cases_handler, reject_case_handler, submit_case_handler,
                 update_case_handler,
             },
+            equipment::{
+                add_equipment_log_handler, check_equipment_log_handler, create_equipment_handler,
+                get_equipment_handler, list_equipment_handler, list_equipment_logs_handler,
+                update_equipment_handler,
+            },
             file::{
                 attach_quality_file_handler, download_quality_file_handler,
                 list_quality_files_handler,
@@ -111,6 +116,30 @@ where
         .route("/{id}/submit", post(submit_batch_record_handler))
         .route("/{id}/approve", post(approve_batch_record_handler))
         .route("/{id}/reject", post(reject_batch_record_handler))
+}
+
+pub fn create_equipment_routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AppState: FromRef<S>,
+{
+    Router::new()
+        .route(
+            "/",
+            get(list_equipment_handler).post(create_equipment_handler),
+        )
+        .route(
+            "/{id}",
+            get(get_equipment_handler).put(update_equipment_handler),
+        )
+        .route(
+            "/{id}/logs",
+            get(list_equipment_logs_handler).post(add_equipment_log_handler),
+        )
+        .route(
+            "/{id}/logs/{log_id}/check",
+            post(check_equipment_log_handler),
+        )
 }
 
 pub fn create_case_routes<C, S>() -> Router<S>

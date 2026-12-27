@@ -50,6 +50,7 @@ pub trait PgCase: QualityCase {
 
     fn check(
         tx: &mut Transaction<'_, Postgres>,
+        id: Option<Uuid>,
         content: &Self::Content,
     ) -> impl Future<Output = Result<Refusable<()>, RepoError>> + Send;
 
@@ -305,7 +306,7 @@ impl<C: PgCase> CaseRepo<C> for PgCaseRepo<C> {
 
     async fn create(&self, content: C::Content, user_id: Uuid) -> CaseWrite<C::Body> {
         let mut tx = self.begin(user_id).await?;
-        accept!(C::check(&mut tx, &content).await?);
+        accept!(C::check(&mut tx, None, &content).await?);
         let number = next_document_number(&mut tx, C::PREFIX)
             .await
             .map_err(map_sqlx_error)?;
@@ -327,7 +328,7 @@ impl<C: PgCase> CaseRepo<C> for PgCaseRepo<C> {
                 .await?
                 .and_then(|d| d.at_revision(revision))
         );
-        accept!(C::check(&mut tx, &content).await?);
+        accept!(C::check(&mut tx, Some(id), &content).await?);
         C::write(&mut tx, id, &content).await?;
         finish::<C>(tx, id).await
     }

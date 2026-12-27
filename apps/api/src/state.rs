@@ -25,8 +25,8 @@ use application::services::{
         vendor_payment::VendorPaymentService,
     },
     quality::{
-        batch_record::BatchRecordService, case::CaseService, file::QualityFileService,
-        spec::SpecService, test_report::TestReportService,
+        batch_record::BatchRecordService, case::CaseService, equipment::EquipmentService,
+        file::QualityFileService, spec::SpecService, test_report::TestReportService,
     },
     role_service::RoleService,
     sales::{
@@ -57,7 +57,10 @@ use application::services::{
     warehouse::{bin::BinService, location::LocationService, zone::ZoneService},
 };
 use axum::extract::FromRef;
-use domain::entities::quality::{complaint::Complaints, deviation::Deviations};
+use domain::entities::quality::{
+    complaint::Complaints, deviation::Deviations, document::ControlledDocuments,
+    internal_audit::InternalAudits, training::Trainings,
+};
 use tokio::sync::watch;
 
 use infrastructure::{
@@ -84,8 +87,8 @@ use infrastructure::{
             vendor_invoice::PgVendorInvoiceRepo, vendor_payment::PgVendorPaymentRepo,
         },
         quality::{
-            batch_record::PgBatchRecordRepo, case::PgCaseRepo, file::PgQualityFileRepo,
-            spec::PgSpecRepo, test_report::PgTestReportRepo,
+            batch_record::PgBatchRecordRepo, case::PgCaseRepo, equipment::PgEquipmentRepo,
+            file::PgQualityFileRepo, spec::PgSpecRepo, test_report::PgTestReportRepo,
         },
         role_repo::PgRoleRepo,
         sales::{
@@ -164,6 +167,10 @@ pub struct AppState {
     pub batch_record_service: Arc<BatchRecordService<PgBatchRecordRepo>>,
     pub deviation_service: Arc<CaseService<Deviations, PgCaseRepo<Deviations>>>,
     pub complaint_service: Arc<CaseService<Complaints, PgCaseRepo<Complaints>>>,
+    pub document_service: Arc<CaseService<ControlledDocuments, PgCaseRepo<ControlledDocuments>>>,
+    pub training_service: Arc<CaseService<Trainings, PgCaseRepo<Trainings>>>,
+    pub internal_audit_service: Arc<CaseService<InternalAudits, PgCaseRepo<InternalAudits>>>,
+    pub equipment_service: Arc<EquipmentService<PgEquipmentRepo>>,
     pub quality_file_service: Arc<QualityFileService<PgQualityFileRepo, S3Storage>>,
     pub company: Arc<CompanyResponse>,
     pub operation_mode_service: Arc<OperationModeService<PgOperationModeRepo>>,
@@ -317,6 +324,11 @@ impl AppState {
         )));
         let deviation_service = Arc::new(CaseService::new(PgCaseRepo::new(pg_pool.clone())));
         let complaint_service = Arc::new(CaseService::new(PgCaseRepo::new(pg_pool.clone())));
+        let document_service = Arc::new(CaseService::new(PgCaseRepo::new(pg_pool.clone())));
+        let training_service = Arc::new(CaseService::new(PgCaseRepo::new(pg_pool.clone())));
+        let internal_audit_service = Arc::new(CaseService::new(PgCaseRepo::new(pg_pool.clone())));
+        let equipment_service =
+            Arc::new(EquipmentService::new(PgEquipmentRepo::new(pg_pool.clone())));
         let quality_file_service = Arc::new(QualityFileService::new(
             PgQualityFileRepo::new(pg_pool.clone()),
             S3Storage::new(&config.storage),
@@ -438,6 +450,10 @@ impl AppState {
             batch_record_service,
             deviation_service,
             complaint_service,
+            document_service,
+            training_service,
+            internal_audit_service,
+            equipment_service,
             quality_file_service,
             company: Arc::new((&config.company).into()),
             operation_mode_service,

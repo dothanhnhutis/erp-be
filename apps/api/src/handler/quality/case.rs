@@ -7,7 +7,10 @@ use application::{
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::{
-    entities::quality::{complaint::Complaints, deviation::Deviations},
+    entities::quality::{
+        complaint::Complaints, deviation::Deviations, document::ControlledDocuments,
+        internal_audit::InternalAudits, training::Trainings,
+    },
     permissions::{LotQc, StockView},
 };
 use infrastructure::repositories::quality::case::{PgCase, PgCaseRepo};
@@ -30,16 +33,24 @@ pub trait ApiCase: CaseSpec + PgCase {
         Self: Sized;
 }
 
-impl ApiCase for Deviations {
-    fn service(state: &AppState) -> &CaseService<Self, PgCaseRepo<Self>> {
-        &state.deviation_service
-    }
+macro_rules! api_case {
+    ($($case:ty => $service:ident),* $(,)?) => {
+        $(
+            impl ApiCase for $case {
+                fn service(state: &AppState) -> &CaseService<Self, PgCaseRepo<Self>> {
+                    &state.$service
+                }
+            }
+        )*
+    };
 }
 
-impl ApiCase for Complaints {
-    fn service(state: &AppState) -> &CaseService<Self, PgCaseRepo<Self>> {
-        &state.complaint_service
-    }
+api_case! {
+    Deviations => deviation_service,
+    Complaints => complaint_service,
+    ControlledDocuments => document_service,
+    Trainings => training_service,
+    InternalAudits => internal_audit_service,
 }
 
 pub async fn list_cases_handler<C: ApiCase>(
