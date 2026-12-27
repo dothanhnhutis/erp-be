@@ -42,7 +42,9 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
-    repositories::{catalog::count, notification, operation_mode::operation_mode},
+    repositories::{
+        catalog::count, notification, operation_mode::operation_mode, quality::release_check,
+    },
 };
 
 #[derive(Clone)]
@@ -713,6 +715,15 @@ impl LotRepo for PgLotRepo {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        if action == QcAction::Release
+            && let Some(check) = release_check(&mut tx, lot_id, mode).await?
+        {
+            let missing = check.blocking();
+            if !missing.is_empty() {
+                return Ok(LotQcWrite::GmpMissing(missing));
             }
         }
 

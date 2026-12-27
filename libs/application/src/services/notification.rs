@@ -66,6 +66,12 @@ fn doc_label(entity: NotificationEntity) -> &'static str {
         NotificationEntity::Payable => "công nợ NCC",
         NotificationEntity::CustomerReceipt => "phiếu thu khách hàng",
         NotificationEntity::StockIssue => "phiếu xuất kho",
+        NotificationEntity::ItemSpec => "tiêu chuẩn",
+        NotificationEntity::LotTestReport => "phiếu kiểm nghiệm",
+        NotificationEntity::BatchRecord => "hồ sơ lô sản xuất",
+        NotificationEntity::Deviation => "sai lệch",
+        NotificationEntity::Complaint => "khiếu nại",
+        NotificationEntity::ControlledDocument => "tài liệu kiểm soát",
     }
 }
 
@@ -599,6 +605,11 @@ pub fn render(job: &CreateNotificationJob, facts: &NotificationFacts) -> NewNoti
                 json!({ "period": period }),
             )
         }
+        NotificationFacts::QualityPendingReview { name, body } => (
+            format!("{name} chờ duyệt"),
+            body.clone(),
+            json!({ "name": name }),
+        ),
         NotificationFacts::BomPendingApproval {
             item_code,
             item_name,
@@ -2104,7 +2115,8 @@ mod tests {
             kinds,
             [
                 NotificationType::LotQcPending,
-                NotificationType::LotRetestDue
+                NotificationType::LotRetestDue,
+                NotificationType::QualityPendingReview
             ]
         );
         assert!(list[0].email_enabled && list[0].email_default);

@@ -19,6 +19,7 @@ pub mod payable;
 pub mod production;
 pub mod production_plan;
 pub mod purchasing;
+pub mod quality;
 pub mod receivable;
 pub mod sales;
 pub mod scheduled_job;

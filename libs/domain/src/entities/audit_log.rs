@@ -383,6 +383,33 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         ],
     ),
     table(
+        "item_specs",
+        "Tiêu chuẩn chất lượng",
+        ID,
+        &[
+            reference("item_id", "items"),
+            LabelPart::Prefixed("phiên bản ", "version"),
+        ],
+    ),
+    table(
+        "item_spec_criteria",
+        "Chỉ tiêu của tiêu chuẩn",
+        ID,
+        line_of!("spec_id", "item_specs"),
+    ),
+    table(
+        "lot_test_reports",
+        "Phiếu kiểm nghiệm",
+        ID,
+        number!("report_number"),
+    ),
+    table(
+        "lot_test_report_results",
+        "Kết quả kiểm nghiệm",
+        ID,
+        line_of!("report_id", "lot_test_reports"),
+    ),
+    table(
         "production_orders",
         "Lệnh sản xuất",
         ID,

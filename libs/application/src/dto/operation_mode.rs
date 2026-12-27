@@ -49,6 +49,7 @@ pub struct GmpReadinessResponse {
     pub untested: u64,
     pub sale_blocked: u64,
     pub warehouse_accepted: u64,
+    pub items_without_spec: u64,
 }
 
 impl From<GmpReadiness> for GmpReadinessResponse {
@@ -60,6 +61,7 @@ impl From<GmpReadiness> for GmpReadinessResponse {
             untested: r.untested,
             sale_blocked: r.sale_blocked,
             warehouse_accepted: r.warehouse_accepted,
+            items_without_spec: r.items_without_spec,
         }
     }
 }

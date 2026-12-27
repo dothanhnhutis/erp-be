@@ -11,6 +11,7 @@ pub mod operation_mode;
 pub mod password_reset_service;
 pub mod production;
 pub mod purchasing;
+pub mod quality;
 pub mod role_service;
 pub mod sales;
 pub mod scheduled_job;

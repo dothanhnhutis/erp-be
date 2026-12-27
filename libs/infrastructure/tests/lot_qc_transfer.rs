@@ -262,6 +262,7 @@ impl Fx {
             LotQcWrite::VendorLotMissing => LotQcWrite::VendorLotMissing,
             LotQcWrite::CoaMissing => LotQcWrite::CoaMissing,
             LotQcWrite::Expired(d) => LotQcWrite::Expired(d),
+            LotQcWrite::GmpMissing(items) => LotQcWrite::GmpMissing(items),
         }
     }
 

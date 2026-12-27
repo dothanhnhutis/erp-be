@@ -144,6 +144,9 @@ pub enum DomainError {
     #[error("Cách / kết quả đánh giá lại lô không hợp lệ: {0}")]
     InvalidReevaluation(String),
 
+    #[error("Mã của hồ sơ chất lượng không hợp lệ: {0}")]
+    InvalidQualityCode(String),
+
     #[error("Hành động trong nhật ký không hợp lệ: {0}")]
     InvalidAuditAction(String),
 

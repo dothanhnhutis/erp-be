@@ -23,6 +23,7 @@ pub enum NotificationType {
     VendorInvoiceDueDigest,
     CustomerReceiptPendingApproval,
     DeliveryProblem,
+    QualityPendingReview,
 }
 
 impl NotificationType {
@@ -43,6 +44,7 @@ impl NotificationType {
         NotificationType::VendorInvoiceDueDigest,
         NotificationType::CustomerReceiptPendingApproval,
         NotificationType::DeliveryProblem,
+        NotificationType::QualityPendingReview,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -63,6 +65,7 @@ impl NotificationType {
             NotificationType::VendorInvoiceDueDigest => "VENDOR_INVOICE_DUE_DIGEST",
             NotificationType::CustomerReceiptPendingApproval => "CUSTOMER_RECEIPT_PENDING_APPROVAL",
             NotificationType::DeliveryProblem => "DELIVERY_PROBLEM",
+            NotificationType::QualityPendingReview => "QUALITY_PENDING_REVIEW",
         }
     }
 
@@ -92,6 +95,7 @@ impl NotificationType {
             }
             NotificationType::CustomerReceiptPendingApproval => "Phiếu thu khách hàng chờ duyệt",
             NotificationType::DeliveryProblem => "Khách báo có vấn đề khi nhận hàng",
+            NotificationType::QualityPendingReview => "Hồ sơ chất lượng chờ duyệt",
         }
     }
 
@@ -115,6 +119,7 @@ impl NotificationType {
             NotificationType::VendorInvoiceDueDigest => &[codes::VENDOR_PAYMENT_VIEW],
             NotificationType::CustomerReceiptPendingApproval => &[codes::CUSTOMER_RECEIPT_APPROVE],
             NotificationType::DeliveryProblem => &[codes::SALES_ORDER_VIEW],
+            NotificationType::QualityPendingReview => &[codes::LOT_QC],
         }
     }
 
@@ -125,6 +130,7 @@ impl NotificationType {
             | NotificationType::LotReleased
             | NotificationType::StockCountCounted
             | NotificationType::BomPendingApproval
+            | NotificationType::QualityPendingReview
             | NotificationType::VendorPaymentPendingApproval
             | NotificationType::CustomerReceiptPendingApproval
             | NotificationType::ProductionOrderReleased => Severity::Info,
@@ -151,6 +157,7 @@ impl NotificationType {
             | NotificationType::VendorPaymentPendingApproval
             | NotificationType::CustomerReceiptPendingApproval
             | NotificationType::DeliveryProblem
+            | NotificationType::QualityPendingReview
             | NotificationType::VendorInvoiceDueDigest => true,
             NotificationType::PoConfirmed
             | NotificationType::LotReleased
@@ -222,6 +229,12 @@ pub enum NotificationEntity {
     Payable,
     CustomerReceipt,
     StockIssue,
+    ItemSpec,
+    LotTestReport,
+    BatchRecord,
+    Deviation,
+    Complaint,
+    ControlledDocument,
 }
 
 impl NotificationEntity {
@@ -241,6 +254,12 @@ impl NotificationEntity {
             NotificationEntity::Payable => "PAYABLE",
             NotificationEntity::CustomerReceipt => "CUSTOMER_RECEIPT",
             NotificationEntity::StockIssue => "STOCK_ISSUE",
+            NotificationEntity::ItemSpec => "ITEM_SPEC",
+            NotificationEntity::LotTestReport => "LOT_TEST_REPORT",
+            NotificationEntity::BatchRecord => "BATCH_RECORD",
+            NotificationEntity::Deviation => "DEVIATION",
+            NotificationEntity::Complaint => "COMPLAINT",
+            NotificationEntity::ControlledDocument => "CONTROLLED_DOCUMENT",
         }
     }
 
@@ -260,6 +279,12 @@ impl NotificationEntity {
             NotificationEntity::VendorPayment => "vendor-payments",
             NotificationEntity::CustomerReceipt => "customer-receipts",
             NotificationEntity::StockIssue => "stock-issues",
+            NotificationEntity::ItemSpec => "item-specs",
+            NotificationEntity::LotTestReport => "test-reports",
+            NotificationEntity::BatchRecord => "batch-records",
+            NotificationEntity::Deviation => "deviations",
+            NotificationEntity::Complaint => "complaints",
+            NotificationEntity::ControlledDocument => "documents",
         };
         format!("/{base}/{id}")
     }
@@ -283,6 +308,12 @@ impl std::str::FromStr for NotificationEntity {
             "PAYABLE" => Ok(NotificationEntity::Payable),
             "CUSTOMER_RECEIPT" => Ok(NotificationEntity::CustomerReceipt),
             "STOCK_ISSUE" => Ok(NotificationEntity::StockIssue),
+            "ITEM_SPEC" => Ok(NotificationEntity::ItemSpec),
+            "LOT_TEST_REPORT" => Ok(NotificationEntity::LotTestReport),
+            "BATCH_RECORD" => Ok(NotificationEntity::BatchRecord),
+            "DEVIATION" => Ok(NotificationEntity::Deviation),
+            "COMPLAINT" => Ok(NotificationEntity::Complaint),
+            "CONTROLLED_DOCUMENT" => Ok(NotificationEntity::ControlledDocument),
             other => Err(DomainError::InvalidNotificationEntity(other.to_owned())),
         }
     }

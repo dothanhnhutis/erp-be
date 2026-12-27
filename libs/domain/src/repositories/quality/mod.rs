@@ -1,0 +1,26 @@
+pub mod file;
+pub mod spec;
+pub mod test_report;
+
+use crate::entities::{quality::ReleaseCheckItem, stock::LotStatus};
+
+pub type Refusable<T> = Result<T, QualityRefusal>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QualityRefusal {
+    NotFound,
+    WrongStatus(&'static str),
+    Stale,
+    AlreadySubmitted,
+    NotSubmitted,
+    SelfApproval,
+    ItemNotUsable,
+    NoCriteria,
+    LotNotFound,
+    LotWrongStatus(LotStatus),
+    SpecMissing,
+    ReportOpen(String),
+    UnknownLine(i32),
+    Incomplete(Vec<String>),
+    ReleaseBlocked(Vec<ReleaseCheckItem>),
+}

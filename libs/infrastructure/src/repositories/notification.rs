@@ -8,6 +8,7 @@ use domain::{
             NotificationActor, NotificationEntity, NotificationRecord, NotificationType,
         },
         production::ProductionType,
+        quality::QualityDoc,
         scheduled_job::vn_date,
         stock::LotStatus,
         stock_alert::AlertSettings,
@@ -37,7 +38,10 @@ use crate::{
     outbox,
     persistence::error::map_sqlx_error,
     postgres::tx::begin_as,
-    repositories::{production::order::material_status, purchasing::payable, stock::alert},
+    repositories::{
+        production::order::material_status, purchasing::payable, quality::review_facts,
+        stock::alert,
+    },
 };
 
 const SYSTEM_ACTOR: &str = "SYSTEM";
@@ -781,6 +785,12 @@ impl NotificationDispatchRepo for PgNotificationRepo {
                     entity_id,
                 )
                 .await
+            }
+            (NotificationType::QualityPendingReview, entity) => {
+                match QualityDoc::from_str(entity.as_str()) {
+                    Ok(doc) => review_facts(&self.pool, doc, entity_id).await,
+                    Err(_) => Ok(None),
+                }
             }
             (NotificationType::BomPendingApproval, NotificationEntity::Bom) => {
                 type Row = (String, String, i32, String, NaiveDate, i64);

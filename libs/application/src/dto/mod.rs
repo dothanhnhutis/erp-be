@@ -23,6 +23,7 @@ pub mod password_reset;
 pub mod production;
 pub mod production_plan;
 pub mod purchasing;
+pub mod quality;
 pub mod recall;
 pub mod role;
 pub mod sales;

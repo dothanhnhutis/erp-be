@@ -1,0 +1,187 @@
+pub mod file;
+pub mod spec;
+pub mod test_report;
+
+use domain::{
+    entities::quality::{QualityDoc, ReleaseCheckItem, ReleaseCheckKind, ReleaseCheckState},
+    repositories::quality::{QualityRefusal, Refusable},
+};
+use uuid::Uuid;
+
+use crate::{
+    authz::Actor,
+    dto::production::ReasonRequest,
+    errors::AppError,
+    services::{
+        master_data::{DecimalLimit, normalize_optional_text},
+        stock::lot::lot_status_label,
+    },
+};
+
+pub const USER_REQUIRED: &str = "Chỉ người dùng đăng nhập mới lập, gửi duyệt hoặc duyệt hồ sơ";
+pub const REASON_REQUIRED: &str = "Vui lòng nhập lý do (tối đa 1000 ký tự)";
+pub const ITEM_NOT_USABLE: &str =
+    "Hàng hoá không tồn tại, đang tắt hoặc không quản lý tồn kho; không lập tiêu chuẩn được";
+pub const NO_CRITERIA: &str = "Tiêu chuẩn phải có ít nhất một chỉ tiêu mới gửi duyệt được";
+pub const SPEC_MISSING: &str =
+    "Hàng của lô chưa có tiêu chuẩn đang dùng; lập và duyệt tiêu chuẩn trước";
+pub const LOT_NOT_FOUND: &str = "Không tìm thấy lô";
+
+pub(crate) const VALUE_LIMIT: DecimalLimit = DecimalLimit {
+    max_scale: 6,
+    int_digits: 12,
+    allow_zero: true,
+};
+
+pub fn doc_name(doc: QualityDoc) -> &'static str {
+    match doc {
+        QualityDoc::ItemSpec => "tiêu chuẩn",
+        QualityDoc::LotTestReport => "phiếu kiểm nghiệm",
+        QualityDoc::BatchRecord => "hồ sơ lô sản xuất",
+        QualityDoc::Deviation => "phiếu sai lệch",
+        QualityDoc::Complaint => "phiếu khiếu nại",
+        QualityDoc::Equipment => "thiết bị",
+        QualityDoc::ControlledDocument => "tài liệu",
+        QualityDoc::InternalAudit => "đợt tự kiểm tra",
+    }
+}
+
+fn status_name(code: &str) -> &str {
+    match code {
+        "DRAFT" => "nháp",
+        "SUBMITTED" => "chờ duyệt",
+        "ACTIVE" => "đang dùng",
+        "APPROVED" => "đã duyệt",
+        "OBSOLETE" => "ngưng dùng",
+        "CANCELLED" => "đã huỷ",
+        other => other,
+    }
+}
+
+pub fn release_item_message(item: ReleaseCheckItem) -> &'static str {
+    match (item.kind, item.state) {
+        (ReleaseCheckKind::Coa, _) => "chưa có COA",
+        (ReleaseCheckKind::TestReport, ReleaseCheckState::Failed) => {
+            "phiếu kiểm nghiệm gần nhất không đạt"
+        }
+        (ReleaseCheckKind::TestReport, _) => "chưa có phiếu kiểm nghiệm đạt đã duyệt",
+    }
+}
+
+pub fn release_blocked(items: &[ReleaseCheckItem]) -> AppError {
+    let missing: Vec<&str> = items.iter().map(|i| release_item_message(*i)).collect();
+    AppError::Conflict(format!(
+        "Chưa đủ điều kiện duyệt lô theo GMP: {}",
+        missing.join("; ")
+    ))
+}
+
+pub(crate) fn unwrap<T>(doc: QualityDoc, written: Refusable<T>) -> Result<T, AppError> {
+    written.map_err(|r| refusal(doc, r))
+}
+
+pub(crate) fn not_found(doc: QualityDoc) -> AppError {
+    AppError::NotFound(format!("Không tìm thấy {}", doc_name(doc)))
+}
+
+fn refusal(doc: QualityDoc, r: QualityRefusal) -> AppError {
+    let name = doc_name(doc);
+    match r {
+        QualityRefusal::NotFound => not_found(doc),
+        QualityRefusal::WrongStatus(status) => AppError::Conflict(format!(
+            "Không thực hiện được khi {name} ở trạng thái {}",
+            status_name(status)
+        )),
+        QualityRefusal::Stale => AppError::Stale(format!(
+            "Hồ sơ ({name}) vừa được người khác sửa; tải bản mới rồi làm lại để không ghi đè"
+        )),
+        QualityRefusal::AlreadySubmitted => {
+            AppError::Conflict(format!("Đã gửi duyệt {name}, đang chờ duyệt"))
+        }
+        QualityRefusal::NotSubmitted => AppError::Conflict(format!("Chưa gửi duyệt {name}")),
+        QualityRefusal::SelfApproval => AppError::Conflict(format!(
+            "Người duyệt {name} phải khác người lập và người gửi duyệt"
+        )),
+        QualityRefusal::ItemNotUsable => AppError::Validation(ITEM_NOT_USABLE.into()),
+        QualityRefusal::NoCriteria => AppError::Validation(NO_CRITERIA.into()),
+        QualityRefusal::LotNotFound => AppError::NotFound(LOT_NOT_FOUND.into()),
+        QualityRefusal::LotWrongStatus(s) => AppError::Conflict(format!(
+            "Không lập được {name} cho lô ở trạng thái {}",
+            lot_status_label(s)
+        )),
+        QualityRefusal::SpecMissing => AppError::Conflict(SPEC_MISSING.into()),
+        QualityRefusal::ReportOpen(number) => AppError::Conflict(format!(
+            "Lô đang có phiếu kiểm nghiệm {number} chưa xong; hoàn tất hoặc huỷ phiếu đó trước"
+        )),
+        QualityRefusal::UnknownLine(line) => {
+            AppError::Validation(format!("Không có dòng {line} trong {name}"))
+        }
+        QualityRefusal::Incomplete(missing) => {
+            AppError::Validation(format!("Còn thiếu: {}", missing.join("; ")))
+        }
+        QualityRefusal::ReleaseBlocked(items) => release_blocked(&items),
+    }
+}
+
+pub(crate) fn require_user(actor: &Actor) -> Result<Uuid, AppError> {
+    actor
+        .user_id()
+        .ok_or_else(|| AppError::Forbidden(USER_REQUIRED.into()))
+}
+
+pub(crate) fn require_reason(req: &ReasonRequest) -> Result<String, AppError> {
+    normalize_optional_text(&req.reason).ok_or_else(|| AppError::Validation(REASON_REQUIRED.into()))
+}
+
+pub(crate) fn text(value: Option<String>) -> Option<String> {
+    value.as_deref().and_then(normalize_optional_text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_name_the_document_and_what_is_missing() {
+        let message = |r| match refusal(QualityDoc::LotTestReport, r) {
+            AppError::Conflict(m) | AppError::Validation(m) => m,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            message(QualityRefusal::WrongStatus("APPROVED")),
+            "Không thực hiện được khi phiếu kiểm nghiệm ở trạng thái đã duyệt"
+        );
+        assert_eq!(
+            message(QualityRefusal::Incomplete(vec![
+                "ngày kiểm".into(),
+                "pH".into()
+            ])),
+            "Còn thiếu: ngày kiểm; pH"
+        );
+        assert_eq!(
+            message(QualityRefusal::ReleaseBlocked(vec![ReleaseCheckItem {
+                kind: ReleaseCheckKind::TestReport,
+                state: ReleaseCheckState::Missing,
+            }])),
+            "Chưa đủ điều kiện duyệt lô theo GMP: chưa có phiếu kiểm nghiệm đạt đã duyệt"
+        );
+    }
+
+    #[test]
+    fn reasons_cannot_be_blank() {
+        assert!(
+            require_reason(&ReasonRequest {
+                reason: "  ".into()
+            })
+            .is_err()
+        );
+        assert_eq!(
+            require_reason(&ReasonRequest {
+                reason: " sai ".into()
+            })
+            .unwrap(),
+            "sai"
+        );
+        assert!(require_user(&Actor::System).is_err());
+    }
+}

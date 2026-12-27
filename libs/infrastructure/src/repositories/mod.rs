@@ -7,6 +7,7 @@ pub mod operation_mode;
 pub mod password_token_repo;
 pub mod production;
 pub mod purchasing;
+pub mod quality;
 pub mod role_repo;
 pub mod sales;
 pub mod scheduled_job;

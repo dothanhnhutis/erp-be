@@ -22,6 +22,7 @@ use crate::{
         },
     },
     errors::AppError,
+    services::quality::release_blocked,
     services::{
         master_data::normalize_optional_text, stock::opening::normalize_market_lot_code,
         user_service::NOTHING_TO_UPDATE,
@@ -303,6 +304,7 @@ impl<R: LotRepo> LotService<R> {
                 return Err(AppError::Conflict(QC_VENDOR_LOT_MISSING.into()));
             }
             LotQcWrite::CoaMissing => return Err(AppError::Conflict(QC_COA_MISSING.into())),
+            LotQcWrite::GmpMissing(items) => return Err(release_blocked(&items)),
             LotQcWrite::Expired(expiry) => return Err(qc_expired(expiry)),
         };
         tracing::info!(
@@ -456,6 +458,7 @@ mod tests {
                 LotQcWrite::WrongStatus(s) => LotQcWrite::WrongStatus(s),
                 LotQcWrite::VendorLotMissing => LotQcWrite::VendorLotMissing,
                 LotQcWrite::CoaMissing => LotQcWrite::CoaMissing,
+                LotQcWrite::GmpMissing(items) => LotQcWrite::GmpMissing(items),
                 LotQcWrite::Expired(d) => LotQcWrite::Expired(d),
             })
         }

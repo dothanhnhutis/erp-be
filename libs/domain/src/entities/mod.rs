@@ -24,6 +24,7 @@ pub mod payable;
 pub mod production;
 pub mod production_plan;
 pub mod purchase_order;
+pub mod quality;
 pub mod recall;
 pub mod receivable;
 pub mod role;

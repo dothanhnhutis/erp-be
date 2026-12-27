@@ -104,6 +104,7 @@ pub struct GmpReadiness {
     pub untested: u64,
     pub sale_blocked: u64,
     pub warehouse_accepted: u64,
+    pub items_without_spec: u64,
 }
 
 #[cfg(test)]

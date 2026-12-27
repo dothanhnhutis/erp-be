@@ -5,6 +5,7 @@ use crate::{
     entities::{
         item::ItemType,
         lot_trace::{LotTrace, MarketLotDetail, MarketLotSummary, TraceDirection},
+        quality::ReleaseCheckItem,
         recall::LotRecall,
         stock::{
             BalanceRecord, LotDetail, LotRecord, LotReevaluation, LotStatus, LotTest,
@@ -270,6 +271,7 @@ pub enum LotQcWrite<T> {
     WrongStatus(LotStatus),
     VendorLotMissing,
     CoaMissing,
+    GmpMissing(Vec<ReleaseCheckItem>),
     Expired(PartialDate),
 }
 

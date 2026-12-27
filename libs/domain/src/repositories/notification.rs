@@ -62,6 +62,10 @@ pub enum NotificationFacts {
         still_open: bool,
     },
     StockAlertDigest(Box<AlertDigest>),
+    QualityPendingReview {
+        name: String,
+        body: String,
+    },
     BomPendingApproval {
         item_code: String,
         item_name: String,

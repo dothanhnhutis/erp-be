@@ -123,6 +123,14 @@ impl OperationModeRepo for PgOperationModeRepo {
             .fetch_one(&self.pool)
             .await
             .map_err(map_sqlx_error)?;
+        let without_spec: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM items i WHERE i.is_active AND i.is_stock_tracked \
+             AND i.requires_qc AND NOT EXISTS (SELECT 1 FROM item_specs s \
+                                               WHERE s.item_id = i.id AND s.status = 'ACTIVE')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
         Ok(GmpReadiness {
             missing_coa: count(missing_coa),
             expired_in_stock: count(expired_in_stock),
@@ -130,6 +138,7 @@ impl OperationModeRepo for PgOperationModeRepo {
             untested: count(untested),
             sale_blocked: count(sale_blocked),
             warehouse_accepted: count(accepted),
+            items_without_spec: count(without_spec),
         })
     }
 

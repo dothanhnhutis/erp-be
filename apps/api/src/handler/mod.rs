@@ -1,10 +1,12 @@
 pub mod audit_log;
 pub mod auth;
 pub mod catalog;
+pub mod company;
 pub mod notification;
 pub mod operation_mode;
 pub mod production;
 pub mod purchasing;
+pub mod quality;
 pub mod role;
 pub mod sales;
 pub mod stock;

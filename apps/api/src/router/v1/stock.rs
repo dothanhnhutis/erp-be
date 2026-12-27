@@ -9,6 +9,7 @@ use axum::{
 use crate::{
     handler::{
         purchasing::vendor_invoice::uninvoiced_receipts_handler,
+        quality::test_report::release_check_handler,
         stock::{
             adjustment::{
                 add_stock_adjustment_line_handler, cancel_stock_adjustment_handler,
@@ -133,6 +134,7 @@ where
         .route("/", get(list_lots_handler))
         .route("/{id}", get(get_lot_handler).patch(update_lot_handler))
         .route("/{id}/release", post(release_lot_handler))
+        .route("/{id}/release-check", get(release_check_handler))
         .route("/{id}/reject", post(reject_lot_handler))
         .route("/{id}/hold", post(hold_lot_handler))
         .route("/{id}/retest", post(retest_lot_handler))

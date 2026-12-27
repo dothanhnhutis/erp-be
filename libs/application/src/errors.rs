@@ -202,6 +202,7 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidPaymentStatus(m)
             | DomainError::InvalidPaymentMethod(m)
             | DomainError::InvalidReevaluation(m)
+            | DomainError::InvalidQualityCode(m)
             | DomainError::InvalidAuditAction(m)
             | DomainError::InvalidReturnDecision(m)
             | DomainError::InvalidCustomerInvoiceKind(m)

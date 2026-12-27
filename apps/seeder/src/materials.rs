@@ -29,12 +29,13 @@ const MANIFEST: &str = "manifest.json";
 const REPORT: &str = "bao-cao-seed.csv";
 pub(crate) const ROW_KEY: &str = "#row";
 
-const KEEP_TABLES: [&str; 17] = [
+const KEEP_TABLES: [&str; 18] = [
     "_sqlx_migrations",
     "audit_excluded_tables",
     "files",
     "locations",
     "notification_preferences",
+    "operation_mode_changes",
     "password_tokens",
     "permissions",
     "role_grantable_roles",

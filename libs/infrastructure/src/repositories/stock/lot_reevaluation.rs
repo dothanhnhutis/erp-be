@@ -76,7 +76,7 @@ const PASS_LOT: &str = r#"
     WHERE id = $1
 "#;
 
-pub(super) const FAIL_LOT: &str = r#"
+pub(crate) const FAIL_LOT: &str = r#"
     UPDATE lots
     SET status = 'REJECTED', rejected_at = now(), rejected_by = $2, qc_notes = $3
     WHERE id = $1

@@ -14,6 +14,14 @@ pub enum DocumentType {
     CustomerReceipt,
     PurchaseOrder,
     SalesOrder,
+    ItemSpec,
+    LotTestReport,
+    BatchRecord,
+    Deviation,
+    Complaint,
+    Equipment,
+    ControlledDocument,
+    InternalAudit,
 }
 
 impl DocumentType {
@@ -25,6 +33,14 @@ impl DocumentType {
             DocumentType::CustomerReceipt => "CUSTOMER_RECEIPT",
             DocumentType::PurchaseOrder => "PURCHASE_ORDER",
             DocumentType::SalesOrder => "SALES_ORDER",
+            DocumentType::ItemSpec => "ITEM_SPEC",
+            DocumentType::LotTestReport => "LOT_TEST_REPORT",
+            DocumentType::BatchRecord => "BATCH_RECORD",
+            DocumentType::Deviation => "DEVIATION",
+            DocumentType::Complaint => "COMPLAINT",
+            DocumentType::Equipment => "EQUIPMENT",
+            DocumentType::ControlledDocument => "CONTROLLED_DOCUMENT",
+            DocumentType::InternalAudit => "INTERNAL_AUDIT",
         }
     }
 }

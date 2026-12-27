@@ -5,14 +5,15 @@ mod notification;
 mod operation_mode;
 mod production;
 mod purchasing;
+mod quality;
 mod role;
 mod sales;
 mod stock;
 mod user;
 mod warehouse;
 
-use crate::{middlewares::auth_middleware, state::AppState};
-use axum::{Router, extract::FromRef, middleware::from_fn_with_state};
+use crate::{handler::company::get_company_handler, middlewares::auth_middleware, state::AppState};
+use axum::{Router, extract::FromRef, middleware::from_fn_with_state, routing::get};
 
 pub fn router_v1<S>(state: AppState) -> Router<S>
 where
@@ -102,6 +103,13 @@ where
         .nest(
             "/production-orders",
             production::create_production_order_routes(state.clone()),
+        )
+        .route("/company", get(get_company_handler))
+        .nest("/item-specs", quality::create_item_spec_routes())
+        .nest("/test-reports", quality::create_test_report_routes())
+        .nest(
+            "/quality-files",
+            quality::create_quality_file_routes(state.clone()),
         )
         .nest("/audit-logs", audit_log::create_audit_log_routes())
         .nest("/notifications", notification::create_notification_routes())
