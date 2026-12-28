@@ -309,7 +309,7 @@ fn item_order_by(f: &ItemFilter) -> String {
         &f.sort,
         |sort| match sort {
             ItemSort::Code => ("i.code", ""),
-            ItemSort::Name => ("lower(i.name)", ""),
+            ItemSort::Name => ("lower(i.display_name)", ""),
             ItemSort::ItemType => ("i.item_type", ""),
             ItemSort::BaseUomCode => ("u.code", ""),
             ItemSort::CreatedAt => ("i.created_at", ""),

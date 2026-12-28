@@ -1,0 +1,2 @@
+ALTER TABLE items
+ADD COLUMN display_name VARCHAR(255) GENERATED ALWAYS AS (COALESCE(NULLIF(btrim(alias), ''), name)) STORED;

@@ -120,7 +120,7 @@ const SELECT_LINES: &str = "SELECT il.id, il.line_no, il.line_type, il.uom_code,
      sl.lot_code AS issue_lot_code, \
      crl.id AS return_line_id, crl.return_id, cr.return_number, crl.line_no AS return_line_no, \
      rlot.lot_code AS return_lot_code, so.id AS so_id, so.so_number, \
-     i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type, \
+     i.id AS item_id, i.code AS item_code, i.display_name AS item_name, i.item_type, \
      i.is_active AS item_is_active, bu.code AS base_uom_code \
      FROM customer_invoice_lines il \
      LEFT JOIN stock_issue_lines sil ON sil.id = il.issue_line_id \
@@ -2209,7 +2209,13 @@ impl CustomerInvoiceRepo for PgCustomerInvoiceRepo {
                 push_contains_any(
                     &mut cond,
                     qb,
-                    &["si.issue_number", "so.so_number", "i.code", "i.name"],
+                    &[
+                        "si.issue_number",
+                        "so.so_number",
+                        "i.code",
+                        "i.name",
+                        "i.alias",
+                    ],
                     q,
                 );
             }

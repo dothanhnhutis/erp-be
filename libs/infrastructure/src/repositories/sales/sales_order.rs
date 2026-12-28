@@ -88,7 +88,7 @@ const SELECT_LINES: &str = r#"
            l.ordered_qty, l.ordered_qty_base, l.unit_price, l.vat_rate_pct, l.line_amount,
            l.line_vat_amount, l.line_amount_with_vat, l.delivered_qty_base, l.returned_qty_base,
            l.notes,
-           i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type,
+           i.id AS item_id, i.code AS item_code, i.display_name AS item_name, i.item_type,
            i.is_active AS item_is_active, b.code AS base_uom_code
     FROM sales_order_lines l
     JOIN items i ON i.id = l.item_id

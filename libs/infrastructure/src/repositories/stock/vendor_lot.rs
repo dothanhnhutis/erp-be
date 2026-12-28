@@ -210,6 +210,7 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &VendorLotFilter) {
                 "vl.origin",
                 "i.code",
                 "i.name",
+                "i.alias",
             ],
             q,
         );

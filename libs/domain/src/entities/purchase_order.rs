@@ -98,6 +98,8 @@ pub struct PurchaseOrderLineRecord {
     pub po_id: Uuid,
     pub line_no: i32,
     pub item: ItemRef,
+    pub vendor_item_code: Option<String>,
+    pub vendor_item_name: Option<String>,
     pub uom_id: Uuid,
     pub uom_code: String,
     pub uom_name: String,

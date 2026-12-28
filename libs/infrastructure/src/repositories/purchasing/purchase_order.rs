@@ -84,11 +84,14 @@ const SELECT_LINES: &str = r#"
            l.ordered_qty, l.ordered_qty_base, l.unit_price, l.unit_price_base, l.vat_rate_pct,
            l.line_amount, l.line_vat_amount, l.line_amount_with_vat, l.received_qty, l.notes,
            l.created_at, l.updated_at,
-           i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type,
-           i.is_active AS item_is_active, b.code AS base_uom_code
+           i.id AS item_id, i.code AS item_code, i.display_name AS item_name, i.item_type,
+           i.is_active AS item_is_active, b.code AS base_uom_code,
+           vi.vendor_item_code, vi.vendor_item_name
     FROM purchase_order_lines l
+    JOIN purchase_orders p ON p.id = l.po_id
     JOIN items i ON i.id = l.item_id
     JOIN uoms b ON b.id = i.base_uom_id
+    LEFT JOIN vendor_items vi ON vi.vendor_id = p.vendor_id AND vi.item_id = l.item_id
     WHERE l.po_id = $1
     ORDER BY l.line_no
 "#;
@@ -270,6 +273,8 @@ struct LineRow {
     notes: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    vendor_item_code: Option<String>,
+    vendor_item_name: Option<String>,
     item_id: Uuid,
     item_code: String,
     item_name: String,
@@ -293,6 +298,8 @@ impl TryFrom<LineRow> for PurchaseOrderLineRecord {
                 r.base_uom_code,
                 r.item_is_active,
             )?,
+            vendor_item_code: r.vendor_item_code,
+            vendor_item_name: r.vendor_item_name,
             uom_id: r.uom_id,
             uom_code: r.uom_code,
             uom_name: r.uom_name,

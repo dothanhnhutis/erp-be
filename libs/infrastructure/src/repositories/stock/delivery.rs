@@ -62,7 +62,7 @@ const SELECT_NOTE: &str = "SELECT gi.id, gi.issue_number, gi.issue_type, gi.stat
      LEFT JOIN delivery_confirmations dc ON dc.issue_id = gi.id";
 
 const SELECT_LINES: &str = "SELECT min(sil.line_no) AS line_no, i.code AS item_code, \
-     i.name AS item_name, l.lot_code, l.market_lot_code, \
+     i.display_name AS item_name, l.lot_code, l.market_lot_code, \
      COALESCE(l.mfg_date, vl.mfg_date) AS mfg_date, \
      CASE WHEN l.mfg_date IS NOT NULL THEN 'DAY' ELSE vl.mfg_date_precision END \
          AS mfg_date_precision, \
@@ -79,7 +79,7 @@ const SELECT_LINES: &str = "SELECT min(sil.line_no) AS line_no, i.code AS item_c
      LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
      LEFT JOIN sales_order_lines sol ON sol.id = sil.sales_order_line_id \
      WHERE sil.issue_id = $1 \
-     GROUP BY sil.sales_order_line_id, i.code, i.name, l.id, l.lot_code, l.market_lot_code, \
+     GROUP BY sil.sales_order_line_id, i.code, i.display_name, l.id, l.lot_code, l.market_lot_code, \
          l.mfg_date, vl.mfg_date, vl.mfg_date_precision, l.expiry_date, vl.expiry_date, \
          vl.expiry_date_precision, sol.uom_code, sil.uom_code, sol.uom_name, sil.uom_name, \
          sol.conversion_factor, sil.conversion_factor, sol.unit_price, sol.vat_rate_pct \

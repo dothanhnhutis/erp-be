@@ -73,7 +73,7 @@ const POINT_COLUMNS: &str = "p.gr_line_id, p.gr_id, p.gr_number, p.received_at, 
 
 const RECEIVED_DATE: &str = "(p.received_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE";
 
-const LIST_COLUMNS: &str = " SELECT i.id AS item_id, i.code AS item_code, i.name AS item_name, \
+const LIST_COLUMNS: &str = " SELECT i.id AS item_id, i.code AS item_code, i.display_name AS item_name, \
     i.item_type, i.is_active AS item_is_active, bu.code AS base_uom_code, bu.name AS base_uom_name, \
     pu.code AS unit_code, pu.name AS unit_name, pu.base_per_unit, \
     lp.gr_line_id, lp.gr_id, lp.gr_number, lp.received_at, lp.po_id, lp.po_number, lp.vendor_id, \
@@ -351,7 +351,7 @@ impl TryFrom<ListRow> for ItemPrice {
     }
 }
 
-const UNIT_OF_ITEM: &str = "SELECT i.id AS item_id, i.code AS item_code, i.name AS item_name, \
+const UNIT_OF_ITEM: &str = "SELECT i.id AS item_id, i.code AS item_code, i.display_name AS item_name, \
     i.item_type, i.is_active AS item_is_active, bu.code AS base_uom_code, bu.name AS base_uom_name, \
     pu.code AS unit_code, pu.name AS unit_name, pu.base_per_unit \
     FROM items i JOIN uoms bu ON bu.id = i.base_uom_id";
@@ -408,7 +408,7 @@ impl ItemPriceRepo for PgItemPriceRepo {
             &filter.sort,
             |sort| match sort {
                 ItemPriceSort::ItemCode => ("i.code", ""),
-                ItemPriceSort::ItemName => ("lower(i.name)", ""),
+                ItemPriceSort::ItemName => ("lower(i.display_name)", ""),
                 ItemPriceSort::LastPurchasedAt => ("lp.received_at", " NULLS LAST"),
                 ItemPriceSort::LastPrice => ("lp.price_base * lp.exchange_rate", " NULLS LAST"),
                 ItemPriceSort::StockQty => ("st.stock_qty_base", ""),

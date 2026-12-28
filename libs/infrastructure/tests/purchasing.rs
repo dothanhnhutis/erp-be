@@ -589,6 +589,10 @@ async fn vendor_item_code_and_name(pool: PgPool) {
         Some("Glycerin USP")
     );
 
+    let line = fx.draft().await.lines.remove(0);
+    assert_eq!(line.vendor_item_code.as_deref(), Some("SUP-001"));
+    assert_eq!(line.vendor_item_name.as_deref(), Some("Glycerin USP"));
+
     let (cleared, _) = record(
         fx.vendors
             .put_item(fx.v1.id, fx.gly.id, &VendorItemNames::default(), "TEST")
@@ -616,6 +620,53 @@ async fn vendor_item_code_and_name(pool: PgPool) {
             .contains("chk_vendor_items_vendor_item_name"),
         "{err}"
     );
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn documents_show_the_item_alias_when_there_is_one(pool: PgPool) {
+    let fx = Fx::new(pool.clone()).await;
+    let po = fx.draft().await;
+    assert_eq!(po.lines[0].item.name, "Hàng GLY");
+    for (alias, shown) in [
+        (Some("Glycerol"), "Glycerol"),
+        (Some("   "), "Hàng GLY"),
+        (None, "Hàng GLY"),
+    ] {
+        sqlx::query("UPDATE items SET alias = $2 WHERE id = $1")
+            .bind(fx.gly.id)
+            .bind(alias)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let line = fx.orders.find(po.order.id).await.unwrap().unwrap().lines[0].clone();
+        assert_eq!(line.item.name, shown, "{alias:?}");
+        assert_eq!(line.item.code, "GLY");
+        let kept = fx.items.find(fx.gly.id).await.unwrap().unwrap();
+        assert_eq!(kept.item.name, "Hàng GLY", "danh mục giữ tên gốc");
+    }
+
+    sqlx::query("UPDATE items SET alias = 'Glycerol' WHERE id = $1")
+        .bind(fx.gly.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for q in ["glycerol", "hàng gly"] {
+        let found = fx
+            .vendors
+            .list_items(
+                fx.v1.id,
+                &VendorItemFilter {
+                    q: Some(q.into()),
+                    is_active: None,
+                },
+                ALL,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.total, 1, "{q}");
+        assert_eq!(found.items[0].item.name, "Glycerol");
+    }
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]

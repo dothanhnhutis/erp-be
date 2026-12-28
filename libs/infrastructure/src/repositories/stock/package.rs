@@ -79,7 +79,7 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
      (SELECT count(*) FROM packages x WHERE x.lot_id = p.lot_id AND x.status = 'ACTIVE') \
       AS package_total, \
      l.lot_code, l.status AS lot_status, l.received_at, i.code AS item_code, \
-     i.name AS item_name, bu.code AS base_uom_code, vl.vendor_lot_code, vl.manufacturer, \
+     i.display_name AS item_name, bu.code AS base_uom_code, vl.vendor_lot_code, vl.manufacturer, \
      l.market_lot_code, \
      COALESCE(l.mfg_date, vl.mfg_date) AS mfg_date, \
      CASE WHEN l.mfg_date IS NOT NULL THEN 'DAY' ELSE vl.mfg_date_precision END \
@@ -102,7 +102,7 @@ const PACKAGE_LABELS: &str = "SELECT p.id, p.package_code, p.qty_base, p.status,
      WHERE p.id = ANY($1)";
 
 const LOT_STATUS_LABELS: &str = "SELECT l.id, l.lot_code, i.code AS item_code, \
-     i.name AS item_name, l.status, vl.vendor_lot_code, l.market_lot_code, vl.manufacturer, \
+     i.display_name AS item_name, l.status, vl.vendor_lot_code, l.market_lot_code, vl.manufacturer, \
      l.received_at, bu.code AS base_uom_code, \
      COALESCE((SELECT sum(x.qty_base) FROM stock_balances x WHERE x.lot_id = l.id), 0) \
          AS qty_base, \

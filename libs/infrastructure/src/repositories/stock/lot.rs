@@ -381,6 +381,7 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &LotFilter) {
                 "l.lot_code",
                 "i.code",
                 "i.name",
+                "i.alias",
                 "vl.vendor_lot_code",
                 "l.market_lot_code",
             ],

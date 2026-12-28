@@ -576,6 +576,7 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &ProductionOrderFilter) {
                 "o.batch_no",
                 "i.code",
                 "i.name",
+                "i.alias",
                 "o.notes",
             ],
             q,

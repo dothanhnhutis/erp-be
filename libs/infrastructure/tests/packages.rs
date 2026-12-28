@@ -370,6 +370,10 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
     let lot = lot_of(&ob, 0);
     let ids = fx.package_ids(lot).await;
 
+    sqlx::query("UPDATE items SET alias = 'Glycerol' WHERE code = 'GLY'")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
     let first = done(fx.print(LabelKind::Package, &ids[..2], None).await);
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|l| !l.is_reprint));
@@ -377,6 +381,7 @@ async fn printing_logs_every_label_and_reprints_need_a_reason(pool: PgPool) {
     let LabelData::Package(label) = &first[1].data else {
         panic!("cần nhãn thùng");
     };
+    assert_eq!(label.item_name, "Glycerol");
     assert_eq!(label.package_code, "L-3-002");
     assert_eq!((label.package_index, label.package_total), (2, 3));
     assert_eq!(

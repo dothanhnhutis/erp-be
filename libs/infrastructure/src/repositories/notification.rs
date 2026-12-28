@@ -199,19 +199,19 @@ async fn fetch_one(pool: &PgPool, id: Uuid) -> Result<Option<NotificationRecord>
 }
 
 const GR_PENDING_LOTS: &str = "\
-    SELECT l.lot_code, i.code, i.name FROM goods_receipt_lines gl \
+    SELECT l.lot_code, i.code, i.display_name FROM goods_receipt_lines gl \
     JOIN lots l ON l.id = gl.lot_id JOIN items i ON i.id = l.item_id \
     WHERE gl.gr_id = $1 AND l.status = 'QUARANTINE' ORDER BY gl.line_no";
 
 const OB_PENDING_LOTS: &str = "\
-    SELECT l.lot_code, i.code, i.name \
+    SELECT l.lot_code, i.code, i.display_name \
     FROM (SELECT lot_id, min(line_no) AS line_no FROM stock_opening_lines \
           WHERE opening_id = $1 AND lot_id IS NOT NULL GROUP BY lot_id) ol \
     JOIN lots l ON l.id = ol.lot_id JOIN items i ON i.id = l.item_id \
     WHERE l.status = 'QUARANTINE' ORDER BY ol.line_no";
 
 const LOT_QC_FACTS: &str = "\
-    SELECT l.lot_code, i.code, i.name, bu.code, l.qc_notes, \
+    SELECT l.lot_code, i.code, i.display_name, bu.code, l.qc_notes, \
         COALESCE((SELECT sum(x.qty_base) FROM stock_balances x WHERE x.lot_id = l.id), 0), \
         COALESCE(v.code || ' – ' || v.name, g.seller_name), \
         COALESCE(g.gr_number, (SELECT so.opening_number FROM stock_opening_lines sol \
@@ -226,7 +226,7 @@ const LOT_QC_FACTS: &str = "\
 
 const RETEST_RUN_LOTS: &str = "\
     SELECT lot_code, item_code, item_name, due_date, expired FROM ( \
-        SELECT l.lot_code, i.code AS item_code, i.name AS item_name, \
+        SELECT l.lot_code, i.code AS item_code, i.display_name AS item_name, \
                COALESCE(x.expiry <= x.run_date, FALSE) AS expired, \
                CASE WHEN x.expiry <= x.run_date THEN x.expiry ELSE l.retest_date END AS due_date \
         FROM lot_status_events e JOIN lots l ON l.id = e.lot_id JOIN items i ON i.id = l.item_id \
@@ -260,11 +260,11 @@ const PERIOD_REOPENED_FACTS: &str = "\
     WHERE e.id = $1 AND e.action = 'REOPEN'";
 
 const MO_PENDING_LOTS: &str = "\
-    SELECT l.lot_code, i.code, i.name FROM lots l JOIN items i ON i.id = l.item_id \
+    SELECT l.lot_code, i.code, i.display_name FROM lots l JOIN items i ON i.id = l.item_id \
     WHERE l.production_order_id = $1 AND l.status = 'QUARANTINE' ORDER BY l.lot_code";
 
 const BOM_PENDING_FACTS: &str = "\
-    SELECT i.code, i.name, b.version, b.production_type, b.effective_from, \
+    SELECT i.code, i.display_name, b.version, b.production_type, b.effective_from, \
            (SELECT count(*) FROM bom_lines x WHERE x.bom_id = b.id) \
     FROM boms b JOIN items i ON i.id = b.item_id \
     WHERE b.id = $1 AND b.status = 'DRAFT' AND b.submitted_at IS NOT NULL";
@@ -276,7 +276,7 @@ const INVOICE_VARIANCE_FACTS: &str = "\
     WHERE inv.id = $1 AND inv.status = 'PENDING_APPROVAL'";
 
 const INVOICE_VARIANCE_LINES: &str = "\
-    SELECT il.line_no, i.code, i.name, g.gr_number, il.uom_code, pol.unit_price, gl.unit_cost, \
+    SELECT il.line_no, i.code, i.display_name, g.gr_number, il.uom_code, pol.unit_price, gl.unit_cost, \
            il.unit_price, \
            CASE WHEN p.qty_base > pol.ordered_qty_base THEN pol.ordered_qty_base END, \
            CASE WHEN p.qty_base > pol.ordered_qty_base THEN p.qty_base END \
@@ -323,7 +323,7 @@ const DELIVERY_PROBLEM_FACTS: &str = "\
     WHERE dc.issue_id = $1 AND dc.status = 'PROBLEM'";
 
 const ORDER_SUMMARY_FACTS: &str = "\
-    SELECT o.order_number, o.batch_no, o.production_type, i.code, i.name, o.planned_qty, \
+    SELECT o.order_number, o.batch_no, o.production_type, i.code, i.display_name, o.planned_qty, \
            o.uom_code, o.planned_start, o.planned_end, \
            (SELECT count(*) FROM production_order_materials pm WHERE pm.order_id = o.id) \
     FROM production_orders o JOIN items i ON i.id = o.item_id \

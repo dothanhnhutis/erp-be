@@ -206,6 +206,8 @@ pub struct GoodsReceiptLineRecord {
     pub line_no: i32,
     pub po_line: Option<PoLineRef>,
     pub item: ItemRef,
+    pub vendor_item_code: Option<String>,
+    pub vendor_item_name: Option<String>,
     pub requires_qc: bool,
     pub uom_id: Uuid,
     pub uom_code: String,

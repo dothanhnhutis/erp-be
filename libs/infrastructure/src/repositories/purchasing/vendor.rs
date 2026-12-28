@@ -72,7 +72,7 @@ const UPDATE_VENDOR: &str = concat!(
 
 const SELECT_VENDOR_ITEM: &str = "SELECT vi.vendor_id, vi.created_at, \
      vi.vendor_item_code, vi.vendor_item_name, \
-     i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type, \
+     i.id AS item_id, i.code AS item_code, i.display_name AS item_name, i.item_type, \
      i.is_active AS item_is_active, b.code AS base_uom_code \
      FROM vendor_items vi JOIN items i ON i.id = vi.item_id JOIN uoms b ON b.id = i.base_uom_id";
 
@@ -198,6 +198,7 @@ fn push_item_filters(qb: &mut QueryBuilder<Postgres>, vendor_id: Uuid, f: &Vendo
             &[
                 "i.code",
                 "i.name",
+                "i.alias",
                 "i.alias",
                 "vi.vendor_item_code",
                 "vi.vendor_item_name",

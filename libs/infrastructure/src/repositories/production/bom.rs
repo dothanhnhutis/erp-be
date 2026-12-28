@@ -71,7 +71,7 @@ const SELECT_BOM: &str = "SELECT b.id, b.production_type, b.version, b.revision,
      au.email AS approved_by_email, \
      ou.id AS obsoleted_by_id, ou.username AS obsoleted_by_username, \
      ou.email AS obsoleted_by_email, \
-     i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type, \
+     i.id AS item_id, i.code AS item_code, i.display_name AS item_name, i.item_type, \
      i.is_active AS item_is_active, bu.code AS base_uom_code \
      FROM boms b \
      JOIN items i ON i.id = b.item_id \
@@ -87,7 +87,7 @@ const SELECT_PHASES: &str = "SELECT id, seq, code FROM bom_phases \
 const SELECT_LINES: &str = "SELECT bl.id, bl.line_no, ph.code AS phase_code, bl.uom_id, \
      bl.uom_code, bl.uom_name, bl.conversion_factor, bl.qty, bl.qty_base, bl.scrap_rate, \
      bl.notes, i.is_stock_tracked, \
-     i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type, \
+     i.id AS item_id, i.code AS item_code, i.display_name AS item_name, i.item_type, \
      i.is_active AS item_is_active, bu.code AS base_uom_code \
      FROM bom_lines bl \
      LEFT JOIN bom_phases ph ON ph.id = bl.phase_id \
@@ -228,7 +228,12 @@ impl TryFrom<LineRow> for BomLineRecord {
 fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &BomFilter) {
     let mut cond = Where::default();
     if let Some(q) = &f.q {
-        push_contains_any(&mut cond, qb, &["i.code", "i.name", "b.notes"], q);
+        push_contains_any(
+            &mut cond,
+            qb,
+            &["i.code", "i.name", "i.alias", "b.notes"],
+            q,
+        );
     }
     if let Some(item_id) = f.item_id {
         cond.next(qb).push("b.item_id = ").push_bind(item_id);

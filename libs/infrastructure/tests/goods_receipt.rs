@@ -1004,6 +1004,42 @@ async fn coa_name_on_a_line_only_fills_a_vendor_lot_without_one(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn lines_show_the_alias_and_the_names_used_by_the_vendor(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    sqlx::query("UPDATE items SET alias = 'Glycerol' WHERE id = $1")
+        .bind(fx.gly)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO vendor_items (vendor_id, item_id, vendor_item_code, vendor_item_name) \
+         VALUES ($1, $2, 'SUP-9', 'Glycerin USP') ON CONFLICT (vendor_id, item_id) \
+         DO UPDATE SET vendor_item_code = 'SUP-9', vendor_item_name = 'Glycerin USP'",
+    )
+    .bind(fx.v1)
+    .bind(fx.gly)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    for (vendor, code, name) in [
+        (Some(fx.v1), Some("SUP-9"), Some("Glycerin USP")),
+        (None, None, None),
+    ] {
+        let d = fx
+            .draft(NewGoodsReceipt {
+                seller_name: vendor.is_none().then(|| "Chợ Kim Biên".into()),
+                lines: vec![fx.direct(fx.gly, fx.kg, "1", fx.tt, "1")],
+                ..fx.header(GrSourceType::Direct, vendor)
+            })
+            .await;
+        assert_eq!(d.lines.len(), 1);
+        assert_eq!(d.lines[0].item.name, "Glycerol");
+        assert_eq!(d.lines[0].vendor_item_code.as_deref(), code);
+        assert_eq!(d.lines[0].vendor_item_name.as_deref(), name);
+    }
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn po_lines_must_belong_to_open_orders_of_the_same_vendor_and_currency(pool: PgPool) {
     let fx = Fx::new(pool).await;
     let gly10 = [(fx.gly, fx.kg, "10", "100")];

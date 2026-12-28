@@ -279,7 +279,8 @@ const SUMMARY_FROM: &str = r#"
     JOIN items i ON i.id = agg.item_id
     JOIN uoms bu ON bu.id = i.base_uom_id
     WHERE ($4::VARCHAR IS NULL OR i.item_type = $4)
-      AND ($5::VARCHAR IS NULL OR i.code ILIKE $5 ESCAPE '\' OR i.name ILIKE $5 ESCAPE '\')
+      AND ($5::VARCHAR IS NULL OR i.code ILIKE $5 ESCAPE '\' OR i.name ILIKE $5 ESCAPE '\'
+           OR i.alias ILIKE $5 ESCAPE '\')
       AND (agg.opening_qty <> 0 OR agg.opening_value <> 0 OR agg.in_qty <> 0
            OR agg.in_value <> 0 OR agg.out_qty <> 0 OR agg.out_value <> 0
            OR agg.adjust_value <> 0)
@@ -512,7 +513,13 @@ fn push_balance_filters(qb: &mut QueryBuilder<Postgres>, f: &BalanceFilter) {
         push_contains_any(
             &mut cond,
             qb,
-            &["i.code", "i.name", "l.lot_code", "vl.vendor_lot_code"],
+            &[
+                "i.code",
+                "i.name",
+                "i.alias",
+                "l.lot_code",
+                "vl.vendor_lot_code",
+            ],
             q,
         );
     }

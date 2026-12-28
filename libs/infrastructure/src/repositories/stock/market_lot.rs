@@ -80,7 +80,12 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &MarketLotFilter) {
     let mut cond = Where::default();
     cond.next(qb).push("l.market_lot_code IS NOT NULL");
     if let Some(q) = &f.q {
-        push_contains_any(&mut cond, qb, &["l.market_lot_code", "i.code", "i.name"], q);
+        push_contains_any(
+            &mut cond,
+            qb,
+            &["l.market_lot_code", "i.code", "i.name", "i.alias"],
+            q,
+        );
     }
     if let Some(item_id) = f.item_id {
         cond.next(qb).push("l.item_id = ").push_bind(item_id);

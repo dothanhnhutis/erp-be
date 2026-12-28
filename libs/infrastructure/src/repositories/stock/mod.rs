@@ -46,7 +46,7 @@ use crate::persistence::error::map_sqlx_error;
 
 pub(crate) const TODAY_VN: &str = "(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE";
 
-pub(crate) const ITEM_COLUMNS: &str = "i.id AS item_id, i.code AS item_code, i.name AS item_name, \
+pub(crate) const ITEM_COLUMNS: &str = "i.id AS item_id, i.code AS item_code, i.display_name AS item_name, \
      i.item_type, i.is_active AS item_is_active, bu.code AS base_uom_code";
 
 pub(crate) const BIN_COLUMNS: &str = "sb.id AS bin_id, sb.code AS bin_code, sb.name AS bin_name, \

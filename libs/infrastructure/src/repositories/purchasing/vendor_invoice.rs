@@ -142,7 +142,7 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
          il.conversion_factor, il.description, il.qty, il.qty_base, il.unit_price, \
          il.vat_rate_pct, il.line_amount, il.line_vat_amount, il.notes, il.created_at, \
          il.updated_at, {GR_LINE_COLUMNS}, \
-         i.id AS item_id, i.code AS item_code, i.name AS item_name, i.item_type, \
+         i.id AS item_id, i.code AS item_code, i.display_name AS item_name, i.item_type, \
          i.is_active AS item_is_active, bu.code AS base_uom_code \
          FROM vendor_invoice_lines il \
          LEFT JOIN goods_receipt_lines gl ON gl.id = il.gr_line_id \
@@ -2090,7 +2090,7 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
                 push_contains_any(
                     &mut cond,
                     qb,
-                    &["g.gr_number", "po.po_number", "i.code", "i.name"],
+                    &["g.gr_number", "po.po_number", "i.code", "i.name", "i.alias"],
                     q,
                 );
             }

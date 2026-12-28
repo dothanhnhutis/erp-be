@@ -134,7 +134,7 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
          gl.line_amount, gl.allocated_cost, gl.package_count, gl.notes, gl.delivery_note_no, \
          gl.check_method, gl.check_matched, gl.check_notes, \
          gl.created_at, \
-         gl.updated_at, i.requires_qc, \
+         gl.updated_at, i.requires_qc, vi.vendor_item_code, vi.vendor_item_name, \
          pol.id AS po_line_id, pol.po_id, po.po_number, pol.line_no AS po_line_no, \
          pol.ordered_qty AS po_ordered_qty, pol.ordered_qty_base AS po_ordered_qty_base, \
          pol.received_qty AS po_received_qty, pol.unit_price AS po_unit_price, \
@@ -146,6 +146,8 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
          lv.id AS lot_vendor_id, lv.code AS lot_vendor_code, lv.name AS lot_vendor_name, \
          lv.is_active AS lot_vendor_is_active, {ITEM_COLUMNS}, {BIN_COLUMNS} \
          FROM goods_receipt_lines gl \
+         JOIN goods_receipts g ON g.id = gl.gr_id \
+         LEFT JOIN vendor_items vi ON vi.vendor_id = g.vendor_id AND vi.item_id = gl.item_id \
          JOIN items i ON i.id = gl.item_id \
          JOIN uoms bu ON bu.id = i.base_uom_id \
          JOIN storage_bins sb ON sb.id = gl.storage_bin_id \
@@ -385,6 +387,8 @@ struct LineRow {
     package_count: Option<i32>,
     notes: Option<String>,
     delivery_note_no: Option<String>,
+    vendor_item_code: Option<String>,
+    vendor_item_name: Option<String>,
     check_method: Option<String>,
     check_matched: bool,
     check_notes: Option<String>,
@@ -504,6 +508,8 @@ impl TryFrom<LineRow> for GoodsReceiptLineRecord {
             line_no: r.line_no,
             po_line,
             item: r.item.try_into()?,
+            vendor_item_code: r.vendor_item_code,
+            vendor_item_name: r.vendor_item_name,
             requires_qc: r.requires_qc,
             uom_id: r.uom_id,
             uom_code: r.uom_code,
