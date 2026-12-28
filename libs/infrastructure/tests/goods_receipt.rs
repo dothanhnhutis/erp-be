@@ -546,6 +546,36 @@ async fn po_receipt_prefills_posts_lots_and_updates_the_order(pool: PgPool) {
     assert_eq!(d.lines[0].po_line.as_ref().unwrap().id, po_lines[0]);
     assert!(d.lines[0].requires_qc && !d.lines[1].requires_qc);
 
+    let ids: Vec<Uuid> = d.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let GrWrite::Done(moved) = fx
+        .repo
+        .reorder_lines(d.receipt.id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.repo
+            .reorder_lines(d.receipt.id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        GrWrite::LinesChanged
+    ));
+    fx.repo
+        .reorder_lines(d.receipt.id, ids, &fx.actor)
+        .await
+        .unwrap();
+
     let gly_line = d.lines[0].id;
     let expiry = PartialDate::parse("2028-06").unwrap();
     done(

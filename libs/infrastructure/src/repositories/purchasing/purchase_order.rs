@@ -39,6 +39,7 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{
         catalog::item::{self as unit, ResolvedUnit, UnitRejection},
         document_event::{fetch_events, record_event},
@@ -805,6 +806,31 @@ impl PurchaseOrderRepo for PgPurchaseOrderRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(PoWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        po_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let Some((status, _)) = lock_order(&mut tx, po_id).await? else {
+            return Ok(PoWrite::NotFound);
+        };
+        if status != PoStatus::Draft {
+            return Ok(PoWrite::WrongStatus(status));
+        }
+        let table = LineTable {
+            table: "purchase_order_lines",
+            parent: "po_id",
+        };
+        if !apply_order(&mut tx, table, po_id, &line_ids).await? {
+            return Ok(PoWrite::LinesChanged);
+        }
+        let detail = refetch(&mut tx, po_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(PoWrite::Done(detail))
     }
 
     async fn confirm(

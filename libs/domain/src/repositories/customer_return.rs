@@ -116,6 +116,7 @@ pub enum ReturnWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     Stale,
     WrongStatus(StockDocStatus),
     IssueNotFound,
@@ -196,6 +197,13 @@ pub trait CustomerReturnRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<ReturnWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<ReturnWrite<CustomerReturnDetail>, RepoError>> + Send;
 
     fn post(
         &self,

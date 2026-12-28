@@ -121,6 +121,8 @@ pub const VND_RATE_MUST_BE_ONE: &str = "Tiền VND luôn có tỉ giá 1";
 pub const EXPECTED_DATE_BEFORE_ORDER: &str = "Ngày giao dự kiến không được trước ngày đặt hàng";
 pub const DOCUMENT_EXPIRES_BEFORE_ISSUED: &str =
     "Ngày hết hạn của tài liệu không được trước ngày ban hành";
+pub const LINES_CHANGED: &str =
+    "Các dòng của phiếu vừa thay đổi; hãy tải lại phiếu rồi sắp xếp lại";
 pub const STOCK_INSUFFICIENT: &str =
     "Không đủ tồn kho (hàng vừa được chứng từ khác xuất / chuyển); hãy tải lại rồi thử lại";
 pub const ITEM_NOT_STOCK_TRACKED: &str = "Hàng hoá không quản lý tồn kho, không ghi sổ kho được";

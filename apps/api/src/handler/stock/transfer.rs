@@ -1,4 +1,5 @@
 use application::dto::{
+    line_order::ReorderLinesRequest,
     stock::CancelStockDocRequest,
     stock_transfer::{
         CreateStockTransferRequest, StockTransferListQuery, TransferLineRequest,
@@ -122,6 +123,21 @@ pub async fn delete_stock_transfer_line_handler(
         .delete_line(granted, &actor, id, line_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn reorder_stock_transfer_lines_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<StockTransferUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ReorderLinesRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .stock_transfer_service
+            .reorder_lines(granted, &actor, id, body)
+            .await?,
+    ))
 }
 
 pub async fn post_stock_transfer_handler(

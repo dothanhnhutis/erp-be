@@ -587,6 +587,36 @@ async fn issue_picks_fefo_splits_lines_and_cancel_restores(pool: PgPool) {
     );
     assert!(draft.issue.issue_number.starts_with("GI"));
 
+    let ids: Vec<Uuid> = draft.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let IssueWrite::Done(moved) = fx
+        .issues
+        .reorder_lines(draft.issue.id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.issues
+            .reorder_lines(draft.issue.id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        IssueWrite::LinesChanged
+    ));
+    fx.issues
+        .reorder_lines(draft.issue.id, ids, &fx.actor)
+        .await
+        .unwrap();
+
     let short = fx
         .issues
         .add_line(draft.issue.id, fx.line(fx.eth, "51"), &fx.actor)
@@ -910,6 +940,42 @@ async fn adjustments_follow_the_reason_and_reverse(pool: PgPool) {
             (4, AdjustmentLineRejection::LotNotFound),
         ]
     );
+
+    let AdjustmentWrite::Done(pair) = fx
+        .adjustment(
+            AdjustmentReason::Damage,
+            &[(lot, fx.a01, "-1"), (lot, fx.a01, "-2")],
+        )
+        .await
+    else {
+        panic!("tạo phiếu hỏng hai dòng");
+    };
+
+    let ids: Vec<Uuid> = pair.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let AdjustmentWrite::Done(moved) = fx
+        .adjustments
+        .reorder_lines(pair.adjustment.id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.adjustments
+            .reorder_lines(pair.adjustment.id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        AdjustmentWrite::LinesChanged
+    ));
 
     let AdjustmentWrite::Done(damage) = fx
         .adjustment(AdjustmentReason::Damage, &[(lot, fx.a01, "-4")])

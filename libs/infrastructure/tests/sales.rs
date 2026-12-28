@@ -287,6 +287,33 @@ async fn order_totals_follow_lines_and_stale_revisions_are_refused(pool: PgPool)
     assert_eq!(draft.order.tax_amount, dec("60000"));
     assert_eq!(draft.order.total_amount_vnd, dec("660000"));
 
+    let ids: Vec<Uuid> = draft.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let SoWrite::Done(moved) = fx
+        .orders
+        .reorder_lines(id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.orders
+            .reorder_lines(id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        SoWrite::LinesChanged
+    ));
+    fx.orders.reorder_lines(id, ids, &fx.actor).await.unwrap();
+
     so_done(
         fx.orders
             .delete_line(id, draft.lines[1].id, &fx.actor)

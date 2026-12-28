@@ -802,6 +802,33 @@ async fn draft_lines_are_rechecked_after_each_edit(pool: PgPool) {
         other => panic!("thêm dòng: {other:?}"),
     };
     assert_eq!(added.lines[1].line_no, 2);
+
+    let ids: Vec<Uuid> = added.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let OpeningWrite::Done(moved) = fx
+        .repo
+        .reorder_lines(id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.repo
+            .reorder_lines(id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        OpeningWrite::LinesChanged
+    ));
+    fx.repo.reorder_lines(id, ids, &fx.actor).await.unwrap();
     assert_eq!(
         rejected(
             fx.repo

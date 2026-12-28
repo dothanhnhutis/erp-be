@@ -43,6 +43,7 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{
         catalog::count,
         purchasing::item_ref,
@@ -1992,6 +1993,27 @@ impl CustomerInvoiceRepo for PgCustomerInvoiceRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(Write::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<Write<CustomerInvoiceDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(refused) = lock_lines_draft(&mut tx, id).await? {
+            return Ok(refused);
+        }
+        let table = LineTable {
+            table: "customer_invoice_lines",
+            parent: "invoice_id",
+        };
+        if !apply_order(&mut tx, table, id, &line_ids).await? {
+            return Ok(Write::LinesChanged);
+        }
+
+        commit_detail(tx, id).await
     }
 
     async fn post(

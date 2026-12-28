@@ -237,6 +237,7 @@ pub enum CustomerInvoiceWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     Stale,
     WrongStatus(CustomerInvoiceStatus),
     WrongKind(CustomerInvoiceKind),
@@ -322,6 +323,13 @@ pub trait CustomerInvoiceRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<CustomerInvoiceWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<CustomerInvoiceWrite<CustomerInvoiceDetail>, RepoError>> + Send;
 
     fn post(
         &self,

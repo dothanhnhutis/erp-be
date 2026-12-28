@@ -170,6 +170,7 @@ pub enum IssueWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     WrongStatus(StockDocStatus),
     LinesRejected(Vec<(i32, IssueLineRejection)>),
     NoLines,
@@ -256,6 +257,13 @@ pub trait StockIssueRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<IssueWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        issue_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
 
     fn post(
         &self,

@@ -230,6 +230,7 @@ pub enum GrWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     WrongStatus(StockDocStatus),
     VendorNotFound,
     VendorInactive,
@@ -302,6 +303,13 @@ pub trait GoodsReceiptRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<GrWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        gr_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<GrWrite<GoodsReceiptDetail>, RepoError>> + Send;
 
     fn post(
         &self,

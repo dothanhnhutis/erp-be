@@ -881,6 +881,36 @@ async fn drafts_are_editable_and_listable(pool: PgPool) {
             fx.line(eth, fx.tt, fx.a01, "1"),
         ])
         .await;
+    let ids: Vec<Uuid> = draft.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let TransferWrite::Done(moved) = fx
+        .transfers
+        .reorder_lines(draft.transfer.id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.transfers
+            .reorder_lines(draft.transfer.id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        TransferWrite::LinesChanged
+    ));
+    fx.transfers
+        .reorder_lines(draft.transfer.id, ids, &fx.actor)
+        .await
+        .unwrap();
+
     let id = draft.transfer.id;
     match fx
         .transfers

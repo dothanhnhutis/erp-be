@@ -131,6 +131,7 @@ pub enum OpeningWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     WrongStatus(StockDocStatus),
     LinesRejected(Vec<(i32, OpeningLineRejection)>),
     NoLines,
@@ -190,6 +191,13 @@ pub trait StockOpeningRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<OpeningWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        opening_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<OpeningWrite<StockOpeningDetail>, RepoError>> + Send;
 
     fn post(
         &self,

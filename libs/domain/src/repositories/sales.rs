@@ -245,6 +245,7 @@ pub enum SoWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     Stale,
     WrongStatus(SoStatus),
     CustomerNotFound,
@@ -373,6 +374,13 @@ pub trait SalesOrderRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<SoWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        so_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<SoWrite<SalesOrderDetail>, RepoError>> + Send;
 
     fn confirm(
         &self,

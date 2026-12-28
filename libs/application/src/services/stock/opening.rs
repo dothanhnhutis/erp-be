@@ -18,6 +18,7 @@ use super::{
 use crate::{
     authz::{Actor, Granted},
     dto::{
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         stock::CancelStockDocRequest,
@@ -27,7 +28,7 @@ use crate::{
             UpdateStockOpeningRequest,
         },
     },
-    errors::AppError,
+    errors::{AppError, LINES_CHANGED},
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text},
         purchasing::purchase_order::{INVALID_QTY, TOO_MANY_LINES},
@@ -135,6 +136,7 @@ fn map_write<T>(written: OpeningWrite<T>, op: Op) -> Result<T, AppError> {
         OpeningWrite::Done(value) => Ok(value),
         OpeningWrite::NotFound => Err(AppError::NotFound(OPENING_NOT_FOUND.into())),
         OpeningWrite::LineNotFound => Err(AppError::NotFound(OPENING_LINE_NOT_FOUND.into())),
+        OpeningWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         OpeningWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         OpeningWrite::LinesRejected(rejected) => {
             Err(AppError::Validation(lines_message(&rejected)))
@@ -422,6 +424,26 @@ impl<R: StockOpeningRepo> StockOpeningService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<StockOpeningUpdate>,
+        actor: &Actor,
+        opening_id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<StockOpeningDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(opening_id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), opening_id = %opening_id,
+            "đã sắp xếp lại dòng phiếu tồn đầu kỳ"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn post(
         &self,
         _granted: Granted<StockOpeningPost>,
@@ -489,6 +511,7 @@ mod tests {
                 OpeningWrite::Done(()) => panic!("fake không dựng chi tiết phiếu"),
                 OpeningWrite::NotFound => OpeningWrite::NotFound,
                 OpeningWrite::LineNotFound => OpeningWrite::LineNotFound,
+                OpeningWrite::LinesChanged => OpeningWrite::LinesChanged,
                 OpeningWrite::WrongStatus(s) => OpeningWrite::WrongStatus(s),
                 OpeningWrite::LinesRejected(r) => OpeningWrite::LinesRejected(r),
                 OpeningWrite::NoLines => OpeningWrite::NoLines,
@@ -556,6 +579,14 @@ mod tests {
             _: Uuid,
             _: &str,
         ) -> Result<OpeningWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<OpeningWrite<StockOpeningDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn post(

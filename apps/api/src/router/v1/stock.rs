@@ -15,7 +15,8 @@ use crate::{
                 create_stock_adjustment_handler, delete_stock_adjustment_handler,
                 delete_stock_adjustment_line_handler, get_stock_adjustment_handler,
                 list_stock_adjustments_handler, post_stock_adjustment_handler,
-                update_stock_adjustment_handler, update_stock_adjustment_line_handler,
+                reorder_stock_adjustment_lines_handler, update_stock_adjustment_handler,
+                update_stock_adjustment_line_handler,
             },
             alert::{
                 alert_summary_handler, expiring_alerts_handler, low_stock_alerts_handler,
@@ -35,8 +36,9 @@ use crate::{
                 create_stock_issue_handler, delete_stock_issue_handler,
                 delete_stock_issue_line_handler, get_stock_issue_handler,
                 list_stock_issues_handler, pick_suggestions_handler, post_stock_issue_handler,
-                update_stock_issue_handler, update_stock_issue_line_handler,
-                verify_stock_issue_line_handler, weigh_stock_issue_line_handler,
+                reorder_stock_issue_lines_handler, update_stock_issue_handler,
+                update_stock_issue_line_handler, verify_stock_issue_line_handler,
+                weigh_stock_issue_line_handler,
             },
             lot::{
                 download_lot_test_file_handler, download_reevaluation_file_handler,
@@ -57,7 +59,8 @@ use crate::{
                 create_stock_opening_handler, delete_stock_opening_handler,
                 delete_stock_opening_line_handler, get_stock_opening_handler,
                 list_stock_openings_handler, post_stock_opening_handler,
-                update_stock_opening_handler, update_stock_opening_line_handler,
+                reorder_stock_opening_lines_handler, update_stock_opening_handler,
+                update_stock_opening_line_handler,
             },
             package::{
                 list_lot_packages_handler, print_labels_handler, replace_lot_packages_handler,
@@ -77,15 +80,17 @@ use crate::{
                 create_goods_receipt_handler, delete_goods_receipt_handler,
                 delete_goods_receipt_line_handler, download_invoice_file_handler,
                 get_goods_receipt_handler, list_goods_receipts_handler, post_goods_receipt_handler,
-                remove_invoice_file_handler, update_goods_receipt_handler,
-                update_goods_receipt_line_handler, upload_invoice_file_handler,
+                remove_invoice_file_handler, reorder_goods_receipt_lines_handler,
+                update_goods_receipt_handler, update_goods_receipt_line_handler,
+                upload_invoice_file_handler,
             },
             transfer::{
                 add_stock_transfer_line_handler, cancel_stock_transfer_handler,
                 create_stock_transfer_handler, delete_stock_transfer_handler,
                 delete_stock_transfer_line_handler, get_stock_transfer_handler,
                 list_stock_transfers_handler, post_stock_transfer_handler,
-                update_stock_transfer_handler, update_stock_transfer_line_handler,
+                reorder_stock_transfer_lines_handler, update_stock_transfer_handler,
+                update_stock_transfer_line_handler,
             },
             vendor_lot::{
                 create_vendor_lot_handler, delete_vendor_lot_handler, download_coa_handler,
@@ -267,6 +272,10 @@ where
         )
         .route("/{id}/lines", post(add_stock_opening_line_handler))
         .route(
+            "/{id}/lines/order",
+            put(reorder_stock_opening_lines_handler),
+        )
+        .route(
             "/{id}/lines/{line_id}",
             patch(update_stock_opening_line_handler).delete(delete_stock_opening_line_handler),
         )
@@ -291,6 +300,10 @@ where
                 .delete(delete_stock_transfer_handler),
         )
         .route("/{id}/lines", post(add_stock_transfer_line_handler))
+        .route(
+            "/{id}/lines/order",
+            put(reorder_stock_transfer_lines_handler),
+        )
         .route(
             "/{id}/lines/{line_id}",
             patch(update_stock_transfer_line_handler).delete(delete_stock_transfer_line_handler),
@@ -317,6 +330,7 @@ where
         )
         .route("/{id}/delivery-note", get(delivery_note_handler))
         .route("/{id}/lines", post(add_stock_issue_line_handler))
+        .route("/{id}/lines/order", put(reorder_stock_issue_lines_handler))
         .route("/{id}/lines/bulk", post(add_stock_issue_lines_handler))
         .route(
             "/{id}/lines/{line_id}",
@@ -355,6 +369,10 @@ where
                 .delete(delete_stock_adjustment_handler),
         )
         .route("/{id}/lines", post(add_stock_adjustment_line_handler))
+        .route(
+            "/{id}/lines/order",
+            put(reorder_stock_adjustment_lines_handler),
+        )
         .route(
             "/{id}/lines/{line_id}",
             patch(update_stock_adjustment_line_handler)
@@ -425,6 +443,10 @@ where
                 .delete(delete_goods_receipt_handler),
         )
         .route("/{id}/lines", post(add_goods_receipt_line_handler))
+        .route(
+            "/{id}/lines/order",
+            put(reorder_goods_receipt_lines_handler),
+        )
         .route(
             "/{id}/lines/{line_id}",
             patch(update_goods_receipt_line_handler).delete(delete_goods_receipt_line_handler),

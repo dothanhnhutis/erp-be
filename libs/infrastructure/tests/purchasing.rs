@@ -887,6 +887,91 @@ async fn lines_snapshot_unit_and_factor_and_reject_bad_units(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn lines_can_be_reordered_while_draft(pool: PgPool) {
+    let fx = Fx::new(pool.clone()).await;
+    let po = fx
+        .create(fx.order(
+            &fx.v1,
+            vec![
+                fx.line(&fx.gly, "KG", "1", "100", "0"),
+                fx.line(&fx.eth, "L", "2", "200", "0"),
+                fx.line(&fx.gly, "KG", "3", "300", "0"),
+                fx.line(&fx.eth, "L", "4", "400", "0"),
+            ],
+        ))
+        .await;
+    let id = po.order.id;
+    let ids: Vec<Uuid> = po.lines.iter().map(|l| l.id).collect();
+    let order = |d: &PurchaseOrderDetail| {
+        d.lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>()
+    };
+
+    let moved = done(
+        fx.orders
+            .reorder_lines(id, vec![ids[3], ids[0], ids[1], ids[2]], &fx.actor())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        order(&moved),
+        [(1, ids[3]), (2, ids[0]), (3, ids[1]), (4, ids[2])]
+    );
+    assert_eq!(moved.order.total_amount, po.order.total_amount);
+    assert_eq!(moved.lines[0].unit_price, po.lines[3].unit_price);
+
+    done(
+        fx.orders
+            .delete_line(id, ids[0], &fx.actor())
+            .await
+            .unwrap(),
+    );
+    let packed = done(
+        fx.orders
+            .reorder_lines(id, vec![ids[3], ids[2], ids[1]], &fx.actor())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(order(&packed), [(1, ids[3]), (2, ids[2]), (3, ids[1])]);
+
+    for stale in [
+        vec![ids[3], ids[2]],
+        vec![ids[3], ids[2], ids[1], ids[0]],
+        vec![ids[3], ids[3], ids[1]],
+    ] {
+        assert_eq!(
+            fx.orders
+                .reorder_lines(id, stale, &fx.actor())
+                .await
+                .unwrap(),
+            PoWrite::LinesChanged
+        );
+    }
+    assert_eq!(
+        fx.orders
+            .reorder_lines(Uuid::now_v7(), vec![ids[1]], &fx.actor())
+            .await
+            .unwrap(),
+        PoWrite::NotFound
+    );
+
+    done(fx.orders.confirm(id, fx.approver, "TEST").await.unwrap());
+    assert_eq!(
+        fx.orders
+            .reorder_lines(id, vec![ids[1], ids[2], ids[3]], &fx.actor())
+            .await
+            .unwrap(),
+        PoWrite::WrongStatus(PoStatus::Confirmed)
+    );
+    assert_eq!(
+        order(&fx.orders.find(id).await.unwrap().unwrap()),
+        order(&packed)
+    );
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
 async fn totals_follow_lines_through_trigger(pool: PgPool) {
     let fx = Fx::new(pool.clone()).await;
     let mut order = fx.order(

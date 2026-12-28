@@ -49,6 +49,7 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{
         catalog::{count, item_file::retire_document_files},
         document_event::{fetch_events, record_event},
@@ -1738,6 +1739,30 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(InvoiceWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<InvoiceWrite<VendorInvoiceDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let Some(locked) = lock_invoice(&mut tx, id).await? else {
+            return Ok(InvoiceWrite::NotFound);
+        };
+        if locked.status != InvoiceStatus::Draft {
+            return Ok(InvoiceWrite::WrongStatus(locked.status));
+        }
+        let table = LineTable {
+            table: "vendor_invoice_lines",
+            parent: "invoice_id",
+        };
+        if !apply_order(&mut tx, table, id, &line_ids).await? {
+            return Ok(InvoiceWrite::LinesChanged);
+        }
+
+        commit_detail(tx, id).await
     }
 
     async fn match_lines(&self, id: Uuid) -> Result<Option<InvoiceMatch>, RepoError> {

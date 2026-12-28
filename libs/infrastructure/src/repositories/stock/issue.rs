@@ -47,6 +47,7 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{
         catalog::{
             count,
@@ -833,6 +834,7 @@ fn retype<T>(w: IssueWrite<()>) -> IssueWrite<T> {
         IssueWrite::Done(()) => unreachable!("chỉ đổi kiểu cho kết quả lỗi"),
         IssueWrite::NotFound => IssueWrite::NotFound,
         IssueWrite::LineNotFound => IssueWrite::LineNotFound,
+        IssueWrite::LinesChanged => IssueWrite::LinesChanged,
         IssueWrite::WrongStatus(s) => IssueWrite::WrongStatus(s),
         IssueWrite::LinesRejected(r) => IssueWrite::LinesRejected(r),
         IssueWrite::NoLines => IssueWrite::NoLines,
@@ -1720,6 +1722,29 @@ impl StockIssueRepo for PgStockIssueRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(IssueWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        issue_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(w) = lock_draft(&mut tx, issue_id).await? {
+            return Ok(retype(w));
+        }
+        let table = LineTable {
+            table: "stock_issue_lines",
+            parent: "issue_id",
+        };
+        if !apply_order(&mut tx, table, issue_id, &line_ids).await? {
+            return Ok(IssueWrite::LinesChanged);
+        }
+
+        let detail = refetch(&mut tx, issue_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(IssueWrite::Done(detail))
     }
 
     async fn post(

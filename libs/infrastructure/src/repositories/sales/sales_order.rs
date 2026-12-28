@@ -38,6 +38,7 @@ use crate::{
         query::{Where, order_by, push_contains_any, push_set},
         tx::begin_as,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{
         catalog::{
             count,
@@ -903,6 +904,29 @@ impl SalesOrderRepo for PgSalesOrderRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(SoWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        so_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<SoWrite<SalesOrderDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(refused) = lock_status(&mut tx, so_id, None, &[SoStatus::Draft]).await? {
+            return Ok(refused);
+        }
+        let table = LineTable {
+            table: "sales_order_lines",
+            parent: "so_id",
+        };
+        if !apply_order(&mut tx, table, so_id, &line_ids).await? {
+            return Ok(SoWrite::LinesChanged);
+        }
+
+        let detail = refetch(&mut tx, so_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(SoWrite::Done(detail))
     }
 
     async fn confirm(

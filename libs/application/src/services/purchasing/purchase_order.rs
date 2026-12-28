@@ -16,6 +16,7 @@ use super::export::purchase_order_columns;
 use crate::{
     authz::{Actor, Granted},
     dto::{
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::{
             CancelPurchaseOrderRequest, ClosePurchaseOrderRequest, CreatePurchaseOrderRequest,
@@ -24,7 +25,7 @@ use crate::{
             UpdatePurchaseOrderRequest,
         },
     },
-    errors::{AppError, EXPECTED_DATE_BEFORE_ORDER, VND_RATE_MUST_BE_ONE},
+    errors::{AppError, EXPECTED_DATE_BEFORE_ORDER, LINES_CHANGED, VND_RATE_MUST_BE_ONE},
     excel::{ExportFile, export_list},
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text, ten_pow},
@@ -158,6 +159,7 @@ fn map_write<T>(written: PoWrite<T>, op: Op) -> Result<T, AppError> {
         PoWrite::Done(value) => Ok(value),
         PoWrite::NotFound => Err(AppError::NotFound(PO_NOT_FOUND.into())),
         PoWrite::LineNotFound => Err(AppError::NotFound(PO_LINE_NOT_FOUND.into())),
+        PoWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         PoWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         PoWrite::VendorNotFound => Err(AppError::Validation(VENDOR_NOT_FOUND.into())),
         PoWrite::VendorInactive => Err(AppError::Conflict(VENDOR_INACTIVE.into())),
@@ -452,6 +454,26 @@ impl<R: PurchaseOrderRepo> PurchaseOrderService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<PurchaseOrderUpdate>,
+        actor: &Actor,
+        po_id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<PurchaseOrderDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(po_id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), po_id = %po_id,
+            "đã sắp xếp lại dòng phiếu mua hàng"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn confirm(
         &self,
         _granted: Granted<PurchaseOrderConfirm>,
@@ -549,6 +571,7 @@ mod tests {
                 PoWrite::Done(()) => panic!("fake không dựng chi tiết phiếu"),
                 PoWrite::NotFound => PoWrite::NotFound,
                 PoWrite::LineNotFound => PoWrite::LineNotFound,
+                PoWrite::LinesChanged => PoWrite::LinesChanged,
                 PoWrite::WrongStatus(s) => PoWrite::WrongStatus(s),
                 PoWrite::VendorNotFound => PoWrite::VendorNotFound,
                 PoWrite::VendorInactive => PoWrite::VendorInactive,
@@ -614,6 +637,14 @@ mod tests {
             Ok(self.answer())
         }
         async fn delete_line(&self, _: Uuid, _: Uuid, _: &str) -> Result<PoWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<PoWrite<PurchaseOrderDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn confirm(

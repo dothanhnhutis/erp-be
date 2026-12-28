@@ -4,6 +4,7 @@ use application::dto::{
         ReturnDecisionRequest, ReturnableQuery, UpdateCustomerReturnLineRequest,
         UpdateCustomerReturnRequest,
     },
+    line_order::ReorderLinesRequest,
     sales::{ReasonRequest, RevisionRequest},
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
@@ -136,6 +137,21 @@ pub async fn delete_customer_return_line_handler(
         .delete_line(granted, &actor, id, line_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn reorder_customer_return_lines_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<CustomerReturnUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ReorderLinesRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .customer_return_service
+            .reorder_lines(granted, &actor, id, body)
+            .await?,
+    ))
 }
 
 pub async fn decide_customer_return_line_handler(

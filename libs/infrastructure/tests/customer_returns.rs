@@ -756,6 +756,39 @@ async fn drafts_check_bins_dates_and_revisions(pool: PgPool) {
         ReturnWrite::WrongStatus(StockDocStatus::Posted)
     );
 
+    let pair = fx.draft(&issue, "1").await;
+    let pair = done(
+        fx.returns
+            .add_line(pair.header.id, fx.ret_line(&issue, "2"), &fx.actor)
+            .await
+            .unwrap(),
+    );
+    let ids: Vec<Uuid> = pair.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let ReturnWrite::Done(moved) = fx
+        .returns
+        .reorder_lines(pair.header.id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.returns
+            .reorder_lines(pair.header.id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        ReturnWrite::LinesChanged
+    ));
+
     let spare = fx.draft(&issue, "1").await;
     done(fx.returns.delete(spare.header.id, &fx.actor).await.unwrap());
     assert_eq!(fx.returns.find(spare.header.id).await.unwrap(), None);

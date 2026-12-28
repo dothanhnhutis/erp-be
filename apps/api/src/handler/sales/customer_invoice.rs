@@ -4,6 +4,7 @@ use application::dto::{
         CustomerInvoiceListQuery, InvoiceableQuery, SettleCreditNoteRequest,
         UpdateCustomerInvoiceLineRequest, UpdateCustomerInvoiceRequest,
     },
+    line_order::ReorderLinesRequest,
     sales::{ReasonRequest, RevisionRequest},
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
@@ -163,6 +164,21 @@ pub async fn delete_customer_invoice_line_handler(
         .delete_line(granted, &actor, id, line_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn reorder_customer_invoice_lines_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<CustomerInvoiceUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ReorderLinesRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .customer_invoice_service
+            .reorder_lines(granted, &actor, id, body)
+            .await?,
+    ))
 }
 
 pub async fn post_customer_invoice_handler(

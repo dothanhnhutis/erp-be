@@ -36,11 +36,12 @@ use crate::{
             ReceiptCheckRequest, UpdateGoodsReceiptRequest, UpdateGrLineRequest,
         },
         item_file::DocumentDownloadResponse,
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         stock::{CancelStockDocRequest, VENDOR_LOT_CODE_MAX_CHARS},
     },
-    errors::{AppError, VND_RATE_MUST_BE_ONE},
+    errors::{AppError, LINES_CHANGED, VND_RATE_MUST_BE_ONE},
     media::{
         clean_file_name,
         coa::{self, CoaError, MAX_COA_BYTES},
@@ -245,6 +246,7 @@ fn map_write<T>(written: GrWrite<T>, op: Op) -> Result<T, AppError> {
         GrWrite::Done(value) => Ok(value),
         GrWrite::NotFound => Err(AppError::NotFound(GR_NOT_FOUND.into())),
         GrWrite::LineNotFound => Err(AppError::NotFound(GR_LINE_NOT_FOUND.into())),
+        GrWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         GrWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         GrWrite::VendorNotFound => Err(AppError::Validation(VENDOR_NOT_FOUND.into())),
         GrWrite::VendorInactive => Err(AppError::Conflict(VENDOR_INACTIVE.into())),
@@ -706,6 +708,26 @@ where
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<GoodsReceiptUpdate>,
+        actor: &Actor,
+        gr_id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<GoodsReceiptDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(gr_id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), gr_id = %gr_id,
+            "đã sắp xếp lại dòng phiếu nhập kho"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn post(
         &self,
         _granted: Granted<GoodsReceiptPost>,
@@ -889,6 +911,7 @@ mod tests {
                 GrWrite::Done(()) => panic!("fake không dựng chi tiết phiếu"),
                 GrWrite::NotFound => GrWrite::NotFound,
                 GrWrite::LineNotFound => GrWrite::LineNotFound,
+                GrWrite::LinesChanged => GrWrite::LinesChanged,
                 GrWrite::WrongStatus(s) => GrWrite::WrongStatus(s),
                 GrWrite::VendorNotFound => GrWrite::VendorNotFound,
                 GrWrite::VendorInactive => GrWrite::VendorInactive,
@@ -964,6 +987,14 @@ mod tests {
             Ok(self.answer())
         }
         async fn delete_line(&self, _: Uuid, _: Uuid, _: &str) -> Result<GrWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<GrWrite<GoodsReceiptDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn post(

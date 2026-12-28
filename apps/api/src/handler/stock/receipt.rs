@@ -4,6 +4,7 @@ use application::{
             CreateGoodsReceiptRequest, GoodsReceiptListQuery, GrLineRequest,
             UpdateGoodsReceiptRequest, UpdateGrLineRequest,
         },
+        line_order::ReorderLinesRequest,
         stock::CancelStockDocRequest,
     },
     errors::AppError,
@@ -132,6 +133,21 @@ pub async fn delete_goods_receipt_line_handler(
         .delete_line(granted, &actor, id, line_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn reorder_goods_receipt_lines_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<GoodsReceiptUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ReorderLinesRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .goods_receipt_service
+            .reorder_lines(granted, &actor, id, body)
+            .await?,
+    ))
 }
 
 pub async fn post_goods_receipt_handler(

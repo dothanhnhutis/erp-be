@@ -22,11 +22,12 @@ use crate::{
             ReturnableLineResponse, ReturnableQuery, UpdateCustomerReturnLineRequest,
             UpdateCustomerReturnRequest,
         },
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         sales::{ReasonRequest, RevisionRequest},
     },
-    errors::AppError,
+    errors::{AppError, LINES_CHANGED},
     services::{
         master_data::{check_decimal, normalize_optional_text},
         purchasing::purchase_order::{INVALID_QTY, QTY_LIMIT, TOO_MANY_LINES},
@@ -125,6 +126,7 @@ fn map_write<T>(written: ReturnWrite<T>, op: Op) -> Result<T, AppError> {
         ReturnWrite::Done(value) => Ok(value),
         ReturnWrite::NotFound => Err(AppError::NotFound(RETURN_NOT_FOUND.into())),
         ReturnWrite::LineNotFound => Err(AppError::NotFound(RETURN_LINE_NOT_FOUND.into())),
+        ReturnWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         ReturnWrite::Stale => Err(AppError::Stale(RETURN_STALE.into())),
         ReturnWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         ReturnWrite::IssueNotFound => Err(AppError::Validation(ISSUE_NOT_FOUND.into())),
@@ -360,6 +362,26 @@ impl<R: CustomerReturnRepo> CustomerReturnService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<CustomerReturnUpdate>,
+        actor: &Actor,
+        id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<CustomerReturnDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), return_id = %id,
+            "đã sắp xếp lại dòng phiếu khách trả hàng"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn post(
         &self,
         _granted: Granted<CustomerReturnPost>,
@@ -514,6 +536,14 @@ mod tests {
             _: Uuid,
             _: &str,
         ) -> Result<ReturnWrite<()>, RepoError> {
+            unreachable!()
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<ReturnWrite<CustomerReturnDetail>, RepoError> {
             unreachable!()
         }
         async fn post(

@@ -50,6 +50,7 @@ use crate::{
         query::{Where, order_by, push_contains_any},
         tx::begin_as,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{
         catalog::{
             count,
@@ -949,6 +950,32 @@ impl StockOpeningRepo for PgStockOpeningRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(OpeningWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        opening_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<OpeningWrite<StockOpeningDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let Some(locked) = lock_opening(&mut tx, opening_id).await? else {
+            return Ok(OpeningWrite::NotFound);
+        };
+        if locked.status != StockDocStatus::Draft {
+            return Ok(OpeningWrite::WrongStatus(locked.status));
+        }
+        let table = LineTable {
+            table: "stock_opening_lines",
+            parent: "opening_id",
+        };
+        if !apply_order(&mut tx, table, opening_id, &line_ids).await? {
+            return Ok(OpeningWrite::LinesChanged);
+        }
+
+        let detail = refetch(&mut tx, opening_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(OpeningWrite::Done(detail))
     }
 
     async fn post(

@@ -246,6 +246,7 @@ pub enum PoWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     WrongStatus(PoStatus),
     VendorNotFound,
     VendorInactive,
@@ -362,6 +363,13 @@ pub trait PurchaseOrderRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<PoWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        po_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<PoWrite<PurchaseOrderDetail>, RepoError>> + Send;
 
     fn confirm(
         &self,

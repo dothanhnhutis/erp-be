@@ -20,6 +20,7 @@ use super::{
 use crate::{
     authz::{Actor, Granted},
     dto::{
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         stock::CancelStockDocRequest,
@@ -29,7 +30,7 @@ use crate::{
             UpdateStockAdjustmentRequest,
         },
     },
-    errors::AppError,
+    errors::{AppError, LINES_CHANGED},
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text},
         purchasing::purchase_order::TOO_MANY_LINES,
@@ -126,6 +127,7 @@ fn map_write<T>(written: AdjustmentWrite<T>, op: Op) -> Result<T, AppError> {
         AdjustmentWrite::Done(value) => Ok(value),
         AdjustmentWrite::NotFound => Err(AppError::NotFound(ADJUSTMENT_NOT_FOUND.into())),
         AdjustmentWrite::LineNotFound => Err(AppError::NotFound(ADJUSTMENT_LINE_NOT_FOUND.into())),
+        AdjustmentWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         AdjustmentWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         AdjustmentWrite::LinesRejected(rejected) => {
             Err(AppError::Validation(lines_message(&rejected)))
@@ -342,6 +344,26 @@ impl<R: StockAdjustmentRepo> StockAdjustmentService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<StockAdjustmentUpdate>,
+        actor: &Actor,
+        adjustment_id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<StockAdjustmentDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(adjustment_id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), adjustment_id = %adjustment_id,
+            "đã sắp xếp lại dòng phiếu điều chỉnh tồn"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn post(
         &self,
         _granted: Granted<StockAdjustmentPost>,
@@ -404,6 +426,7 @@ mod tests {
                 AdjustmentWrite::Done(()) => panic!("fake không dựng chi tiết phiếu"),
                 AdjustmentWrite::NotFound => AdjustmentWrite::NotFound,
                 AdjustmentWrite::LineNotFound => AdjustmentWrite::LineNotFound,
+                AdjustmentWrite::LinesChanged => AdjustmentWrite::LinesChanged,
                 AdjustmentWrite::WrongStatus(s) => AdjustmentWrite::WrongStatus(s),
                 AdjustmentWrite::LinesRejected(r) => AdjustmentWrite::LinesRejected(r),
                 AdjustmentWrite::NoLines => AdjustmentWrite::NoLines,
@@ -470,6 +493,14 @@ mod tests {
             _: Uuid,
             _: &str,
         ) -> Result<AdjustmentWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<AdjustmentWrite<StockAdjustmentDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn post(

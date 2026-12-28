@@ -20,6 +20,7 @@ use super::{
 use crate::{
     authz::{Actor, Granted},
     dto::{
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         stock::CancelStockDocRequest,
@@ -30,7 +31,7 @@ use crate::{
             UpdateIssueLineRequest, UpdateStockIssueRequest, WeighIssueLineRequest,
         },
     },
-    errors::AppError,
+    errors::{AppError, LINES_CHANGED},
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text},
         purchasing::purchase_order::{INVALID_QTY, TOO_MANY_LINES},
@@ -184,6 +185,7 @@ fn map_write<T>(written: IssueWrite<T>, op: Op) -> Result<T, AppError> {
         IssueWrite::Done(value) => Ok(value),
         IssueWrite::NotFound => Err(AppError::NotFound(ISSUE_NOT_FOUND.into())),
         IssueWrite::LineNotFound => Err(AppError::NotFound(ISSUE_LINE_NOT_FOUND.into())),
+        IssueWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         IssueWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         IssueWrite::LinesRejected(rejected) => Err(AppError::Validation(lines_message(&rejected))),
         IssueWrite::NoLines => Err(AppError::Validation(NO_LINES.into())),
@@ -492,6 +494,26 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<StockIssueUpdate>,
+        actor: &Actor,
+        issue_id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<StockIssueDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(issue_id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), issue_id = %issue_id,
+            "đã sắp xếp lại dòng phiếu xuất kho"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn weigh_line(
         &self,
         _granted: Granted<StockIssueWeigh>,
@@ -668,6 +690,7 @@ mod tests {
                 IssueWrite::Done(()) => panic!("fake không dựng chi tiết phiếu"),
                 IssueWrite::NotFound => IssueWrite::NotFound,
                 IssueWrite::LineNotFound => IssueWrite::LineNotFound,
+                IssueWrite::LinesChanged => IssueWrite::LinesChanged,
                 IssueWrite::WrongStatus(s) => IssueWrite::WrongStatus(s),
                 IssueWrite::LinesRejected(r) => IssueWrite::LinesRejected(r),
                 IssueWrite::NoLines => IssueWrite::NoLines,
@@ -746,6 +769,14 @@ mod tests {
             _: Uuid,
             _: &str,
         ) -> Result<IssueWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn post(

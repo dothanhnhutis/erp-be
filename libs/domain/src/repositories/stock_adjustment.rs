@@ -110,6 +110,7 @@ pub enum AdjustmentWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     WrongStatus(StockDocStatus),
     LinesRejected(Vec<(i32, AdjustmentLineRejection)>),
     NoLines,
@@ -169,6 +170,13 @@ pub trait StockAdjustmentRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<AdjustmentWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        adjustment_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<AdjustmentWrite<StockAdjustmentDetail>, RepoError>> + Send;
 
     fn post(
         &self,

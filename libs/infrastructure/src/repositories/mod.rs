@@ -2,6 +2,7 @@ pub mod audit_log;
 pub mod avatar_repo;
 pub mod catalog;
 pub(crate) mod document_event;
+pub(crate) mod line_order;
 pub mod notification;
 pub mod operation_mode;
 pub mod password_token_repo;

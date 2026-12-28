@@ -1,3 +1,4 @@
+use application::dto::line_order::ReorderLinesRequest;
 use application::{
     dto::vendor_invoice::{
         CostAdjustmentListQuery, CreateVendorInvoiceRequest, InvoiceLineRequest,
@@ -149,6 +150,21 @@ pub async fn delete_vendor_invoice_line_handler(
         .delete_line(granted, &actor, id, line_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn reorder_vendor_invoice_lines_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<VendorInvoiceUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ReorderLinesRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .vendor_invoice_service
+            .reorder_lines(granted, &actor, id, body)
+            .await?,
+    ))
 }
 
 pub async fn post_vendor_invoice_handler(

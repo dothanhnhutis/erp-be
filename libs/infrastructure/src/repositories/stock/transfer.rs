@@ -49,6 +49,7 @@ use crate::{
         count,
         item::{ResolvedUnit, UnitRejection, resolve_unit},
     },
+    repositories::line_order::{LineTable, apply_order},
 };
 
 const DOC_TYPE: &str = "ST";
@@ -372,6 +373,7 @@ fn retype<T>(w: TransferWrite<()>) -> TransferWrite<T> {
         TransferWrite::Done(()) => unreachable!("chỉ đổi kiểu cho kết quả lỗi"),
         TransferWrite::NotFound => TransferWrite::NotFound,
         TransferWrite::LineNotFound => TransferWrite::LineNotFound,
+        TransferWrite::LinesChanged => TransferWrite::LinesChanged,
         TransferWrite::WrongStatus(s) => TransferWrite::WrongStatus(s),
         TransferWrite::LinesRejected(r) => TransferWrite::LinesRejected(r),
         TransferWrite::NoLines => TransferWrite::NoLines,
@@ -823,6 +825,29 @@ impl StockTransferRepo for PgStockTransferRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(TransferWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        transfer_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<TransferWrite<StockTransferDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(w) = lock_draft(&mut tx, transfer_id).await? {
+            return Ok(retype(w));
+        }
+        let table = LineTable {
+            table: "stock_transfer_lines",
+            parent: "transfer_id",
+        };
+        if !apply_order(&mut tx, table, transfer_id, &line_ids).await? {
+            return Ok(TransferWrite::LinesChanged);
+        }
+
+        let detail = refetch(&mut tx, transfer_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(TransferWrite::Done(detail))
     }
 
     async fn post(

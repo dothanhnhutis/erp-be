@@ -17,8 +17,9 @@ use crate::{
             delete_customer_invoice_handler, delete_customer_invoice_line_handler,
             export_customer_invoices_handler, get_customer_invoice_handler,
             invoiceable_lines_handler, list_customer_invoices_handler,
-            post_customer_invoice_handler, settle_credit_note_handler,
-            update_customer_invoice_handler, update_customer_invoice_line_handler,
+            post_customer_invoice_handler, reorder_customer_invoice_lines_handler,
+            settle_credit_note_handler, update_customer_invoice_handler,
+            update_customer_invoice_line_handler,
         },
         customer_receipt::{
             add_receipt_allocations_handler, approve_customer_receipt_handler,
@@ -36,7 +37,8 @@ use crate::{
             create_customer_return_handler, decide_customer_return_line_handler,
             delete_customer_return_handler, delete_customer_return_line_handler,
             get_customer_return_handler, list_customer_returns_handler,
-            post_customer_return_handler, returnable_lines_handler, update_customer_return_handler,
+            post_customer_return_handler, reorder_customer_return_lines_handler,
+            returnable_lines_handler, update_customer_return_handler,
             update_customer_return_line_handler,
         },
         sales_order::{
@@ -44,8 +46,8 @@ use crate::{
             confirm_sales_order_handler, create_sales_order_handler, delete_sales_order_handler,
             delete_sales_order_line_handler, export_sales_orders_handler, get_sales_order_handler,
             list_sales_orders_handler, reopen_sales_order_handler,
-            sales_order_availability_handler, update_sales_order_handler,
-            update_sales_order_line_handler,
+            reorder_sales_order_lines_handler, sales_order_availability_handler,
+            update_sales_order_handler, update_sales_order_line_handler,
         },
     },
     state::AppState,
@@ -139,6 +141,7 @@ where
         )
         .route("/{id}/availability", get(sales_order_availability_handler))
         .route("/{id}/lines", post(add_sales_order_line_handler))
+        .route("/{id}/lines/order", put(reorder_sales_order_lines_handler))
         .route(
             "/{id}/lines/{line_id}",
             patch(update_sales_order_line_handler).delete(delete_sales_order_line_handler),
@@ -167,6 +170,10 @@ where
                 .delete(delete_customer_return_handler),
         )
         .route("/{id}/lines", post(add_customer_return_line_handler))
+        .route(
+            "/{id}/lines/order",
+            put(reorder_customer_return_lines_handler),
+        )
         .route(
             "/{id}/lines/{line_id}",
             patch(update_customer_return_line_handler).delete(delete_customer_return_line_handler),
@@ -199,6 +206,10 @@ where
                 .delete(delete_customer_invoice_handler),
         )
         .route("/{id}/lines", post(add_customer_invoice_line_handler))
+        .route(
+            "/{id}/lines/order",
+            put(reorder_customer_invoice_lines_handler),
+        )
         .route(
             "/{id}/lines/{line_id}",
             patch(update_customer_invoice_line_handler)

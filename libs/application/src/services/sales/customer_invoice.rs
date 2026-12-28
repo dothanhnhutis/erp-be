@@ -28,11 +28,12 @@ use crate::{
             MAX_PREFILL_DOCUMENTS, MAX_SETTLEMENTS, SettleCreditNoteRequest,
             UpdateCustomerInvoiceLineRequest, UpdateCustomerInvoiceRequest,
         },
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         sales::{ReasonRequest, RevisionRequest},
     },
-    errors::{AppError, VND_RATE_MUST_BE_ONE},
+    errors::{AppError, LINES_CHANGED, VND_RATE_MUST_BE_ONE},
     excel::{ExportFile, export_list},
     services::{
         master_data::{check_decimal, normalize_optional_text},
@@ -283,6 +284,7 @@ fn map_write<T>(written: CustomerInvoiceWrite<T>, op: Op) -> Result<T, AppError>
         W::Done(value) => Ok(value),
         W::NotFound => Err(AppError::NotFound(CI_NOT_FOUND.into())),
         W::LineNotFound => Err(AppError::NotFound(CI_LINE_NOT_FOUND.into())),
+        W::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         W::Stale => Err(AppError::Stale(CI_STALE.into())),
         W::WrongStatus(status) => Err(wrong_status(op, status)),
         W::WrongKind(kind) => Err(wrong_kind(op, kind)),
@@ -731,6 +733,26 @@ impl<R: CustomerInvoiceRepo> CustomerInvoiceService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<CustomerInvoiceUpdate>,
+        actor: &Actor,
+        id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<CustomerInvoiceDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), invoice_id = %id,
+            "đã sắp xếp lại dòng hoá đơn bán"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn post(
         &self,
         _granted: Granted<CustomerInvoicePost>,
@@ -905,6 +927,14 @@ mod tests {
             _: Uuid,
             _: &str,
         ) -> Result<CustomerInvoiceWrite<()>, RepoError> {
+            unreachable!()
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<CustomerInvoiceWrite<CustomerInvoiceDetail>, RepoError> {
             unreachable!()
         }
         async fn post(

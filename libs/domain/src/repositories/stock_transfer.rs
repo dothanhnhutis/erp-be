@@ -117,6 +117,7 @@ pub enum TransferWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     WrongStatus(StockDocStatus),
     LinesRejected(Vec<(i32, TransferLineRejection)>),
     NoLines,
@@ -176,6 +177,13 @@ pub trait StockTransferRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<TransferWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        transfer_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<TransferWrite<StockTransferDetail>, RepoError>> + Send;
 
     fn post(
         &self,

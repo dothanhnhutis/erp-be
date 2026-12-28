@@ -45,6 +45,7 @@ use crate::{
         tx::begin_as,
     },
     repositories::catalog::count,
+    repositories::line_order::{LineTable, apply_order},
 };
 
 const DOC_TYPE: &str = "SA";
@@ -345,6 +346,7 @@ fn retype<T>(w: AdjustmentWrite<()>) -> AdjustmentWrite<T> {
         AdjustmentWrite::Done(()) => unreachable!("chỉ đổi kiểu cho kết quả lỗi"),
         AdjustmentWrite::NotFound => AdjustmentWrite::NotFound,
         AdjustmentWrite::LineNotFound => AdjustmentWrite::LineNotFound,
+        AdjustmentWrite::LinesChanged => AdjustmentWrite::LinesChanged,
         AdjustmentWrite::WrongStatus(s) => AdjustmentWrite::WrongStatus(s),
         AdjustmentWrite::LinesRejected(r) => AdjustmentWrite::LinesRejected(r),
         AdjustmentWrite::NoLines => AdjustmentWrite::NoLines,
@@ -736,6 +738,29 @@ impl StockAdjustmentRepo for PgStockAdjustmentRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(AdjustmentWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        adjustment_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<AdjustmentWrite<StockAdjustmentDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(w) = lock_draft(&mut tx, adjustment_id).await? {
+            return Ok(retype(w));
+        }
+        let table = LineTable {
+            table: "stock_adjustment_lines",
+            parent: "adjustment_id",
+        };
+        if !apply_order(&mut tx, table, adjustment_id, &line_ids).await? {
+            return Ok(AdjustmentWrite::LinesChanged);
+        }
+
+        let detail = refetch(&mut tx, adjustment_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(AdjustmentWrite::Done(detail))
     }
 
     async fn post(

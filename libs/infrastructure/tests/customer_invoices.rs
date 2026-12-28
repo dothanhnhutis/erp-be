@@ -662,6 +662,36 @@ async fn other_lines_and_wrong_targets(pool: PgPool) {
         .draft_invoice("0000009", vec![fx.goods(&issue, "2"), fee])
         .await;
     assert_eq!(draft.lines[1].line_type, CustomerInvoiceLineType::Other);
+
+    let ids: Vec<Uuid> = draft.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let Write::Done(moved) = fx
+        .invoices
+        .reorder_lines(draft.invoice.id, flipped.clone(), &fx.actor)
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.invoices
+            .reorder_lines(draft.invoice.id, vec![ids[0]], &fx.actor)
+            .await
+            .unwrap(),
+        Write::LinesChanged
+    ));
+    fx.invoices
+        .reorder_lines(draft.invoice.id, ids, &fx.actor)
+        .await
+        .unwrap();
     assert_eq!(draft.invoice.subtotal, dec("130000"));
     assert_eq!(draft.invoice.tax_amount, dec("12400"));
 

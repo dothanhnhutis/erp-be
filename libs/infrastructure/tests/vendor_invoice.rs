@@ -500,6 +500,33 @@ async fn matched_invoice_allocates_freight_into_lot_costs_and_cancel_reverts(poo
             .unwrap(),
     );
     assert_eq!(d.invoice.subtotal.normalize(), dec("2250000"));
+
+    let ids: Vec<Uuid> = d.lines.iter().map(|l| l.id).collect();
+    let flipped: Vec<Uuid> = ids.iter().rev().copied().collect();
+    let InvoiceWrite::Done(moved) = fx
+        .repo
+        .reorder_lines(inv, flipped.clone(), &fx.actor())
+        .await
+        .unwrap()
+    else {
+        panic!("không đổi được thứ tự dòng");
+    };
+    assert_eq!(
+        moved
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.id))
+            .collect::<Vec<_>>(),
+        (1..).zip(flipped).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        fx.repo
+            .reorder_lines(inv, vec![ids[0]], &fx.actor())
+            .await
+            .unwrap(),
+        InvoiceWrite::LinesChanged
+    ));
+    fx.repo.reorder_lines(inv, ids, &fx.actor()).await.unwrap();
     assert_eq!(d.invoice.tax_amount.normalize(), dec("180000"));
 
     let m = fx.repo.match_lines(inv).await.unwrap().unwrap();

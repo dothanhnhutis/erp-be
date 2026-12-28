@@ -194,6 +194,7 @@ pub enum InvoiceWrite<T> {
     Done(T),
     NotFound,
     LineNotFound,
+    LinesChanged,
     WrongStatus(InvoiceStatus),
     VendorNotFound,
     VendorInactive,
@@ -262,6 +263,13 @@ pub trait VendorInvoiceRepo: Send + Sync {
         line_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<InvoiceWrite<()>, RepoError>> + Send;
+
+    fn reorder_lines(
+        &self,
+        id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> impl Future<Output = Result<InvoiceWrite<VendorInvoiceDetail>, RepoError>> + Send;
 
     fn match_lines(
         &self,

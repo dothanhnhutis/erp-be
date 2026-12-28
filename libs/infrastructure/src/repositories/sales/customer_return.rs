@@ -44,6 +44,7 @@ use crate::{
         query::{Where, order_by, push_contains_any, push_set},
         tx::begin_as,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{
         catalog::{
             count,
@@ -1038,6 +1039,29 @@ impl CustomerReturnRepo for PgCustomerReturnRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(ReturnWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<ReturnWrite<CustomerReturnDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(refused) = lock_return(&mut tx, id, None, StockDocStatus::Draft).await? {
+            return Ok(refused);
+        }
+        let table = LineTable {
+            table: "customer_return_lines",
+            parent: "return_id",
+        };
+        if !apply_order(&mut tx, table, id, &line_ids).await? {
+            return Ok(ReturnWrite::LinesChanged);
+        }
+
+        let detail = refetch(&mut tx, id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(ReturnWrite::Done(detail))
     }
 
     async fn post(

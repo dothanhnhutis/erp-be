@@ -18,8 +18,8 @@ use crate::{
             create_purchase_order_handler, delete_purchase_order_handler,
             delete_purchase_order_line_handler, export_purchase_orders_handler,
             get_purchase_order_handler, list_purchase_orders_handler,
-            reopen_purchase_order_handler, update_purchase_order_handler,
-            update_purchase_order_line_handler,
+            reopen_purchase_order_handler, reorder_purchase_order_lines_handler,
+            update_purchase_order_handler, update_purchase_order_line_handler,
         },
         vendor::{
             create_vendor_handler, delete_vendor_handler, delete_vendor_item_handler,
@@ -35,8 +35,9 @@ use crate::{
             list_vendor_invoices_handler, match_vendor_invoice_handler,
             post_vendor_invoice_handler, reject_vendor_invoice_handler,
             remove_vendor_invoice_file_handler, remove_vendor_invoice_xml_handler,
-            update_vendor_invoice_handler, update_vendor_invoice_line_handler,
-            upload_vendor_invoice_file_handler, upload_vendor_invoice_xml_handler,
+            reorder_vendor_invoice_lines_handler, update_vendor_invoice_handler,
+            update_vendor_invoice_line_handler, upload_vendor_invoice_file_handler,
+            upload_vendor_invoice_xml_handler,
         },
         vendor_payment::{
             add_payment_allocations_handler, approve_vendor_payment_handler,
@@ -92,6 +93,10 @@ where
         )
         .route("/{id}/lines", post(add_purchase_order_line_handler))
         .route(
+            "/{id}/lines/order",
+            put(reorder_purchase_order_lines_handler),
+        )
+        .route(
             "/{id}/lines/{line_id}",
             patch(update_purchase_order_line_handler).delete(delete_purchase_order_line_handler),
         )
@@ -126,6 +131,10 @@ where
         .route("/{id}/match", get(match_vendor_invoice_handler))
         .route("/{id}/payments", get(invoice_payments_handler))
         .route("/{id}/lines", post(add_vendor_invoice_line_handler))
+        .route(
+            "/{id}/lines/order",
+            put(reorder_vendor_invoice_lines_handler),
+        )
         .route(
             "/{id}/lines/{line_id}",
             patch(update_vendor_invoice_line_handler).delete(delete_vendor_invoice_line_handler),

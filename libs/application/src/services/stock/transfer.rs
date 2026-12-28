@@ -20,6 +20,7 @@ use super::{
 use crate::{
     authz::{Actor, Granted},
     dto::{
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         stock::CancelStockDocRequest,
@@ -29,7 +30,7 @@ use crate::{
             UpdateTransferLineRequest,
         },
     },
-    errors::AppError,
+    errors::{AppError, LINES_CHANGED},
     services::{
         master_data::{DecimalLimit, check_decimal, normalize_optional_text},
         purchasing::purchase_order::{INVALID_QTY, TOO_MANY_LINES},
@@ -128,6 +129,7 @@ fn map_write<T>(written: TransferWrite<T>, op: Op) -> Result<T, AppError> {
         TransferWrite::Done(value) => Ok(value),
         TransferWrite::NotFound => Err(AppError::NotFound(TRANSFER_NOT_FOUND.into())),
         TransferWrite::LineNotFound => Err(AppError::NotFound(TRANSFER_LINE_NOT_FOUND.into())),
+        TransferWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         TransferWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         TransferWrite::LinesRejected(rejected) => {
             Err(AppError::Validation(lines_message(&rejected)))
@@ -343,6 +345,26 @@ impl<R: StockTransferRepo> StockTransferService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<StockTransferUpdate>,
+        actor: &Actor,
+        transfer_id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<StockTransferDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(transfer_id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), transfer_id = %transfer_id,
+            "đã sắp xếp lại dòng phiếu chuyển kho"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn post(
         &self,
         _granted: Granted<StockTransferPost>,
@@ -409,6 +431,7 @@ mod tests {
                 TransferWrite::Done(()) => panic!("fake không dựng chi tiết phiếu"),
                 TransferWrite::NotFound => TransferWrite::NotFound,
                 TransferWrite::LineNotFound => TransferWrite::LineNotFound,
+                TransferWrite::LinesChanged => TransferWrite::LinesChanged,
                 TransferWrite::WrongStatus(s) => TransferWrite::WrongStatus(s),
                 TransferWrite::LinesRejected(r) => TransferWrite::LinesRejected(r),
                 TransferWrite::NoLines => TransferWrite::NoLines,
@@ -476,6 +499,14 @@ mod tests {
             _: Uuid,
             _: &str,
         ) -> Result<TransferWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<TransferWrite<StockTransferDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn post(

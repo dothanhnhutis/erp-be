@@ -25,6 +25,7 @@ use crate::{
     authz::{Actor, Granted},
     dto::{
         item_file::DocumentDownloadResponse,
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         vendor_invoice::{
@@ -35,7 +36,7 @@ use crate::{
             VendorInvoiceListQuery, VendorInvoiceResponse,
         },
     },
-    errors::{AppError, VND_RATE_MUST_BE_ONE},
+    errors::{AppError, LINES_CHANGED, VND_RATE_MUST_BE_ONE},
     media::{
         clean_file_name,
         coa::{self, CoaError, MAX_COA_BYTES},
@@ -225,6 +226,7 @@ fn map_write<T>(written: InvoiceWrite<T>, op: Op) -> Result<T, AppError> {
         InvoiceWrite::Done(value) => Ok(value),
         InvoiceWrite::NotFound => Err(AppError::NotFound(INVOICE_NOT_FOUND.into())),
         InvoiceWrite::LineNotFound => Err(AppError::NotFound(INVOICE_LINE_NOT_FOUND.into())),
+        InvoiceWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         InvoiceWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         InvoiceWrite::VendorNotFound => Err(AppError::Validation(VENDOR_NOT_FOUND.into())),
         InvoiceWrite::VendorInactive => Err(AppError::Conflict(VENDOR_INACTIVE.into())),
@@ -609,6 +611,26 @@ where
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<VendorInvoiceUpdate>,
+        actor: &Actor,
+        id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<VendorInvoiceDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), invoice_id = %id,
+            "đã sắp xếp lại dòng hoá đơn nhà cung cấp"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn submit(
         &self,
         _granted: Granted<VendorInvoicePost>,
@@ -908,6 +930,7 @@ mod tests {
                 InvoiceWrite::Done(()) => panic!("fake không dựng chi tiết hoá đơn"),
                 InvoiceWrite::NotFound => InvoiceWrite::NotFound,
                 InvoiceWrite::LineNotFound => InvoiceWrite::LineNotFound,
+                InvoiceWrite::LinesChanged => InvoiceWrite::LinesChanged,
                 InvoiceWrite::WrongStatus(s) => InvoiceWrite::WrongStatus(s),
                 InvoiceWrite::VendorNotFound => InvoiceWrite::VendorNotFound,
                 InvoiceWrite::VendorInactive => InvoiceWrite::VendorInactive,
@@ -985,6 +1008,14 @@ mod tests {
             _: Uuid,
             _: &str,
         ) -> Result<InvoiceWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<InvoiceWrite<VendorInvoiceDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn match_lines(&self, _: Uuid) -> Result<Option<InvoiceMatch>, RepoError> {

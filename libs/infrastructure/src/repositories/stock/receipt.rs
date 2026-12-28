@@ -64,6 +64,7 @@ use crate::{
         item::{ResolvedUnit, UnitRejection, resolve_unit},
         item_file::retire_document_files,
     },
+    repositories::line_order::{LineTable, apply_order},
     repositories::{notification, operation_mode::operation_mode},
 };
 
@@ -2008,6 +2009,30 @@ impl GoodsReceiptRepo for PgGoodsReceiptRepo {
         }
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(GrWrite::Done(()))
+    }
+
+    async fn reorder_lines(
+        &self,
+        gr_id: Uuid,
+        line_ids: Vec<Uuid>,
+        actor: &str,
+    ) -> Result<GrWrite<GoodsReceiptDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let Some(locked) = lock_receipt(&mut tx, gr_id).await? else {
+            return Ok(GrWrite::NotFound);
+        };
+        if locked.status != StockDocStatus::Draft {
+            return Ok(GrWrite::WrongStatus(locked.status));
+        }
+        let table = LineTable {
+            table: "goods_receipt_lines",
+            parent: "gr_id",
+        };
+        if !apply_order(&mut tx, table, gr_id, &line_ids).await? {
+            return Ok(GrWrite::LinesChanged);
+        }
+
+        commit_detail(tx, gr_id).await
     }
 
     async fn post(

@@ -14,6 +14,7 @@ use super::{changed_text, export::sales_order_columns, new_text};
 use crate::{
     authz::{Actor, Granted},
     dto::{
+        line_order::ReorderLinesRequest,
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         sales::{
@@ -22,7 +23,7 @@ use crate::{
             UpdateSalesOrderRequest, UpdateSoLineRequest,
         },
     },
-    errors::{AppError, EXPECTED_DATE_BEFORE_ORDER},
+    errors::{AppError, EXPECTED_DATE_BEFORE_ORDER, LINES_CHANGED},
     excel::{ExportFile, export_list},
     services::{
         master_data::{check_decimal, normalize_optional_text},
@@ -122,6 +123,7 @@ fn map_write<T>(written: SoWrite<T>, op: Op) -> Result<T, AppError> {
         SoWrite::Done(value) => Ok(value),
         SoWrite::NotFound => Err(AppError::NotFound(SO_NOT_FOUND.into())),
         SoWrite::LineNotFound => Err(AppError::NotFound(SO_LINE_NOT_FOUND.into())),
+        SoWrite::LinesChanged => Err(AppError::Conflict(LINES_CHANGED.into())),
         SoWrite::Stale => Err(AppError::Stale(SO_STALE.into())),
         SoWrite::WrongStatus(status) => Err(wrong_status(op, status)),
         SoWrite::CustomerNotFound => Err(AppError::Validation(SO_CUSTOMER_NOT_FOUND.into())),
@@ -397,6 +399,26 @@ impl<R: SalesOrderRepo> SalesOrderService<R> {
         Ok(())
     }
 
+    pub async fn reorder_lines(
+        &self,
+        _granted: Granted<SalesOrderUpdate>,
+        actor: &Actor,
+        so_id: Uuid,
+        req: ReorderLinesRequest,
+    ) -> Result<SalesOrderDetailResponse, AppError> {
+        let detail = map_write(
+            self.repo
+                .reorder_lines(so_id, req.line_ids, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), so_id = %so_id,
+            "đã sắp xếp lại dòng đơn bán"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn confirm(
         &self,
         _granted: Granted<SalesOrderConfirm>,
@@ -504,6 +526,7 @@ mod tests {
                 SoWrite::Done(()) => panic!("fake không dựng chi tiết đơn"),
                 SoWrite::NotFound => SoWrite::NotFound,
                 SoWrite::LineNotFound => SoWrite::LineNotFound,
+                SoWrite::LinesChanged => SoWrite::LinesChanged,
                 SoWrite::Stale => SoWrite::Stale,
                 SoWrite::WrongStatus(s) => SoWrite::WrongStatus(s),
                 SoWrite::CustomerNotFound => SoWrite::CustomerNotFound,
@@ -576,6 +599,14 @@ mod tests {
             Ok(self.answer())
         }
         async fn delete_line(&self, _: Uuid, _: Uuid, _: &str) -> Result<SoWrite<()>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn reorder_lines(
+            &self,
+            _: Uuid,
+            _: Vec<Uuid>,
+            _: &str,
+        ) -> Result<SoWrite<SalesOrderDetail>, RepoError> {
             Ok(self.answer())
         }
         async fn confirm(
