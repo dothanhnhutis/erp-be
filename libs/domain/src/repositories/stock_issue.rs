@@ -61,6 +61,12 @@ pub struct StockIssueFilter {
     pub sort: Vec<SortKey<StockIssueSort>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSubstitute {
+    pub for_qty_base: Decimal,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewIssueLine {
     pub item_id: Uuid,
@@ -72,6 +78,7 @@ pub struct NewIssueLine {
     pub material_id: Option<Uuid>,
     pub sales_order_line_id: Option<Uuid>,
     pub notes: Option<String>,
+    pub substitute: Option<NewSubstitute>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,11 +128,20 @@ pub struct IssueLinePatch {
     pub uom_id: Option<Uuid>,
     pub qty: Option<Decimal>,
     pub notes: Option<Option<String>>,
+    pub substitute_for_qty: Option<Decimal>,
+    pub substitute_reason: Option<String>,
 }
 
 impl IssueLinePatch {
     pub fn is_empty(&self) -> bool {
-        self.uom_id.is_none() && self.qty.is_none() && self.notes.is_none()
+        self.uom_id.is_none()
+            && self.qty.is_none()
+            && self.notes.is_none()
+            && !self.touches_substitute()
+    }
+
+    pub fn touches_substitute(&self) -> bool {
+        self.substitute_for_qty.is_some() || self.substitute_reason.is_some()
     }
 }
 
@@ -163,6 +179,12 @@ pub enum IssueLineRejection {
     ExpiredUseNotAllowed,
     ExpiredUseNotNeeded,
     ExpiredInputUntested,
+    SubstituteNotAllowed,
+    SubstituteSameItem,
+    SubstituteIsOutput,
+    SubstituteTypeNotAllowed,
+    SubstituteNotApproved,
+    NotSubstitute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,6 +325,14 @@ pub trait StockIssueRepo: Send + Sync {
         line_id: Uuid,
         user_id: Uuid,
         reason: String,
+        actor: &str,
+    ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
+
+    fn allow_substitute_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
         actor: &str,
     ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;
 

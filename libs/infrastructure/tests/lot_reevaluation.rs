@@ -284,6 +284,7 @@ impl Fx {
                         qty: dec("1"),
                         material_id: None,
                         notes: None,
+                        substitute: None,
                     }],
                 },
                 &self.actor,

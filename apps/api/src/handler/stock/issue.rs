@@ -9,8 +9,8 @@ use application::dto::{
 };
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use domain::permissions::{
-    LotExpiredUse, StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate,
-    StockIssueView, StockIssueWeigh, StockView,
+    BomApprove, LotExpiredUse, StockIssueCreate, StockIssueDelete, StockIssuePost,
+    StockIssueUpdate, StockIssueView, StockIssueWeigh, StockView,
 };
 use uuid::Uuid;
 
@@ -193,6 +193,20 @@ pub async fn allow_expired_stock_issue_line_handler(
         state
             .stock_issue_service
             .allow_expired_line(granted, &actor, id, line_id, body)
+            .await?,
+    ))
+}
+
+pub async fn allow_substitute_stock_issue_line_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<BomApprove>,
+    ValidPath((id, line_id)): ValidPath<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .stock_issue_service
+            .allow_substitute_line(granted, &actor, id, line_id)
             .await?,
     ))
 }

@@ -223,6 +223,7 @@ impl Fx {
             material_id: None,
             sales_order_line_id: so_line,
             notes: None,
+            substitute: None,
         }
     }
 

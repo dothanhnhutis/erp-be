@@ -25,7 +25,8 @@ use domain::{
         },
         stock::{LotEditWrite, LotRepo},
         stock_issue::{
-            IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue, StockIssueRepo,
+            IssueLinePatch, IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue,
+            NewSubstitute, StockIssueRepo,
         },
         stock_opening::{NewOpeningLine, NewStockOpening, OpeningWrite, StockOpeningRepo},
     },
@@ -376,6 +377,7 @@ impl Fx {
             qty: dec(qty),
             material_id: None,
             notes: None,
+            substitute: None,
         }
     }
 
@@ -2307,4 +2309,320 @@ async fn production_plan_nets_stock_and_drafts_purchase_orders(pool: PgPool) {
         panic!("huỷ kế hoạch");
     };
     assert_eq!(cancelled.plan.status, PlanStatus::Cancelled);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn substitute_material_counts_for_the_formula_line(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let maker = Fx::actor(fx.maker);
+    let checker = Fx::actor(fx.checker);
+    let keeper = Fx::actor(fx.keeper);
+    let alt_vl = fx
+        .vendor_lot(fx.semi2, "VALT", fx.today + Duration::days(200))
+        .await;
+    fx.opening(&[
+        (fx.gly, fx.kg, "RP", "100", "G1", None, "1000"),
+        (fx.semi2, fx.kg, "SP", "80", "ALT1", Some(alt_vl), "3000"),
+        (fx.bottle, fx.pcs, "PP", "50", "B1", None, "10"),
+    ])
+    .await;
+    fx.active_bom(
+        fx.bom(
+            fx.semi,
+            ProductionType::Compounding,
+            "100",
+            "1",
+            fx.today,
+            vec![Fx::phase("A")],
+            vec![
+                Fx::line(Some("A"), fx.ro, "50", "0"),
+                Fx::line(Some("A"), fx.gly, "50", "0"),
+            ],
+        )
+        .await,
+    )
+    .await;
+    let order = fx.order(fx.semi, "100", "BTP-TT1").await;
+    let OrderWrite::Done(out) = fx
+        .orders
+        .release(order, fx.maker, vec![], &maker)
+        .await
+        .unwrap()
+    else {
+        panic!("phát lệnh");
+    };
+    let gly = out
+        .detail
+        .materials
+        .iter()
+        .find(|m| m.item.code == "GLY")
+        .unwrap()
+        .id;
+    let alt = fx.lot("ALT1").await;
+    let swap = |item: Uuid, qty: &str, for_qty: &str| NewIssueLine {
+        material_id: Some(gly),
+        substitute: Some(NewSubstitute {
+            for_qty_base: dec(for_qty),
+            reason: "hết hàng".into(),
+        }),
+        ..Fx::issue_line(item, qty)
+    };
+    for (line, want) in [
+        (
+            swap(fx.gly, "1", "1"),
+            IssueLineRejection::SubstituteSameItem,
+        ),
+        (
+            swap(fx.semi, "1", "1"),
+            IssueLineRejection::SubstituteIsOutput,
+        ),
+        (
+            swap(fx.bottle, "1", "1"),
+            IssueLineRejection::SubstituteTypeNotAllowed,
+        ),
+        (
+            NewIssueLine {
+                material_id: None,
+                ..swap(fx.semi2, "1", "1")
+            },
+            IssueLineRejection::MaterialRequired,
+        ),
+        (
+            NewIssueLine {
+                substitute: None,
+                lot_id: Some(alt),
+                ..swap(fx.semi2, "1", "1")
+            },
+            IssueLineRejection::MaterialItemMismatch,
+        ),
+    ] {
+        assert_eq!(
+            fx.production_issue(order, vec![line]).await,
+            IssueWrite::LinesRejected(vec![(1, want)])
+        );
+    }
+
+    let IssueWrite::Done(gi) = fx
+        .production_issue(
+            order,
+            vec![
+                NewIssueLine {
+                    lot_id: Some(alt),
+                    ..swap(fx.semi2, "30", "25")
+                },
+                Fx::issue_line(fx.gly, "10"),
+            ],
+        )
+        .await
+    else {
+        panic!("tạo phiếu xuất");
+    };
+    let id = gi.issue.id;
+    let (line, own) = (gi.lines[0].id, gi.lines[1].id);
+    let s = gi.lines[0].substitute.as_ref().unwrap();
+    assert_eq!(
+        (s.for_item_code.as_str(), s.for_uom_code.as_str()),
+        ("GLY", "KG")
+    );
+    assert_eq!(s.for_qty_base, dec("25"));
+    assert!(s.allowed_by.is_none());
+    assert!(gi.lines[1].substitute.is_none());
+    let not_substitute = IssueWrite::LinesRejected(vec![(2, IssueLineRejection::NotSubstitute)]);
+    assert_eq!(
+        fx.issues
+            .allow_substitute_line(id, own, fx.checker, &checker)
+            .await
+            .unwrap(),
+        not_substitute
+    );
+    let patch = |qty: Option<&str>, for_qty: Option<&str>| IssueLinePatch {
+        qty: qty.map(dec),
+        substitute_for_qty: for_qty.map(dec),
+        ..Default::default()
+    };
+    assert_eq!(
+        fx.issues
+            .update_line(id, own, patch(None, Some("1")), &keeper)
+            .await
+            .unwrap(),
+        not_substitute
+    );
+
+    let allow = async || {
+        let IssueWrite::Done(d) = fx
+            .issues
+            .allow_substitute_line(id, line, fx.checker, &checker)
+            .await
+            .unwrap()
+        else {
+            panic!("cho dùng thay thế");
+        };
+        let s = d.lines[0].substitute.clone().unwrap();
+        assert_eq!(s.allowed_by.unwrap().id, fx.checker);
+        assert!(s.allowed_at.is_some());
+    };
+    allow().await;
+    let IssueWrite::Done(d) = fx
+        .issues
+        .update_line(id, line, patch(Some("60"), None), &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("sửa số lượng");
+    };
+    let s = d.lines[0].substitute.as_ref().unwrap();
+    assert_eq!(s.for_qty_base, dec("50"));
+    assert!(s.allowed_by.is_none());
+    allow().await;
+    let IssueWrite::Done(d) = fx
+        .issues
+        .update_line(id, line, patch(None, Some("40")), &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("sửa lượng thay cho");
+    };
+    let s = d.lines[0].substitute.as_ref().unwrap();
+    assert_eq!(s.for_qty_base, dec("40"));
+    assert!(s.allowed_by.is_none());
+
+    for (l, qty) in [(line, "54"), (own, "10")] {
+        let IssueWrite::Done(_) = fx
+            .issues
+            .weigh_line(id, l, fx.maker, dec(qty), &maker)
+            .await
+            .unwrap()
+        else {
+            panic!("cân");
+        };
+        let IssueWrite::Done(_) = fx
+            .issues
+            .verify_line(id, l, fx.checker, &checker)
+            .await
+            .unwrap()
+        else {
+            panic!("xác nhận cân");
+        };
+    }
+    assert_eq!(
+        fx.issues.post(id, fx.keeper, &keeper).await.unwrap(),
+        IssueWrite::LinesRejected(vec![(1, IssueLineRejection::SubstituteNotApproved)])
+    );
+    allow().await;
+    let IssueWrite::Done(_) = fx.issues.post(id, fx.keeper, &keeper).await.unwrap() else {
+        panic!("ghi sổ");
+    };
+
+    let find = async || {
+        let d = fx.orders.find(order).await.unwrap().unwrap();
+        d.materials.into_iter().find(|m| m.id == gly).unwrap()
+    };
+    let m = find().await;
+    assert_eq!(m.issued_qty_base, dec("46"));
+    assert_eq!(m.remaining_qty_base(), dec("4"));
+    assert_eq!(m.substitutes.len(), 1);
+    let s = &m.substitutes[0];
+    assert_eq!((s.qty_base, s.for_qty_base), (dec("54"), dec("36")));
+    assert_eq!(s.lot_code, "ALT1");
+    assert_eq!(s.item.code, "SEMI2");
+    assert_eq!(s.reason, "hết hàng");
+    assert_eq!(s.allowed_by.as_ref().unwrap().id, fx.checker);
+    let status = fx.orders.materials_status(order).await.unwrap().unwrap();
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].item.code, "GLY");
+    assert_eq!(status[0].issued_qty_base, dec("46"));
+
+    let sp = fx.bin("SP").await;
+    let ret = |qty: &str| NewProductionReturn {
+        returned_at: None,
+        notes: None,
+        lines: vec![NewReturnLine {
+            material_id: None,
+            lot_id: alt,
+            storage_bin_id: sp,
+            uom_id: None,
+            qty: dec(qty),
+            notes: None,
+        }],
+        user_id: fx.keeper,
+    };
+    let give_back = async |qty: &str| {
+        let OrderWrite::Done(d) = fx
+            .orders
+            .create_return(order, ret(qty), &keeper)
+            .await
+            .unwrap()
+        else {
+            panic!("trả vật tư");
+        };
+        d.returns.last().unwrap().id
+    };
+    give_back("4").await;
+    let m = find().await;
+    assert_eq!(m.returned_qty_base, dec("2.666667"));
+    assert_eq!(m.net_issued_qty_base(), dec("43.333333"));
+    assert_eq!(
+        rejected(
+            fx.orders
+                .create_return(order, ret("51"), &keeper)
+                .await
+                .unwrap()
+        ),
+        [OrderProblem::ReturnLine {
+            line: 1,
+            problem: ReturnLineProblem::ExceedsIssued {
+                available: dec("50")
+            }
+        }]
+    );
+    assert_eq!(
+        rejected(
+            fx.orders
+                .cancel(order, fx.maker, "bỏ".into(), &maker)
+                .await
+                .unwrap()
+        ),
+        [OrderProblem::MaterialsNotReturned(vec![
+            ("GLY".into(), dec("10")),
+            ("SEMI2".into(), dec("50")),
+        ])]
+    );
+    let rest = give_back("50").await;
+    assert_eq!(find().await.net_issued_qty_base(), dec("10"));
+    let OrderWrite::Done(_) = fx
+        .orders
+        .cancel_return(order, rest, fx.keeper, "nhầm".into(), &keeper)
+        .await
+        .unwrap()
+    else {
+        panic!("huỷ phiếu trả");
+    };
+    assert_eq!(find().await.net_issued_qty_base(), dec("43.333333"));
+
+    let st = fx.bin("ST").await;
+    let OrderWrite::Done(d) = fx
+        .orders
+        .complete(
+            order,
+            CompletionInput {
+                produced_qty: dec("100"),
+                uom_id: None,
+                storage_bin_id: st,
+                completed_at: None,
+                mfg_date: None,
+                expiry_date: None,
+                market_lot_code: None,
+                package_count: None,
+                materials: vec![],
+                notes: None,
+                user_id: fx.maker,
+            },
+            &maker,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("hoàn thành");
+    };
+    assert_eq!(d.receipt.unwrap().unit_cost_vnd, dec("1600"));
 }

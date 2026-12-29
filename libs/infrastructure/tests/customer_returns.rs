@@ -277,6 +277,7 @@ impl Fx {
                 material_id: None,
                 sales_order_line_id: order.map(|o| o.lines[0].id),
                 notes: None,
+                substitute: None,
             }],
         };
         self.issues.create(issue, &self.actor).await.unwrap()

@@ -283,6 +283,7 @@ impl Fx {
                 material_id: None,
                 sales_order_line_id: Some(order.lines[0].id),
                 notes: None,
+                substitute: None,
             }],
         };
         let draft = issue_done(self.issues.create(issue, &self.actor).await.unwrap());

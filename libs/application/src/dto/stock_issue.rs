@@ -4,8 +4,8 @@ use domain::{
         delivery::{DeliveryBrief, DeliveryStatus},
         stock::StockDocStatus,
         stock_issue::{
-            ExpiredUse, IssueType, PickedLot, StockIssueDetail, StockIssueLineRecord,
-            StockIssueRecord,
+            ExpiredUse, IssueType, LineSubstitute, PickedLot, StockIssueDetail,
+            StockIssueLineRecord, StockIssueRecord,
         },
     },
     pagination::{PageRequest, SortKey, SortOrder},
@@ -81,6 +81,14 @@ impl StockIssueListQuery {
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+pub struct SubstituteRequest {
+    pub for_qty_base: Decimal,
+    #[validate(length(max = 500, message = "Lý do thay thế tối đa 500 ký tự"))]
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct IssueLineRequest {
     pub item_id: Uuid,
     pub lot_id: Option<Uuid>,
@@ -92,6 +100,8 @@ pub struct IssueLineRequest {
     pub sales_order_line_id: Option<Uuid>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
+    #[validate(nested)]
+    pub substitute: Option<SubstituteRequest>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -140,6 +150,9 @@ pub struct UpdateIssueLineRequest {
     pub qty: Option<Decimal>,
     #[validate(length(max = 500, message = "Ghi chú dòng tối đa 500 ký tự"))]
     pub notes: Option<String>,
+    pub substitute_for_qty: Option<Decimal>,
+    #[validate(length(max = 500, message = "Lý do thay thế tối đa 500 ký tự"))]
+    pub substitute_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -273,6 +286,32 @@ impl From<ExpiredUse> for ExpiredUseResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct LineSubstituteResponse {
+    pub for_item_code: String,
+    pub for_item_name: String,
+    pub for_uom_code: String,
+    pub for_qty_base: Decimal,
+    pub reason: String,
+    pub allowed_by: Option<UserRefResponse>,
+    #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
+    pub allowed_at: Option<DateTime<Utc>>,
+}
+
+impl From<LineSubstitute> for LineSubstituteResponse {
+    fn from(s: LineSubstitute) -> Self {
+        Self {
+            for_item_code: s.for_item_code,
+            for_item_name: s.for_item_name,
+            for_uom_code: s.for_uom_code,
+            for_qty_base: s.for_qty_base.normalize(),
+            reason: s.reason,
+            allowed_by: s.allowed_by.map(Into::into),
+            allowed_at: s.allowed_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct StockIssueLineResponse {
     pub id: Uuid,
     pub line_no: i32,
@@ -296,6 +335,7 @@ pub struct StockIssueLineResponse {
     pub verified_at: Option<DateTime<Utc>>,
     pub expired_use: Option<ExpiredUseResponse>,
     pub needs_expired_use: bool,
+    pub substitute: Option<LineSubstituteResponse>,
     pub notes: Option<String>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
@@ -326,6 +366,7 @@ impl From<StockIssueLineRecord> for StockIssueLineResponse {
             verified_at: r.verified_at,
             expired_use: r.expired_use.map(Into::into),
             needs_expired_use: r.needs_expired_use,
+            substitute: r.substitute.map(Into::into),
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,

@@ -2,11 +2,11 @@ use chrono::{DateTime, Duration, Utc};
 use domain::{
     entities::{stock::StockDocStatus, stock_issue::IssueType},
     permissions::{
-        LotExpiredUse, StockIssueCreate, StockIssueDelete, StockIssuePost, StockIssueUpdate,
-        StockIssueView, StockIssueWeigh, StockView,
+        BomApprove, LotExpiredUse, StockIssueCreate, StockIssueDelete, StockIssuePost,
+        StockIssueUpdate, StockIssueView, StockIssueWeigh, StockView,
     },
     repositories::stock_issue::{
-        IssueLinePatch, IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue,
+        IssueLinePatch, IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue, NewSubstitute,
         StockIssuePatch, StockIssueRepo,
     },
 };
@@ -27,7 +27,7 @@ use crate::{
         stock_issue::{
             AddIssueLinesRequest, AllowExpiredLineRequest, CreateStockIssueRequest,
             IssueLineRequest, PickSuggestionRequest, PickSuggestionResponse,
-            StockIssueDetailResponse, StockIssueListQuery, StockIssueResponse,
+            StockIssueDetailResponse, StockIssueListQuery, StockIssueResponse, SubstituteRequest,
             UpdateIssueLineRequest, UpdateStockIssueRequest, WeighIssueLineRequest,
         },
     },
@@ -52,6 +52,9 @@ pub const ORDER_NOT_FOUND: &str = "Không tìm thấy lệnh sản xuất của 
 pub const RETURN_TARGET_REQUIRED: &str =
     "Trả hàng nhà cung cấp phải chọn nhà cung cấp hoặc ghi bên nhận";
 pub const EXPIRED_USE_REASON_REQUIRED: &str = "Vui lòng ghi lý do dùng lô hết hạn";
+pub const SUBSTITUTE_REASON_REQUIRED: &str = "Vui lòng ghi lý do dùng nguyên liệu thay thế";
+pub const INVALID_SUBSTITUTE_QTY: &str =
+    "Lượng được thay cho phải lớn hơn 0, tối đa 12 chữ số nguyên và 3 chữ số thập phân";
 pub const NO_LINES: &str = "Phiếu chưa có dòng nào";
 pub const SALE_CUSTOMER_REQUIRED: &str = "Phiếu xuất bán phải chọn khách hàng hoặc đơn bán hàng";
 pub const SALE_FIELDS_NOT_ALLOWED: &str =
@@ -155,6 +158,20 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
         ExpiredInputUntested => "lô này sản xuất từ nguyên liệu hết hạn chưa đánh giá lại; \
              phải có kết quả kiểm nghiệm đạt mới được bán"
             .into(),
+        SubstituteNotAllowed => {
+            "chỉ phiếu xuất cho lệnh pha chế mới dùng được nguyên liệu thay thế".into()
+        }
+        SubstituteSameItem => {
+            "hàng thay thế trùng với hàng của dòng định mức; tắt chọn nguyên liệu thay thế".into()
+        }
+        SubstituteIsOutput => "không dùng chính sản phẩm của lệnh để thay thế nguyên liệu".into(),
+        SubstituteTypeNotAllowed => {
+            "hàng thay thế phải là nguyên liệu, dung môi hoặc bán thành phẩm".into()
+        }
+        SubstituteNotApproved => {
+            "nguyên liệu thay thế chưa được người có quyền duyệt công thức cho dùng".into()
+        }
+        NotSubstitute => "dòng này không dùng nguyên liệu thay thế".into(),
     }
 }
 
@@ -246,6 +263,22 @@ fn qty(value: Decimal) -> Result<Decimal, AppError> {
     check_decimal(value, QTY_LIMIT, INVALID_QTY)
 }
 
+fn substitute_qty(value: Decimal) -> Result<Decimal, AppError> {
+    check_decimal(value, QTY_LIMIT, INVALID_SUBSTITUTE_QTY)
+}
+
+fn substitute_reason(reason: &str) -> Result<String, AppError> {
+    normalize_optional_text(reason)
+        .ok_or_else(|| AppError::Validation(SUBSTITUTE_REASON_REQUIRED.into()))
+}
+
+fn new_substitute(req: SubstituteRequest) -> Result<NewSubstitute, AppError> {
+    Ok(NewSubstitute {
+        for_qty_base: substitute_qty(req.for_qty_base)?,
+        reason: substitute_reason(&req.reason)?,
+    })
+}
+
 fn new_line(req: IssueLineRequest) -> Result<NewIssueLine, AppError> {
     Ok(NewIssueLine {
         item_id: req.item_id,
@@ -257,6 +290,7 @@ fn new_line(req: IssueLineRequest) -> Result<NewIssueLine, AppError> {
         material_id: req.material_id,
         sales_order_line_id: req.sales_order_line_id,
         notes: req.notes.as_deref().and_then(normalize_optional_text),
+        substitute: req.substitute.map(new_substitute).transpose()?,
     })
 }
 
@@ -457,6 +491,12 @@ impl<R: StockIssueRepo> StockIssueService<R> {
             uom_id: req.uom_id,
             qty: req.qty.map(qty).transpose()?,
             notes: req.notes.as_deref().map(normalize_optional_text),
+            substitute_for_qty: req.substitute_for_qty.map(substitute_qty).transpose()?,
+            substitute_reason: req
+                .substitute_reason
+                .as_deref()
+                .map(substitute_reason)
+                .transpose()?,
         };
         if patch.is_empty() {
             return Err(AppError::Validation(NOTHING_TO_UPDATE.into()));
@@ -578,6 +618,27 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         tracing::info!(
             actor = %actor.audit_id(), issue_id = %issue_id, line_id = %line_id,
             "đã cho phép dùng lô hết hạn để xuất sản xuất"
+        );
+        Ok(detail.into())
+    }
+
+    pub async fn allow_substitute_line(
+        &self,
+        _granted: Granted<BomApprove>,
+        actor: &Actor,
+        issue_id: Uuid,
+        line_id: Uuid,
+    ) -> Result<StockIssueDetailResponse, AppError> {
+        let user = user_id(actor)?;
+        let detail = map_write(
+            self.repo
+                .allow_substitute_line(issue_id, line_id, user, &actor.audit_id())
+                .await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), issue_id = %issue_id, line_id = %line_id,
+            "đã cho dùng nguyên liệu thay thế để xuất sản xuất"
         );
         Ok(detail.into())
     }
@@ -829,6 +890,15 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: String,
+            _: &str,
+        ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+            Ok(self.answer())
+        }
+        async fn allow_substitute_line(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
             _: &str,
         ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
             Ok(self.answer())

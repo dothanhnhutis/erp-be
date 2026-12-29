@@ -10,11 +10,11 @@ use domain::{
         notification::{NotificationEntity, NotificationType},
         package::split_packages,
         production::{
-            BomRef, BomStatus, MaterialShortage, OrderIssueRef, OrderMaterialRecord,
-            OrderPhaseRecord, ProductionOrderDetail, ProductionOrderRecord, ProductionOrderStatus,
-            ProductionReceiptRecord, ProductionReturnLineRecord, ProductionReturnRecord,
-            ProductionType, ReservationRecord, ReservationStatus, material_requirement,
-            output_expiry, packaging_variance,
+            BomRef, BomStatus, MaterialShortage, MaterialSubstitute, OrderIssueRef,
+            OrderMaterialRecord, OrderPhaseRecord, ProductionOrderDetail, ProductionOrderRecord,
+            ProductionOrderStatus, ProductionReceiptRecord, ProductionReturnLineRecord,
+            ProductionReturnRecord, ProductionType, ReservationRecord, ReservationStatus,
+            material_requirement, output_expiry, packaging_variance,
         },
         purchase_order::UserRef,
         scheduled_job::vn_date,
@@ -116,25 +116,60 @@ static SELECT_ORDER: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-const MATERIAL_ISSUED: &str = "COALESCE((SELECT -sum(m.qty_base) FROM inventory_movements m \
-     JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
-     WHERE gil.production_order_material_id = pm.id), 0)";
-const MATERIAL_RETURNED: &str = "COALESCE((SELECT sum(m.qty_base) FROM inventory_movements m \
-     JOIN production_return_lines rl ON rl.id = m.production_return_line_id \
-     WHERE rl.material_id = pm.id), 0)";
+const ISSUED_FOR_MATERIAL: &str = "-m.qty_base \
+     * COALESCE(gil.substitute_for_qty / (gil.planned_qty * gil.conversion_factor), 1)";
+const RETURNED_FOR_MATERIAL: &str = "m.qty_base * COALESCE(rl.substitute_for_qty / rl.qty_base, 1)";
+
+static MATERIAL_ISSUED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "COALESCE((SELECT round(sum({ISSUED_FOR_MATERIAL}), 6) FROM inventory_movements m \
+         JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
+         WHERE gil.production_order_material_id = pm.id), 0)"
+    )
+});
+static MATERIAL_RETURNED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "COALESCE((SELECT round(sum({RETURNED_FOR_MATERIAL}), 6) FROM inventory_movements m \
+         JOIN production_return_lines rl ON rl.id = m.production_return_line_id \
+         WHERE rl.material_id = pm.id), 0)"
+    )
+});
+
+static SELECT_SUBSTITUTES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT gil.production_order_material_id AS material_id, gil.id AS issue_line_id, \
+         gi.id AS issue_id, gi.issue_number, i.is_lot_managed, l.id AS lot_id, l.lot_code, \
+         gil.qty_base, \
+         round(gil.qty_base * gil.substitute_for_qty \
+               / (gil.planned_qty * gil.conversion_factor), 6) AS for_qty_base, \
+         gil.substitute_reason AS reason, gil.substitute_at AS allowed_at, \
+         su.id AS allowed_by_id, su.username AS allowed_by_username, \
+         su.email AS allowed_by_email, {ITEM_COLUMNS} \
+         FROM stock_issue_lines gil \
+         JOIN stock_issues gi ON gi.id = gil.issue_id \
+         JOIN lots l ON l.id = gil.lot_id \
+         JOIN items i ON i.id = gil.item_id \
+         JOIN uoms bu ON bu.id = i.base_uom_id \
+         LEFT JOIN users su ON su.id = gil.substitute_by \
+         WHERE gi.production_order_id = $1 AND gi.status = 'POSTED' \
+           AND gil.substitute_reason IS NOT NULL \
+         ORDER BY gi.issued_at, gi.issue_number, gil.line_no"
+    )
+});
 
 static SELECT_MATERIALS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT pm.id, pm.line_no, pp.code AS phase_code, pm.standard_qty_base, pm.scrap_rate, \
          pm.required_qty_base, pm.used_qty_base, pm.damaged_qty_base, pm.variance_notes, \
          i.is_stock_tracked, i.is_lot_managed, \
-         {MATERIAL_ISSUED} AS issued_qty_base, {MATERIAL_RETURNED} AS returned_qty_base, \
-         {ITEM_COLUMNS} \
+         {issued} AS issued_qty_base, {returned} AS returned_qty_base, {ITEM_COLUMNS} \
          FROM production_order_materials pm \
          LEFT JOIN production_order_phases pp ON pp.id = pm.phase_id \
          JOIN items i ON i.id = pm.item_id \
          JOIN uoms bu ON bu.id = i.base_uom_id \
-         WHERE pm.order_id = $1 ORDER BY pp.seq NULLS FIRST, pm.line_no"
+         WHERE pm.order_id = $1 ORDER BY pp.seq NULLS FIRST, pm.line_no",
+        issued = MATERIAL_ISSUED.as_str(),
+        returned = MATERIAL_RETURNED.as_str()
     )
 });
 
@@ -228,15 +263,17 @@ static SELECT_MATERIAL_STATUS: LazyLock<String> = LazyLock::new(|| {
              FROM production_order_materials pm JOIN items i ON i.id = pm.item_id \
              WHERE pm.order_id = $1 AND i.is_stock_tracked GROUP BY pm.item_id), \
          iss AS ( \
-             SELECT gil.item_id, -sum(m.qty_base) AS qty FROM inventory_movements m \
+             SELECT pm.item_id, round(sum({ISSUED_FOR_MATERIAL}), 6) AS qty \
+             FROM inventory_movements m \
              JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
              JOIN production_order_materials pm ON pm.id = gil.production_order_material_id \
-             WHERE pm.order_id = $1 GROUP BY gil.item_id), \
+             WHERE pm.order_id = $1 GROUP BY pm.item_id), \
          ret AS ( \
-             SELECT rl.item_id, sum(m.qty_base) AS qty FROM inventory_movements m \
+             SELECT pm.item_id, round(sum({RETURNED_FOR_MATERIAL}), 6) AS qty \
+             FROM inventory_movements m \
              JOIN production_return_lines rl ON rl.id = m.production_return_line_id \
-             JOIN production_returns rt ON rt.id = rl.return_id \
-             WHERE rt.production_order_id = $1 GROUP BY rl.item_id), \
+             JOIN production_order_materials pm ON pm.id = rl.material_id \
+             WHERE pm.order_id = $1 GROUP BY pm.item_id), \
          res AS ( \
              SELECT item_id, sum(qty_base) AS qty FROM stock_reservations \
              WHERE production_order_id = $1 AND status = 'ACTIVE' GROUP BY item_id), \
@@ -429,6 +466,47 @@ impl TryFrom<MaterialRow> for OrderMaterialRecord {
             used_qty_base: r.used_qty_base,
             damaged_qty_base: r.damaged_qty_base,
             variance_notes: r.variance_notes,
+            substitutes: Vec::new(),
+        })
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct SubstituteRow {
+    material_id: Uuid,
+    issue_line_id: Uuid,
+    issue_id: Uuid,
+    issue_number: String,
+    is_lot_managed: bool,
+    lot_id: Uuid,
+    lot_code: String,
+    qty_base: Decimal,
+    for_qty_base: Decimal,
+    reason: String,
+    allowed_at: Option<DateTime<Utc>>,
+    allowed_by_id: Option<Uuid>,
+    allowed_by_username: Option<String>,
+    allowed_by_email: Option<String>,
+    #[sqlx(flatten)]
+    item: ItemCols,
+}
+
+impl TryFrom<SubstituteRow> for MaterialSubstitute {
+    type Error = DomainError;
+    fn try_from(r: SubstituteRow) -> Result<Self, Self::Error> {
+        Ok(MaterialSubstitute {
+            issue_line_id: r.issue_line_id,
+            issue_id: r.issue_id,
+            issue_number: r.issue_number,
+            item: r.item.try_into()?,
+            is_lot_managed: r.is_lot_managed,
+            lot_id: r.lot_id,
+            lot_code: r.lot_code,
+            qty_base: r.qty_base,
+            for_qty_base: r.for_qty_base,
+            reason: r.reason,
+            allowed_by: user_ref(r.allowed_by_id, r.allowed_by_username, r.allowed_by_email),
+            allowed_at: r.allowed_at,
         })
     }
 }
@@ -676,10 +754,27 @@ async fn fetch_materials(
         .fetch_all(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
-    Ok(rows
-        .into_iter()
-        .map(OrderMaterialRecord::try_from)
-        .collect::<Result<_, _>>()?)
+    let substitutes: Vec<SubstituteRow> = sqlx::query_as(SELECT_SUBSTITUTES.as_str())
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    let mut by_material: HashMap<Uuid, Vec<MaterialSubstitute>> = HashMap::new();
+    for s in substitutes {
+        by_material
+            .entry(s.material_id)
+            .or_default()
+            .push(s.try_into()?);
+    }
+    rows.into_iter()
+        .map(|r| {
+            let substitutes = by_material.remove(&r.id).unwrap_or_default();
+            Ok(OrderMaterialRecord {
+                substitutes,
+                ..r.try_into()?
+            })
+        })
+        .collect()
 }
 
 async fn fetch_detail(
@@ -1375,37 +1470,81 @@ async fn enqueue(
     .await
 }
 
+#[derive(Default, sqlx::FromRow)]
+struct IssuedLot {
+    material_id: Uuid,
+    lot_id: Uuid,
+    qty: Decimal,
+    for_qty: Decimal,
+    substituted: bool,
+    first_at: Option<DateTime<Utc>>,
+}
+
+impl IssuedLot {
+    fn take(&mut self, qty: Decimal) -> Option<Decimal> {
+        let share = if qty == self.qty {
+            self.for_qty
+        } else {
+            (self.for_qty * qty / self.qty).round_dp(6)
+        };
+        self.qty -= qty;
+        self.for_qty -= share;
+        self.substituted.then_some(share.max(Decimal::ZERO))
+    }
+}
+
 async fn issued_by_material_lot(
     conn: &mut PgConnection,
     order_id: Uuid,
-) -> Result<HashMap<(Uuid, Uuid), (Decimal, Option<DateTime<Utc>>)>, RepoError> {
-    let rows: Vec<(Uuid, Uuid, Decimal, Option<DateTime<Utc>>)> = sqlx::query_as(
+) -> Result<HashMap<(Uuid, Uuid), IssuedLot>, RepoError> {
+    let rows: Vec<IssuedLot> = sqlx::query_as(ISSUED_BY_MATERIAL_LOT.as_str())
+        .bind(order_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| ((r.material_id, r.lot_id), r))
+        .collect())
+}
+
+static ISSUED_BY_MATERIAL_LOT: LazyLock<String> = LazyLock::new(|| {
+    format!(
         "WITH mv AS ( \
              SELECT gil.production_order_material_id AS material_id, m.lot_id, \
-                    -m.qty_base AS qty, m.movement_at, m.reverses_movement_id \
+                    -m.qty_base AS qty, {ISSUED_FOR_MATERIAL} AS for_qty, \
+                    gil.substitute_reason IS NOT NULL AS substituted, \
+                    m.movement_at, m.reverses_movement_id \
              FROM inventory_movements m \
              JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
              JOIN production_order_materials pm ON pm.id = gil.production_order_material_id \
              WHERE pm.order_id = $1 \
              UNION ALL \
-             SELECT rl.material_id, m.lot_id, -m.qty_base, NULL, m.reverses_movement_id \
+             SELECT rl.material_id, m.lot_id, -m.qty_base, -({RETURNED_FOR_MATERIAL}), \
+                    FALSE, NULL, m.reverses_movement_id \
              FROM inventory_movements m \
              JOIN production_return_lines rl ON rl.id = m.production_return_line_id \
              JOIN production_returns rt ON rt.id = rl.return_id \
              WHERE rt.production_order_id = $1) \
-         SELECT material_id, lot_id, sum(qty), \
-                min(movement_at) FILTER (WHERE reverses_movement_id IS NULL) \
-         FROM mv GROUP BY material_id, lot_id",
+         SELECT material_id, lot_id, sum(qty) AS qty, round(sum(for_qty), 6) AS for_qty, \
+                bool_or(substituted) AS substituted, \
+                min(movement_at) FILTER (WHERE reverses_movement_id IS NULL) AS first_at \
+         FROM mv GROUP BY material_id, lot_id"
     )
-    .bind(order_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(map_sqlx_error)?;
-    Ok(rows
-        .into_iter()
-        .map(|(m, l, q, at)| ((m, l), (q, at)))
-        .collect())
-}
+});
+
+const SELECT_NOT_RETURNED: &str = "WITH mv AS ( \
+         SELECT m.item_id, -m.qty_base AS qty FROM inventory_movements m \
+         JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
+         JOIN stock_issues gi ON gi.id = gil.issue_id \
+         WHERE gi.production_order_id = $1 \
+         UNION ALL \
+         SELECT m.item_id, -m.qty_base FROM inventory_movements m \
+         JOIN production_return_lines rl ON rl.id = m.production_return_line_id \
+         JOIN production_returns rt ON rt.id = rl.return_id \
+         WHERE rt.production_order_id = $1) \
+     SELECT i.code, sum(mv.qty) FROM mv JOIN items i ON i.id = mv.item_id \
+     GROUP BY i.code HAVING sum(mv.qty) > 0 ORDER BY i.code";
 
 impl ProductionOrderRepo for PgProductionOrderRepo {
     async fn list(
@@ -1827,6 +1966,7 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             factor: Decimal,
             qty: Decimal,
             qty_base: Decimal,
+            substitute_for_qty: Option<Decimal>,
             notes: Option<String>,
         }
         let mut problems = Vec::new();
@@ -1837,16 +1977,23 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
                 problems.push(problem(P::LotNotFound));
                 continue;
             };
+            let substituted = |m: Uuid| {
+                issued
+                    .get(&(m, l.lot_id))
+                    .is_some_and(|x| x.substituted && x.qty > Decimal::ZERO)
+            };
             let material_id = match l.material_id {
                 Some(m) => match materials.iter().find(|(id, _)| *id == m) {
-                    Some((_, item)) if *item == item_id => m,
+                    Some((_, item)) if *item == item_id || substituted(m) => m,
                     _ => {
                         problems.push(problem(P::MaterialNotFound));
                         continue;
                     }
                 },
                 None => {
-                    let mut same = materials.iter().filter(|(_, i)| *i == item_id);
+                    let mut same = materials
+                        .iter()
+                        .filter(|(m, i)| *i == item_id || substituted(*m));
                     match (same.next(), same.next()) {
                         (Some((m, _)), None) => *m,
                         _ => {
@@ -1882,17 +2029,17 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             };
             let qty_base = (l.qty * unit.factor).round_dp(6);
             let entry = issued.entry((material_id, l.lot_id)).or_default();
-            if entry.1.is_some_and(|first| at < first) {
+            if entry.first_at.is_some_and(|first| at < first) {
                 problems.push(problem(P::BeforeIssued));
                 continue;
             }
-            if entry.0 < qty_base {
+            if entry.qty < qty_base {
                 problems.push(problem(P::ExceedsIssued {
-                    available: entry.0.max(Decimal::ZERO).normalize(),
+                    available: entry.qty.max(Decimal::ZERO).normalize(),
                 }));
                 continue;
             }
-            entry.0 -= qty_base;
+            let substitute_for_qty = entry.take(qty_base);
             rows.push(Row {
                 material_id,
                 item_id,
@@ -1904,6 +2051,7 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
                 factor: unit.factor,
                 qty: l.qty,
                 qty_base,
+                substitute_for_qty,
                 notes: l.notes.clone(),
             });
         }
@@ -1931,7 +2079,8 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             let line_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO production_return_lines (return_id, line_no, material_id, item_id, \
                  lot_id, storage_bin_id, uom_id, uom_code, uom_name, conversion_factor, qty, \
-                 notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+                 notes, substitute_for_qty) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
             )
             .bind(return_id)
             .bind(line_no)
@@ -1945,6 +2094,7 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
             .bind(r.factor)
             .bind(r.qty)
             .bind(r.notes.as_deref())
+            .bind(r.substitute_for_qty)
             .fetch_one(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
@@ -2402,18 +2552,13 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         if !drafts.is_empty() {
             problems.push(OrderProblem::DraftIssues(drafts));
         }
-        let mut open: Vec<(String, Decimal)> = Vec::new();
-        for m in fetch_materials(&mut tx, id).await? {
-            let net = m.net_issued_qty_base();
-            if net > Decimal::ZERO {
-                match open.iter_mut().find(|(code, _)| *code == m.item.code) {
-                    Some((_, q)) => *q += net,
-                    None => open.push((m.item.code.clone(), net)),
-                }
-            }
-        }
+        let open: Vec<(String, Decimal)> = sqlx::query_as(SELECT_NOT_RETURNED)
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
         if !open.is_empty() {
-            open.sort();
+            let open = open.into_iter().map(|(c, q)| (c, q.normalize())).collect();
             problems.push(OrderProblem::MaterialsNotReturned(open));
         }
         if !problems.is_empty() {

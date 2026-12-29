@@ -243,6 +243,7 @@ impl Fx {
             qty: dec(qty),
             material_id: None,
             notes: None,
+            substitute: None,
         }
     }
 

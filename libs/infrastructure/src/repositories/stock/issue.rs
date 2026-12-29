@@ -9,7 +9,7 @@ use domain::{
         sales_order::SoStatus,
         stock::{LotStatus, LotSummary, StockDocStatus},
         stock_issue::{
-            ExpiredUse, IssueType, PickPlan, PickedLot, PieceQty, StockIssueDetail,
+            ExpiredUse, IssueType, LineSubstitute, PickPlan, PickedLot, PieceQty, StockIssueDetail,
             StockIssueLineRecord, StockIssueRecord, plan_pick,
         },
     },
@@ -19,7 +19,8 @@ use domain::{
         RepoError,
         stock_issue::{
             IssueLinePatch, IssueLineRejection, IssueWrite, NewIssueLine, NewStockIssue,
-            PickOutcome, StockIssueFilter, StockIssuePatch, StockIssueRepo, StockIssueSort,
+            NewSubstitute, PickOutcome, StockIssueFilter, StockIssuePatch, StockIssueRepo,
+            StockIssueSort,
         },
     },
 };
@@ -115,12 +116,20 @@ static SELECT_LINES: LazyLock<String> = LazyLock::new(|| {
              AND LEAST(COALESCE(l.expiry_date, vl.expiry_date), l.retest_date) \
                  <= (gi.issued_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE), FALSE) \
              AS needs_expired_use, \
+         gil.substitute_reason, gil.substitute_for_qty, gil.substitute_at, \
+         su.id AS substitute_by_id, su.username AS substitute_by_username, \
+         su.email AS substitute_by_email, mi.code AS substitute_item_code, \
+         mi.display_name AS substitute_item_name, mbu.code AS substitute_uom_code, \
          {LOT_SUMMARY_COLUMNS}, {ITEM_COLUMNS}, {BIN_COLUMNS} \
          FROM stock_issue_lines gil \
          JOIN stock_issues gi ON gi.id = gil.issue_id \
          LEFT JOIN users vu ON vu.id = gil.verified_by \
          LEFT JOIN users wu ON wu.id = gil.weighed_by \
          LEFT JOIN users xu ON xu.id = gil.expired_use_by \
+         LEFT JOIN users su ON su.id = gil.substitute_by \
+         LEFT JOIN production_order_materials pm ON pm.id = gil.production_order_material_id \
+         LEFT JOIN items mi ON mi.id = pm.item_id \
+         LEFT JOIN uoms mbu ON mbu.id = mi.base_uom_id \
          JOIN lots l ON l.id = gil.lot_id \
          LEFT JOIN vendor_lots vl ON vl.id = l.vendor_lot_id \
          JOIN items i ON i.id = gil.item_id \
@@ -137,8 +146,8 @@ const INSERT_LINE: &str = r#"
     INSERT INTO stock_issue_lines
         (issue_id, line_no, item_id, lot_id, storage_bin_id, uom_id, uom_code, uom_name,
          conversion_factor, qty, notes, production_order_material_id, planned_qty,
-         sales_order_line_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $10, $13)
+         sales_order_line_id, substitute_reason, substitute_for_qty)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $10, $13, $14, $15)
 "#;
 
 const UPDATE_LINE: &str = r#"
@@ -153,6 +162,20 @@ const UPDATE_LINE: &str = r#"
                                   THEN expired_use_expiry END,
         expired_use_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN expired_use_by END,
         expired_use_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL THEN expired_use_at END,
+        substitute_by = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL
+                                  AND $10::NUMERIC IS NULL AND $11::VARCHAR IS NULL
+                             THEN substitute_by END,
+        substitute_at = CASE WHEN $3::UUID IS NULL AND $7::NUMERIC IS NULL
+                                  AND $10::NUMERIC IS NULL AND $11::VARCHAR IS NULL
+                             THEN substitute_at END,
+        substitute_reason = COALESCE($11::VARCHAR, substitute_reason),
+        substitute_for_qty = COALESCE(
+            $10::NUMERIC,
+            CASE WHEN substitute_for_qty IS NOT NULL THEN GREATEST(
+                round(substitute_for_qty * COALESCE($7::NUMERIC, planned_qty)
+                      * COALESCE($6::NUMERIC, conversion_factor)
+                      / (planned_qty * conversion_factor), 6),
+                0.000001) END),
         uom_id = COALESCE($3::UUID, uom_id),
         uom_code = COALESCE($4::VARCHAR, uom_code),
         uom_name = COALESCE($5::VARCHAR, uom_name),
@@ -351,6 +374,15 @@ struct LineRow {
     expired_use_by_username: Option<String>,
     expired_use_by_email: Option<String>,
     needs_expired_use: bool,
+    substitute_reason: Option<String>,
+    substitute_for_qty: Option<Decimal>,
+    substitute_at: Option<DateTime<Utc>>,
+    substitute_by_id: Option<Uuid>,
+    substitute_by_username: Option<String>,
+    substitute_by_email: Option<String>,
+    substitute_item_code: Option<String>,
+    substitute_item_name: Option<String>,
+    substitute_uom_code: Option<String>,
     #[sqlx(flatten)]
     lot: LotSummaryCols,
     #[sqlx(flatten)]
@@ -401,6 +433,22 @@ impl TryFrom<LineRow> for StockIssueLineRecord {
                 _ => None,
             },
             needs_expired_use: r.needs_expired_use,
+            substitute: match (r.substitute_reason, r.substitute_for_qty) {
+                (Some(reason), Some(for_qty_base)) => Some(LineSubstitute {
+                    for_item_code: r.substitute_item_code.unwrap_or_default(),
+                    for_item_name: r.substitute_item_name.unwrap_or_default(),
+                    for_uom_code: r.substitute_uom_code.unwrap_or_default(),
+                    for_qty_base,
+                    reason,
+                    allowed_by: user_ref(
+                        r.substitute_by_id,
+                        r.substitute_by_username,
+                        r.substitute_by_email,
+                    ),
+                    allowed_at: r.substitute_at,
+                }),
+                _ => None,
+            },
             notes: r.notes,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -594,6 +642,7 @@ async fn lock_issue(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedIs
 
 struct OrderCtx {
     id: Uuid,
+    item_id: Uuid,
     production_type: ProductionType,
     status: ProductionOrderStatus,
     materials: Vec<(Uuid, Uuid)>,
@@ -605,16 +654,16 @@ async fn load_order(
     lock: bool,
 ) -> Result<Option<OrderCtx>, RepoError> {
     let sql = if lock {
-        "SELECT production_type, status FROM production_orders WHERE id = $1 FOR UPDATE"
+        "SELECT item_id, production_type, status FROM production_orders WHERE id = $1 FOR UPDATE"
     } else {
-        "SELECT production_type, status FROM production_orders WHERE id = $1"
+        "SELECT item_id, production_type, status FROM production_orders WHERE id = $1"
     };
-    let row: Option<(String, String)> = sqlx::query_as(sql)
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(sql)
         .bind(id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(map_sqlx_error)?;
-    let Some((production_type, status)) = row else {
+    let Some((item_id, production_type, status)) = row else {
         return Ok(None);
     };
     let materials: Vec<(Uuid, Uuid)> = sqlx::query_as(
@@ -626,6 +675,7 @@ async fn load_order(
     .map_err(map_sqlx_error)?;
     Ok(Some(OrderCtx {
         id,
+        item_id,
         production_type: ProductionType::from_str(&production_type)?,
         status: ProductionOrderStatus::from_str(&status)?,
         materials,
@@ -796,10 +846,14 @@ fn resolve_material(
 ) -> Result<Option<Uuid>, IssueLineRejection> {
     let Some(order) = order else {
         return match line.material_id {
+            _ if line.substitute.is_some() => Err(IssueLineRejection::SubstituteNotAllowed),
             Some(_) => Err(IssueLineRejection::MaterialNotAllowed),
             None => Ok(None),
         };
     };
+    if line.substitute.is_some() {
+        return resolve_substituted(order, line).map(Some);
+    }
     match line.material_id {
         Some(id) => match order.materials.iter().find(|(m, _)| *m == id) {
             None => Err(IssueLineRejection::MaterialNotFound),
@@ -815,6 +869,21 @@ fn resolve_material(
                 _ => Err(IssueLineRejection::MaterialRequired),
             }
         }
+    }
+}
+
+fn resolve_substituted(order: &OrderCtx, line: &NewIssueLine) -> Result<Uuid, IssueLineRejection> {
+    if order.production_type != ProductionType::Compounding {
+        return Err(IssueLineRejection::SubstituteNotAllowed);
+    }
+    let id = line
+        .material_id
+        .ok_or(IssueLineRejection::MaterialRequired)?;
+    match order.materials.iter().find(|(m, _)| *m == id) {
+        None => Err(IssueLineRejection::MaterialNotFound),
+        Some((_, item)) if *item == line.item_id => Err(IssueLineRejection::SubstituteSameItem),
+        Some(_) if order.item_id == line.item_id => Err(IssueLineRejection::SubstituteIsOutput),
+        Some(_) => Ok(id),
     }
 }
 
@@ -1093,6 +1162,29 @@ struct LineToInsert {
     qty_base: Decimal,
     material_id: Option<Uuid>,
     sales_order_line_id: Option<Uuid>,
+    substitute: Option<NewSubstitute>,
+}
+
+fn split_substitute(substitute: &NewSubstitute, pieces: &[Decimal]) -> Vec<NewSubstitute> {
+    let smallest = Decimal::new(1, 6);
+    let total: Decimal = pieces.iter().sum();
+    let mut left = substitute.for_qty_base;
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(i, qty)| {
+            let share = if i + 1 == pieces.len() {
+                left
+            } else {
+                (substitute.for_qty_base * qty / total).round_dp(6)
+            };
+            left -= share;
+            NewSubstitute {
+                for_qty_base: share.max(smallest),
+                reason: substitute.reason.clone(),
+            }
+        })
+        .collect()
 }
 
 fn piece_unit(planned: &Planned, qty: PieceQty) -> (Uuid, &ResolvedUnit, Decimal) {
@@ -1110,6 +1202,7 @@ fn lines_to_insert(
     planned: &Planned,
     material_id: Option<Uuid>,
     sales_order_line_id: Option<Uuid>,
+    substitute: Option<&NewSubstitute>,
 ) -> Result<Vec<LineToInsert>, IssueLineRejection> {
     if planned.plan.short_base > Decimal::ZERO {
         return Err(IssueLineRejection::NotEnoughStock {
@@ -1119,6 +1212,11 @@ fn lines_to_insert(
     if planned.plan.unsplittable {
         return Err(IssueLineRejection::CannotSplit);
     }
+    let pieces: Vec<Decimal> = planned.plan.pieces.iter().map(|p| p.qty_base).collect();
+    let mut shares = substitute
+        .map(|s| split_substitute(s, &pieces))
+        .unwrap_or_default()
+        .into_iter();
     Ok(planned
         .plan
         .pieces
@@ -1138,6 +1236,7 @@ fn lines_to_insert(
                 qty_base: p.qty_base,
                 material_id,
                 sales_order_line_id,
+                substitute: shares.next(),
             }
         })
         .collect())
@@ -1180,7 +1279,13 @@ async fn plan_lines(
                 continue;
             }
         };
-        match lines_to_insert(&planned, material_id, so_line_id) {
+        if line.substitute.is_some()
+            && !ProductionType::Compounding.allows_component(planned.item.item.item_type)
+        {
+            rejected.push((no, IssueLineRejection::SubstituteTypeNotAllowed));
+            continue;
+        }
+        match lines_to_insert(&planned, material_id, so_line_id, line.substitute.as_ref()) {
             Ok(rows) => {
                 for row in rows {
                     *used.entry((row.lot_id, row.bin_id)).or_default() += row.qty_base;
@@ -1233,6 +1338,8 @@ async fn insert_lines(
             .bind(notes.as_deref())
             .bind(r.material_id)
             .bind(r.sales_order_line_id)
+            .bind(r.substitute.as_ref().map(|s| s.reason.as_str()))
+            .bind(r.substitute.as_ref().map(|s| s.for_qty_base))
             .execute(&mut *conn)
             .await
             .map_err(map_sqlx_error)?;
@@ -1252,6 +1359,7 @@ struct PostLine {
     weighed: bool,
     verified: bool,
     expired_use: bool,
+    substitute_pending: bool,
 }
 
 async fn check_post_lines(
@@ -1658,17 +1766,24 @@ impl StockIssueRepo for PgStockIssueRepo {
         if let Err(w) = lock_draft(&mut tx, issue_id).await? {
             return Ok(retype(w));
         }
-        let current: Option<(i32, Uuid)> = sqlx::query_as(
-            "SELECT line_no, item_id FROM stock_issue_lines WHERE id = $2 AND issue_id = $1",
+        let current: Option<(i32, Uuid, bool)> = sqlx::query_as(
+            "SELECT line_no, item_id, substitute_reason IS NOT NULL FROM stock_issue_lines \
+             WHERE id = $2 AND issue_id = $1",
         )
         .bind(issue_id)
         .bind(line_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let Some((line_no, item_id)) = current else {
+        let Some((line_no, item_id, substituted)) = current else {
             return Ok(IssueWrite::LineNotFound);
         };
+        if patch.touches_substitute() && !substituted {
+            return Ok(IssueWrite::LinesRejected(vec![(
+                line_no,
+                IssueLineRejection::NotSubstitute,
+            )]));
+        }
         let unit = match patch.uom_id {
             None => None,
             Some(uom_id) => match resolve_unit(&mut tx, item_id, uom_id).await? {
@@ -1691,6 +1806,8 @@ impl StockIssueRepo for PgStockIssueRepo {
             .bind(patch.qty)
             .bind(patch.notes.is_some())
             .bind(patch.notes.as_ref().and_then(|n| n.as_deref()))
+            .bind(patch.substitute_for_qty)
+            .bind(patch.substitute_reason.as_deref())
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
@@ -1780,7 +1897,8 @@ impl StockIssueRepo for PgStockIssueRepo {
              production_order_material_id AS material_id, sales_order_line_id, \
              weighed_by IS NOT NULL AS weighed, \
              verified_by IS NOT NULL AS verified, \
-             expired_use_at IS NOT NULL AS expired_use \
+             expired_use_at IS NOT NULL AS expired_use, \
+             substitute_reason IS NOT NULL AND substitute_at IS NULL AS substitute_pending \
              FROM stock_issue_lines WHERE issue_id = $1 ORDER BY line_no",
         )
         .bind(id)
@@ -1805,6 +1923,12 @@ impl StockIssueRepo for PgStockIssueRepo {
         if let Some(sales) = &sales {
             rejected.extend(check_delivery(sales, &lines));
         }
+        rejected.extend(
+            lines
+                .iter()
+                .filter(|l| l.substitute_pending)
+                .map(|l| (l.line_no, IssueLineRejection::SubstituteNotApproved)),
+        );
         rejected.extend(check_post_lines(&mut tx, &locked, &lines).await?);
         if !rejected.is_empty() {
             rejected.sort_by_key(|(no, _)| *no);
@@ -2129,6 +2253,49 @@ impl StockIssueRepo for PgStockIssueRepo {
         Ok(IssueWrite::Done(detail))
     }
 
+    async fn allow_substitute_line(
+        &self,
+        issue_id: Uuid,
+        line_id: Uuid,
+        user_id: Uuid,
+        actor: &str,
+    ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        if let Err(w) = lock_draft(&mut tx, issue_id).await? {
+            return Ok(retype(w));
+        }
+        let line: Option<(i32, bool)> = sqlx::query_as(
+            "SELECT line_no, substitute_reason IS NOT NULL FROM stock_issue_lines \
+             WHERE id = $2 AND issue_id = $1",
+        )
+        .bind(issue_id)
+        .bind(line_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+        let Some((line_no, substituted)) = line else {
+            return Ok(IssueWrite::LineNotFound);
+        };
+        if !substituted {
+            return Ok(IssueWrite::LinesRejected(vec![(
+                line_no,
+                IssueLineRejection::NotSubstitute,
+            )]));
+        }
+        sqlx::query(
+            "UPDATE stock_issue_lines SET substitute_by = $2, substitute_at = now() WHERE id = $1",
+        )
+        .bind(line_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+
+        let detail = refetch(&mut tx, issue_id).await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(IssueWrite::Done(detail))
+    }
+
     async fn suggest(
         &self,
         issue_type: IssueType,
@@ -2154,5 +2321,29 @@ impl StockIssueRepo for PgStockIssueRepo {
         }
         tx.rollback().await.map_err(map_sqlx_error)?;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dec(s: &str) -> Decimal {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn substitute_quantity_is_shared_between_pieces() {
+        let s = NewSubstitute {
+            for_qty_base: dec("10"),
+            reason: "hết hàng".into(),
+        };
+        let shares: Vec<Decimal> = split_substitute(&s, &[dec("1"), dec("1"), dec("1")])
+            .into_iter()
+            .map(|x| x.for_qty_base)
+            .collect();
+        assert_eq!(shares, [dec("3.333333"), dec("3.333333"), dec("3.333334")]);
+        assert_eq!(split_substitute(&s, &[dec("7")]), std::slice::from_ref(&s));
+        assert!(split_substitute(&s, &[]).is_empty());
     }
 }

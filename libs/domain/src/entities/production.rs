@@ -462,6 +462,23 @@ pub struct OrderMaterialRecord {
     pub used_qty_base: Option<Decimal>,
     pub damaged_qty_base: Option<Decimal>,
     pub variance_notes: Option<String>,
+    pub substitutes: Vec<MaterialSubstitute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialSubstitute {
+    pub issue_line_id: Uuid,
+    pub issue_id: Uuid,
+    pub issue_number: String,
+    pub item: ItemRef,
+    pub is_lot_managed: bool,
+    pub lot_id: Uuid,
+    pub lot_code: String,
+    pub qty_base: Decimal,
+    pub for_qty_base: Decimal,
+    pub reason: String,
+    pub allowed_by: Option<UserRef>,
+    pub allowed_at: Option<DateTime<Utc>>,
 }
 
 impl OrderMaterialRecord {

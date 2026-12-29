@@ -3,8 +3,8 @@ use domain::{
     entities::{
         production::{
             BomDetail, BomLineRecord, BomPeriod, BomPhaseRecord, BomRecord, BomStatus,
-            MaterialShortage, OrderIssueRef, OrderMaterialRecord, OrderPhaseRecord,
-            ProductionOrderDetail, ProductionOrderRecord, ProductionOrderRef,
+            MaterialShortage, MaterialSubstitute, OrderIssueRef, OrderMaterialRecord,
+            OrderPhaseRecord, ProductionOrderDetail, ProductionOrderRecord, ProductionOrderRef,
             ProductionOrderStatus, ProductionReceiptRecord, ProductionReturnLineRecord,
             ProductionReturnRecord, ProductionType, ReservationRecord, ReservationStatus,
         },
@@ -630,6 +630,43 @@ pub struct OrderMaterialResponse {
     pub used_qty_base: Option<Decimal>,
     pub damaged_qty_base: Option<Decimal>,
     pub variance_notes: Option<String>,
+    pub substitutes: Vec<MaterialSubstituteResponse>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MaterialSubstituteResponse {
+    pub issue_line_id: Uuid,
+    pub issue_id: Uuid,
+    pub issue_number: String,
+    pub item: ItemRefResponse,
+    pub is_lot_managed: bool,
+    pub lot_id: Uuid,
+    pub lot_code: String,
+    pub qty_base: Decimal,
+    pub for_qty_base: Decimal,
+    pub reason: String,
+    pub allowed_by: Option<UserRefResponse>,
+    #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
+    pub allowed_at: Option<DateTime<Utc>>,
+}
+
+impl From<MaterialSubstitute> for MaterialSubstituteResponse {
+    fn from(s: MaterialSubstitute) -> Self {
+        Self {
+            issue_line_id: s.issue_line_id,
+            issue_id: s.issue_id,
+            issue_number: s.issue_number,
+            item: s.item.into(),
+            is_lot_managed: s.is_lot_managed,
+            lot_id: s.lot_id,
+            lot_code: s.lot_code,
+            qty_base: s.qty_base.normalize(),
+            for_qty_base: s.for_qty_base.normalize(),
+            reason: s.reason,
+            allowed_by: s.allowed_by.map(Into::into),
+            allowed_at: s.allowed_at,
+        }
+    }
 }
 
 impl From<OrderMaterialRecord> for OrderMaterialResponse {
@@ -651,6 +688,7 @@ impl From<OrderMaterialRecord> for OrderMaterialResponse {
             used_qty_base: m.used_qty_base.map(|d| d.normalize()),
             damaged_qty_base: m.damaged_qty_base.map(|d| d.normalize()),
             variance_notes: m.variance_notes,
+            substitutes: m.substitutes.into_iter().map(Into::into).collect(),
         }
     }
 }

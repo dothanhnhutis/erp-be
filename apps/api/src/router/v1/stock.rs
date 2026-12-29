@@ -32,8 +32,8 @@ use crate::{
             delivery::{confirm_delivery_handler, delivery_note_handler, public_delivery_handler},
             issue::{
                 add_stock_issue_line_handler, add_stock_issue_lines_handler,
-                allow_expired_stock_issue_line_handler, cancel_stock_issue_handler,
-                create_stock_issue_handler, delete_stock_issue_handler,
+                allow_expired_stock_issue_line_handler, allow_substitute_stock_issue_line_handler,
+                cancel_stock_issue_handler, create_stock_issue_handler, delete_stock_issue_handler,
                 delete_stock_issue_line_handler, get_stock_issue_handler,
                 list_stock_issues_handler, pick_suggestions_handler, post_stock_issue_handler,
                 reorder_stock_issue_lines_handler, update_stock_issue_handler,
@@ -347,6 +347,10 @@ where
         .route(
             "/{id}/lines/{line_id}/allow-expired",
             post(allow_expired_stock_issue_line_handler),
+        )
+        .route(
+            "/{id}/lines/{line_id}/allow-substitute",
+            post(allow_substitute_stock_issue_line_handler),
         )
         .route("/{id}/post", post(post_stock_issue_handler))
         .route("/{id}/cancel", post(cancel_stock_issue_handler))

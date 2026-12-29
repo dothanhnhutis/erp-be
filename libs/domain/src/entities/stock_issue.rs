@@ -204,6 +204,17 @@ pub struct ExpiredUse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSubstitute {
+    pub for_item_code: String,
+    pub for_item_name: String,
+    pub for_uom_code: String,
+    pub for_qty_base: Decimal,
+    pub reason: String,
+    pub allowed_by: Option<UserRef>,
+    pub allowed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StockIssueLineRecord {
     pub id: Uuid,
     pub issue_id: Uuid,
@@ -226,6 +237,7 @@ pub struct StockIssueLineRecord {
     pub verified_at: Option<DateTime<Utc>>,
     pub expired_use: Option<ExpiredUse>,
     pub needs_expired_use: bool,
+    pub substitute: Option<LineSubstitute>,
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
