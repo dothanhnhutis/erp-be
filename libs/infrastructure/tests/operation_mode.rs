@@ -699,6 +699,7 @@ async fn basic_mode_accepts_checked_goods_without_qc(pool: PgPool) {
         vendor_lot_id: None,
         has_stock: None,
         bin_type: None,
+        location_id: None,
         expired: None,
         pending: Some(LotPending::MissingCoa),
         sort: vec![],

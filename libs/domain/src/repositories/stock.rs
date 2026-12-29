@@ -155,6 +155,7 @@ pub struct LotFilter {
     pub vendor_lot_id: Option<Uuid>,
     pub has_stock: Option<bool>,
     pub bin_type: Option<BinType>,
+    pub location_id: Option<Uuid>,
     pub expired: Option<bool>,
     pub pending: Option<LotPending>,
     pub sort: Vec<SortKey<LotSort>>,

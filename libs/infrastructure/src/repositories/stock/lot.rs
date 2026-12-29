@@ -418,6 +418,16 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, f: &LotFilter) {
             .push_bind(bin_type.as_str())
             .push(")");
     }
+    if let Some(location_id) = f.location_id {
+        cond.next(qb)
+            .push(
+                "EXISTS (SELECT 1 FROM stock_balances x JOIN storage_bins xb \
+                 ON xb.id = x.storage_bin_id JOIN warehouse_zones xz ON xz.id = xb.zone_id \
+                 WHERE x.lot_id = l.id AND x.qty_base > 0 AND xz.location_id = ",
+            )
+            .push_bind(location_id)
+            .push(")");
+    }
     if let Some(expired) = f.expired {
         cond.next(qb)
             .push(format!(

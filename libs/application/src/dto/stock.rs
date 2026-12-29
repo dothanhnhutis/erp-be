@@ -181,6 +181,7 @@ pub struct LotListQuery {
     pub vendor_lot_id: Option<Uuid>,
     pub has_stock: Option<bool>,
     pub bin_type: Option<BinType>,
+    pub location_id: Option<Uuid>,
     pub expired: Option<bool>,
     pub pending: Option<LotPending>,
     pub sort: Option<SortParam<LotSort>>,
@@ -196,6 +197,7 @@ impl LotListQuery {
                 vendor_lot_id: self.vendor_lot_id,
                 has_stock: self.has_stock,
                 bin_type: self.bin_type,
+                location_id: self.location_id,
                 expired: self.expired,
                 pending: self.pending,
                 sort: sort_keys(

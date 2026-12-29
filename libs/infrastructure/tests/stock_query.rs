@@ -456,6 +456,7 @@ impl Fx {
             vendor_lot_id: None,
             has_stock: None,
             bin_type: None,
+            location_id: None,
             expired: None,
             pending: None,
             sort: vec![SortKey::new(LotSort::ReceivedAt, SortOrder::Desc)],
@@ -831,6 +832,21 @@ async fn lots_show_stock_source_and_guard_vendor_lot_changes(pool: PgPool) {
         0,
         "L1 ở TT đã về 0"
     );
+    for (location, item, total) in [
+        (fx.k1, fx.gly, 2),
+        (fx.k2, fx.gly, 1),
+        (Uuid::now_v7(), fx.gly, 0),
+    ] {
+        assert_eq!(
+            filtered(LotFilter {
+                item_id: Some(item),
+                location_id: Some(location),
+                ..fx.lots()
+            })
+            .await,
+            total
+        );
+    }
     assert_eq!(
         filtered(LotFilter {
             q: Some("2610".into()),
