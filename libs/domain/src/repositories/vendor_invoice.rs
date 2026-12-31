@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         currency::Currency,
+        einvoice::{EInvoice, XmlIssue},
         payable::InvoicePaymentStatus,
         stock::StockDocStatus,
         vendor_invoice::{
@@ -208,6 +209,9 @@ pub enum InvoiceWrite<T> {
     MatchBlocked(Box<InvoiceMatch>),
     SelfApproval,
     NoFile,
+    XmlMismatch(XmlIssue),
+    XmlNotRead,
+    XmlLinesUnusable(Vec<i32>),
     HasPayments(Vec<String>),
 }
 
@@ -271,6 +275,13 @@ pub trait VendorInvoiceRepo: Send + Sync {
         actor: &str,
     ) -> impl Future<Output = Result<InvoiceWrite<VendorInvoiceDetail>, RepoError>> + Send;
 
+    fn apply_xml(
+        &self,
+        id: Uuid,
+        mapping: Vec<(Uuid, i32)>,
+        actor: &str,
+    ) -> impl Future<Output = Result<InvoiceWrite<VendorInvoiceDetail>, RepoError>> + Send;
+
     fn match_lines(
         &self,
         id: Uuid,
@@ -312,6 +323,7 @@ pub trait VendorInvoiceRepo: Send + Sync {
         id: Uuid,
         kind: InvoiceFileKind,
         file: NewCoaFile,
+        xml: Option<EInvoice>,
         uploader: Uuid,
     ) -> impl Future<Output = Result<InvoiceWrite<VendorInvoiceDetail>, RepoError>> + Send;
 

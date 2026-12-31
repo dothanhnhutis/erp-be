@@ -3,6 +3,7 @@ use domain::{
     entities::{
         currency::Currency,
         document_event::{DocumentAction, DocumentEventRecord},
+        einvoice::{EInvoice, EInvoiceLine, EInvoiceLineKind, XmlIssue},
         goods_receipt::{GoodsReceiptDetail, GrSourceType},
         notification::{NotificationEntity, NotificationType},
         stock::{MovementType, StockDocKind, StockDocStatus},
@@ -19,16 +20,16 @@ use domain::{
         item_price::{ItemPriceFilter, ItemPriceRepo},
         lot_cost::{LotCostFilter, LotCostRepo},
         notification::{NotificationDispatchRepo, NotificationFacts},
-        stock::{StockQueryRepo, StockSummaryFilter},
+        stock::{NewCoaFile, StockQueryRepo, StockSummaryFilter},
         stock_adjustment::{
             AdjustmentWrite, NewAdjustmentLine, NewStockAdjustment, StockAdjustmentRepo,
         },
         stock_issue::{IssueWrite, StockIssueRepo},
         stock_transfer::{NewStockTransfer, NewTransferLine, StockTransferRepo, TransferWrite},
         vendor_invoice::{
-            CHK_LOT_COST_ADJUSTMENTS_PERIOD_CLOSED, InvoiceLinePatch, InvoiceLineRejection,
-            InvoiceLineTarget, InvoiceWrite, NewInvoiceLine, NewVendorInvoice, UninvoicedFilter,
-            VendorInvoicePatch, VendorInvoiceRepo,
+            CHK_LOT_COST_ADJUSTMENTS_PERIOD_CLOSED, InvoiceFileKind, InvoiceLinePatch,
+            InvoiceLineRejection, InvoiceLineTarget, InvoiceWrite, NewInvoiceLine,
+            NewVendorInvoice, UninvoicedFilter, VendorInvoicePatch, VendorInvoiceRepo,
         },
     },
 };
@@ -1620,7 +1621,7 @@ async fn cancelled_invoice_frees_its_number_and_prices_follow_the_posted_invoice
     let wrong = done(
         fx.create(NewVendorInvoice {
             lines: priced("144", "1"),
-            ..fx.invoice(fx.v1, "13182")
+            ..fx.invoice(fx.v1, "4321")
         })
         .await,
     )
@@ -1629,7 +1630,7 @@ async fn cancelled_invoice_frees_its_number_and_prices_follow_the_posted_invoice
     done(fx.submit(wrong, fx.creator, false).await);
     assert!(matches!(
         fx.repo
-            .create(fx.invoice(fx.v1, "13182"), &fx.actor())
+            .create(fx.invoice(fx.v1, "4321"), &fx.actor())
             .await,
         Err(RepoError::UniqueViolation(c)) if c == "uq_vendor_invoices_vendor_number"
     ));
@@ -1643,7 +1644,7 @@ async fn cancelled_invoice_frees_its_number_and_prices_follow_the_posted_invoice
     let first = done(
         fx.create(NewVendorInvoice {
             lines: priced("44", "100"),
-            ..fx.invoice(fx.v1, "13182")
+            ..fx.invoice(fx.v1, "4321")
         })
         .await,
     )
@@ -1651,7 +1652,7 @@ async fn cancelled_invoice_frees_its_number_and_prices_follow_the_posted_invoice
     .id;
     assert!(matches!(
         fx.repo
-            .create(fx.invoice(fx.v1, "13182"), &fx.actor())
+            .create(fx.invoice(fx.v1, "4321"), &fx.actor())
             .await,
         Err(RepoError::UniqueViolation(c)) if c == "uq_vendor_invoices_vendor_number"
     ));
@@ -1662,7 +1663,7 @@ async fn cancelled_invoice_frees_its_number_and_prices_follow_the_posted_invoice
     let second = done(
         fx.create(NewVendorInvoice {
             lines: priced("100", "244"),
-            ..fx.invoice(fx.v1, "13183")
+            ..fx.invoice(fx.v1, "4322")
         })
         .await,
     )
@@ -1671,4 +1672,151 @@ async fn cancelled_invoice_frees_its_number_and_prices_follow_the_posted_invoice
     done(fx.submit(second, fx.approver, true).await);
     assert_eq!(last().await, (dec("200"), dec("200")));
     assert_eq!(fx.lot_cost(lot).await, dec("200"));
+}
+
+fn e_invoice(total: &str) -> EInvoice {
+    let line = |line_no, name: &str, qty: &str, price: &str| EInvoiceLine {
+        line_no,
+        kind: EInvoiceLineKind::Goods,
+        code: None,
+        name: Some(name.into()),
+        uom: Some("KG".into()),
+        qty: Some(dec(qty)),
+        unit_price: Some(dec(price)),
+        amount: Some(dec(qty) * dec(price)),
+        vat_rate_pct: Some(dec("8")),
+    };
+    EInvoice {
+        seller_tax_code: None,
+        seller_name: None,
+        series: None,
+        number: "4321".into(),
+        invoice_date: None,
+        currency: Some("VND".into()),
+        subtotal: None,
+        tax_amount: None,
+        total_amount: dec(total),
+        lines: vec![
+            line(1, "Hàng bên bán đặt tên khác", "10", "250000"),
+            line(2, "Hàng khác", "20", "1000"),
+        ],
+    }
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn xml_total_blocks_posting_until_prices_follow_the_xml(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let po = fx
+        .po(fx.v1, "VND", "1", &[(fx.gly, fx.kg, "10", "1", "0")])
+        .await;
+    let gr = fx.received(fx.v1, po).await;
+    let (gr_line, _) = lot_of(&gr, fx.gly);
+    let detail = done(
+        fx.create(NewVendorInvoice {
+            lines: vec![Fx::goods(gr_line, "10")],
+            ..fx.invoice(fx.v1, "4321")
+        })
+        .await,
+    );
+    let inv = detail.invoice.id;
+    let line = detail.lines[0].id;
+    assert_eq!(detail.xml_check, None);
+    assert!(matches!(
+        fx.repo
+            .apply_xml(inv, vec![(line, 1)], &fx.actor())
+            .await
+            .unwrap(),
+        InvoiceWrite::XmlNotRead
+    ));
+
+    let attach = |xml: Option<EInvoice>| {
+        let file_id = Uuid::now_v7();
+        fx.repo.attach_file(
+            inv,
+            InvoiceFileKind::Xml,
+            NewCoaFile {
+                file_id,
+                destination: format!("vendor-invoices/{inv}/xml"),
+                file_name: format!("{file_id}.xml"),
+                original_name: "4321.xml".into(),
+                mime_type: "application/xml",
+                size: 10,
+            },
+            xml,
+            fx.creator,
+        )
+    };
+    let detail = done(attach(None).await.unwrap());
+    assert!(detail.invoice.xml_file.is_some());
+    assert_eq!(detail.xml_check, None);
+
+    let detail = done(attach(Some(e_invoice("2700000"))).await.unwrap());
+    let check = detail.xml_check.unwrap();
+    assert!(check.is_blocked());
+    assert_eq!(check.xml, e_invoice("2700000"));
+    assert_eq!(check.suggestions, [(line, 1)]);
+    assert!(check.issues.contains(&XmlIssue::LinePrice {
+        line_no: 1,
+        invoice: dec("1.0000"),
+        xml: dec("250000")
+    }));
+    assert!(matches!(
+        fx.submit(inv, fx.approver, true).await,
+        InvoiceWrite::XmlMismatch(XmlIssue::Total { .. })
+    ));
+    assert!(matches!(
+        fx.repo
+            .apply_xml(inv, vec![(line, 7)], &fx.actor())
+            .await
+            .unwrap(),
+        InvoiceWrite::XmlLinesUnusable(l) if l == [1]
+    ));
+    assert!(matches!(
+        fx.repo
+            .apply_xml(inv, vec![(Uuid::now_v7(), 1)], &fx.actor())
+            .await
+            .unwrap(),
+        InvoiceWrite::LinesChanged
+    ));
+
+    let detail = done(
+        fx.repo
+            .apply_xml(inv, vec![(line, 1)], &fx.actor())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(detail.lines[0].unit_price, dec("250000"));
+    assert_eq!(detail.lines[0].vat_rate_pct, dec("8"));
+    assert_eq!(detail.invoice.total_amount, dec("2700000"));
+    let check = detail.xml_check.unwrap();
+    assert!(!check.is_blocked());
+    assert_eq!(
+        check.issues,
+        [XmlIssue::XmlLineUnmatched { xml_line_no: 2 }]
+    );
+
+    let pending = done(fx.submit(inv, fx.creator, false).await);
+    assert_eq!(pending.invoice.status, InvoiceStatus::PendingApproval);
+    done(attach(Some(e_invoice("9999999"))).await.unwrap());
+    assert!(matches!(
+        fx.repo
+            .approve(inv, fx.approver, &fx.actor())
+            .await
+            .unwrap(),
+        InvoiceWrite::XmlMismatch(XmlIssue::Total { .. })
+    ));
+    let detail = done(
+        fx.repo
+            .remove_file(inv, InvoiceFileKind::Xml, &fx.actor())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(detail.xml_check, None);
+    let posted = done(
+        fx.repo
+            .approve(inv, fx.approver, &fx.actor())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(posted.invoice.status, InvoiceStatus::Posted);
 }

@@ -1,7 +1,7 @@
 use application::dto::line_order::ReorderLinesRequest;
 use application::{
     dto::vendor_invoice::{
-        CostAdjustmentListQuery, CreateVendorInvoiceRequest, InvoiceLineRequest,
+        ApplyXmlRequest, CostAdjustmentListQuery, CreateVendorInvoiceRequest, InvoiceLineRequest,
         InvoiceReasonRequest, UninvoicedQuery, UpdateInvoiceLineRequest,
         UpdateVendorInvoiceRequest, VendorInvoiceListQuery,
     },
@@ -163,6 +163,21 @@ pub async fn reorder_vendor_invoice_lines_handler(
         state
             .vendor_invoice_service
             .reorder_lines(granted, &actor, id, body)
+            .await?,
+    ))
+}
+
+pub async fn apply_vendor_invoice_xml_handler(
+    State(state): State<AppState>,
+    CurrentActor(actor): CurrentActor,
+    Require(granted): Require<VendorInvoiceUpdate>,
+    ValidPath(id): ValidPath<Uuid>,
+    ValidatedBodyJson(body): ValidatedBodyJson<ApplyXmlRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .vendor_invoice_service
+            .apply_xml(granted, &actor, id, body)
             .await?,
     ))
 }

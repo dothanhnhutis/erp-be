@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use domain::{
     entities::{
         currency::Currency,
+        einvoice::{EInvoiceLine, EInvoiceLineKind, InvoiceXmlCheck, XmlIssue},
         lot_cost::{
             CostConsumption, CostInvoiceRef, LotCostAdjustmentDetail, LotCostAdjustmentRecord,
         },
@@ -399,6 +400,7 @@ pub struct VendorInvoiceDetailResponse {
     pub invoice: VendorInvoiceResponse,
     pub lines: Vec<VendorInvoiceLineResponse>,
     pub events: Vec<DocumentEventResponse>,
+    pub xml_check: Option<InvoiceXmlCheckResponse>,
 }
 
 impl From<VendorInvoiceDetail> for VendorInvoiceDetailResponse {
@@ -407,8 +409,208 @@ impl From<VendorInvoiceDetail> for VendorInvoiceDetailResponse {
             invoice: d.invoice.into(),
             lines: d.lines.into_iter().map(Into::into).collect(),
             events: d.events.into_iter().map(Into::into).collect(),
+            xml_check: d.xml_check.map(Into::into),
         }
     }
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct XmlLineResponse {
+    pub line_no: i32,
+    pub kind: EInvoiceLineKind,
+    pub code: Option<String>,
+    pub name: Option<String>,
+    pub uom: Option<String>,
+    pub qty: Option<Decimal>,
+    pub unit_price: Option<Decimal>,
+    pub amount: Option<Decimal>,
+    pub vat_rate_pct: Option<Decimal>,
+}
+
+impl From<EInvoiceLine> for XmlLineResponse {
+    fn from(l: EInvoiceLine) -> Self {
+        Self {
+            line_no: l.line_no,
+            unit_price: l.net_unit_price().map(|p| p.normalize()),
+            kind: l.kind,
+            code: l.code,
+            name: l.name,
+            uom: l.uom,
+            qty: l.qty,
+            amount: l.amount,
+            vat_rate_pct: l.vat_rate_pct,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum XmlIssueCode {
+    SellerTaxCode,
+    Series,
+    Number,
+    InvoiceDate,
+    Currency,
+    LinePrice,
+    LineVat,
+    LineQty,
+    LineUnmatched,
+    XmlLineUnmatched,
+    Total,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct XmlIssueResponse {
+    pub code: XmlIssueCode,
+    pub blocking: bool,
+    pub line_no: Option<i32>,
+    pub invoice: Option<String>,
+    pub xml: Option<String>,
+}
+
+impl From<XmlIssue> for XmlIssueResponse {
+    fn from(i: XmlIssue) -> Self {
+        let blocking = i.is_blocking();
+        let number = |d: Decimal| Some(d.normalize().to_string());
+        let (code, line_no, invoice, xml) = match i {
+            XmlIssue::SellerTaxCode { vendor, xml } => {
+                (XmlIssueCode::SellerTaxCode, None, Some(vendor), Some(xml))
+            }
+            XmlIssue::Series { invoice, xml } => (XmlIssueCode::Series, None, invoice, Some(xml)),
+            XmlIssue::Number { invoice, xml } => {
+                (XmlIssueCode::Number, None, Some(invoice), Some(xml))
+            }
+            XmlIssue::InvoiceDate { invoice, xml } => (
+                XmlIssueCode::InvoiceDate,
+                None,
+                Some(invoice.to_string()),
+                Some(xml.to_string()),
+            ),
+            XmlIssue::Currency { invoice, xml } => (
+                XmlIssueCode::Currency,
+                None,
+                Some(invoice.as_str().to_owned()),
+                Some(xml),
+            ),
+            XmlIssue::LinePrice {
+                line_no,
+                invoice,
+                xml,
+            } => (
+                XmlIssueCode::LinePrice,
+                Some(line_no),
+                number(invoice),
+                number(xml),
+            ),
+            XmlIssue::LineVat {
+                line_no,
+                invoice,
+                xml,
+            } => (
+                XmlIssueCode::LineVat,
+                Some(line_no),
+                number(invoice),
+                number(xml),
+            ),
+            XmlIssue::LineQty {
+                line_no,
+                invoice,
+                xml,
+            } => (
+                XmlIssueCode::LineQty,
+                Some(line_no),
+                number(invoice),
+                number(xml),
+            ),
+            XmlIssue::LineUnmatched { line_no } => {
+                (XmlIssueCode::LineUnmatched, Some(line_no), None, None)
+            }
+            XmlIssue::XmlLineUnmatched { xml_line_no } => (
+                XmlIssueCode::XmlLineUnmatched,
+                Some(xml_line_no),
+                None,
+                None,
+            ),
+            XmlIssue::Total { invoice, xml } => {
+                (XmlIssueCode::Total, None, number(invoice), number(xml))
+            }
+        };
+        Self {
+            code,
+            blocking,
+            line_no,
+            invoice,
+            xml,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct XmlSuggestionResponse {
+    pub line_id: Uuid,
+    pub xml_line_no: i32,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct InvoiceXmlCheckResponse {
+    pub blocked: bool,
+    pub seller_name: Option<String>,
+    pub seller_tax_code: Option<String>,
+    pub series: Option<String>,
+    pub number: String,
+    pub invoice_date: Option<NaiveDate>,
+    pub currency: Option<String>,
+    pub subtotal: Option<Decimal>,
+    pub tax_amount: Option<Decimal>,
+    pub total_amount: Decimal,
+    pub lines: Vec<XmlLineResponse>,
+    pub suggestions: Vec<XmlSuggestionResponse>,
+    pub issues: Vec<XmlIssueResponse>,
+}
+
+impl From<InvoiceXmlCheck> for InvoiceXmlCheckResponse {
+    fn from(c: InvoiceXmlCheck) -> Self {
+        Self {
+            blocked: c.is_blocked(),
+            seller_name: c.xml.seller_name,
+            seller_tax_code: c.xml.seller_tax_code,
+            series: c.xml.series,
+            number: c.xml.number,
+            invoice_date: c.xml.invoice_date,
+            currency: c.xml.currency,
+            subtotal: c.xml.subtotal,
+            tax_amount: c.xml.tax_amount,
+            total_amount: c.xml.total_amount,
+            lines: c.xml.lines.into_iter().map(Into::into).collect(),
+            suggestions: c
+                .suggestions
+                .into_iter()
+                .map(|(line_id, xml_line_no)| XmlSuggestionResponse {
+                    line_id,
+                    xml_line_no,
+                })
+                .collect(),
+            issues: c.issues.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyXmlLineRequest {
+    pub line_id: Uuid,
+    pub xml_line_no: i32,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyXmlRequest {
+    #[validate(length(
+        min = 1,
+        max = 500,
+        message = "Vui lòng chọn từ 1 đến 500 dòng để lấy giá theo XML"
+    ))]
+    pub lines: Vec<ApplyXmlLineRequest>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

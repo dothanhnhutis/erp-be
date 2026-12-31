@@ -1,6 +1,7 @@
 pub mod avatar;
 pub mod coa;
 pub mod document;
+pub mod einvoice;
 pub mod item_image;
 pub mod upload_image;
 pub mod xml;

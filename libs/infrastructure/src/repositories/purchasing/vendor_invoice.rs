@@ -8,6 +8,7 @@ use domain::{
     entities::{
         currency::Currency,
         document_event::{DocumentAction, DocumentType},
+        einvoice::{EInvoice, InvoiceFacts, InvoiceLineFacts, XmlIssue},
         notification::{NotificationEntity, NotificationType},
         payable::{InvoicePaymentStatus, InvoiceSettlement},
         purchase_order::UserRef,
@@ -773,6 +774,9 @@ async fn fetch_detail(
         .await
         .map_err(map_sqlx_error)?;
     let events = fetch_events(conn, DocumentType::VendorInvoice, id).await?;
+    let xml_check = xml_facts(conn, id)
+        .await?
+        .map(|(xml, facts)| xml.check(&facts));
     Ok(Some(VendorInvoiceDetail {
         invoice: row.try_into()?,
         lines: lines
@@ -780,7 +784,93 @@ async fn fetch_detail(
             .map(VendorInvoiceLineRecord::try_from)
             .collect::<Result<_, _>>()?,
         events,
+        xml_check,
     }))
+}
+
+#[derive(sqlx::FromRow)]
+struct XmlHeadRow {
+    xml_data: serde_json::Value,
+    tax_code: Option<String>,
+    series: Option<String>,
+    number: String,
+    invoice_date: NaiveDate,
+    currency: String,
+    total_amount: Decimal,
+}
+
+#[derive(sqlx::FromRow)]
+struct XmlLineRow {
+    id: Uuid,
+    line_no: i32,
+    names: Vec<String>,
+    uom_code: Option<String>,
+    uom_name: Option<String>,
+    qty: Decimal,
+    unit_price: Decimal,
+    vat_rate_pct: Decimal,
+}
+
+async fn xml_facts(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<(EInvoice, InvoiceFacts)>, RepoError> {
+    let head: Option<XmlHeadRow> = sqlx::query_as(
+        "SELECT inv.xml_data, v.tax_code, inv.series, inv.number, inv.invoice_date, \
+         inv.currency, inv.total_amount \
+         FROM vendor_invoices inv JOIN vendors v ON v.id = inv.vendor_id \
+         WHERE inv.id = $1 AND inv.xml_data IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let Some(head) = head else {
+        return Ok(None);
+    };
+    let xml: EInvoice = match serde_json::from_value(head.xml_data) {
+        Ok(xml) => xml,
+        Err(e) => {
+            tracing::warn!(invoice_id = %id, "không đọc lại được dữ liệu XML hoá đơn: {e}");
+            return Ok(None);
+        }
+    };
+    let lines: Vec<XmlLineRow> = sqlx::query_as(
+        "SELECT il.id, il.line_no, il.uom_code, il.uom_name, il.qty, il.unit_price, \
+         il.vat_rate_pct, array_remove(ARRAY[i.code, i.name, i.alias, vi.vendor_item_code, \
+             vi.vendor_item_name, il.description]::TEXT[], NULL) AS names \
+         FROM vendor_invoice_lines il \
+         JOIN vendor_invoices inv ON inv.id = il.invoice_id \
+         LEFT JOIN items i ON i.id = il.item_id \
+         LEFT JOIN vendor_items vi ON vi.vendor_id = inv.vendor_id AND vi.item_id = il.item_id \
+         WHERE il.invoice_id = $1 ORDER BY il.line_no",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let facts = InvoiceFacts {
+        vendor_tax_code: head.tax_code,
+        series: head.series,
+        number: head.number,
+        invoice_date: head.invoice_date,
+        currency: Currency::from_str(&head.currency)?,
+        total_amount: head.total_amount,
+        lines: lines
+            .into_iter()
+            .map(|l| InvoiceLineFacts {
+                id: l.id,
+                line_no: l.line_no,
+                names: l.names,
+                uom_code: l.uom_code,
+                uom_name: l.uom_name,
+                qty: l.qty,
+                unit_price: l.unit_price,
+                vat_rate_pct: l.vat_rate_pct,
+            })
+            .collect(),
+    };
+    Ok(Some((xml, facts)))
 }
 
 async fn commit_detail(
@@ -1765,6 +1855,57 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         commit_detail(tx, id).await
     }
 
+    async fn apply_xml(
+        &self,
+        id: Uuid,
+        mapping: Vec<(Uuid, i32)>,
+        actor: &str,
+    ) -> Result<InvoiceWrite<VendorInvoiceDetail>, RepoError> {
+        let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
+        let Some(locked) = lock_invoice(&mut tx, id).await? else {
+            return Ok(InvoiceWrite::NotFound);
+        };
+        if locked.status != InvoiceStatus::Draft {
+            return Ok(InvoiceWrite::WrongStatus(locked.status));
+        }
+        let Some((xml, facts)) = xml_facts(&mut tx, id).await? else {
+            return Ok(InvoiceWrite::XmlNotRead);
+        };
+        if let Some(issue @ XmlIssue::Currency { .. }) = xml.total_issue(&facts) {
+            return Ok(InvoiceWrite::XmlMismatch(issue));
+        }
+        let mut unusable = Vec::new();
+        let mut prices = Vec::new();
+        for (line_id, _, price) in xml.prices(&facts.lines, &mapping) {
+            let Some(line) = facts.lines.iter().find(|l| l.id == line_id) else {
+                return Ok(InvoiceWrite::LinesChanged);
+            };
+            match price {
+                Some(price) => prices.push((line_id, price)),
+                None => unusable.push(line.line_no),
+            }
+        }
+        if !unusable.is_empty() {
+            unusable.sort_unstable();
+            return Ok(InvoiceWrite::XmlLinesUnusable(unusable));
+        }
+        for (line_id, price) in prices {
+            sqlx::query(
+                "UPDATE vendor_invoice_lines SET unit_price = $3, \
+                 vat_rate_pct = COALESCE($4, vat_rate_pct) \
+                 WHERE id = $1 AND invoice_id = $2",
+            )
+            .bind(line_id)
+            .bind(id)
+            .bind(price.unit_price)
+            .bind(price.vat_rate_pct)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
+        commit_detail(tx, id).await
+    }
+
     async fn match_lines(&self, id: Uuid) -> Result<Option<InvoiceMatch>, RepoError> {
         let mut conn = self.pool.acquire().await.map_err(map_sqlx_error)?;
         type Row = (Uuid, String);
@@ -1821,6 +1962,11 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         }
         if matched.is_blocked() {
             return Ok(InvoiceWrite::MatchBlocked(Box::new(matched)));
+        }
+        if let Some((xml, facts)) = xml_facts(&mut tx, id).await?
+            && let Some(issue) = xml.total_issue(&facts)
+        {
+            return Ok(InvoiceWrite::XmlMismatch(issue));
         }
         let status = matched.status();
         record_event(
@@ -1892,6 +2038,11 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         .await?;
         if matched.is_blocked() {
             return Ok(InvoiceWrite::MatchBlocked(Box::new(matched)));
+        }
+        if let Some((xml, facts)) = xml_facts(&mut tx, id).await?
+            && let Some(issue) = xml.total_issue(&facts)
+        {
+            return Ok(InvoiceWrite::XmlMismatch(issue));
         }
         let status = matched.status();
         let approver = (status == MatchStatus::Variance).then_some(user_id);
@@ -2019,6 +2170,7 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
         id: Uuid,
         kind: InvoiceFileKind,
         file: NewCoaFile,
+        xml: Option<EInvoice>,
         uploader: Uuid,
     ) -> Result<InvoiceWrite<VendorInvoiceDetail>, RepoError> {
         let mut tx = begin_as(&self.pool, &uploader.to_string())
@@ -2048,16 +2200,15 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
                 locked.file_id,
             ),
             InvoiceFileKind::Xml => (
-                "UPDATE vendor_invoices SET xml_file_id = $2 WHERE id = $1",
+                "UPDATE vendor_invoices SET xml_file_id = $2, xml_data = $3 WHERE id = $1",
                 locked.xml_file_id,
             ),
         };
-        sqlx::query(sql)
-            .bind(id)
-            .bind(file.file_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(map_sqlx_error)?;
+        let mut query = sqlx::query(sql).bind(id).bind(file.file_id);
+        if kind == InvoiceFileKind::Xml {
+            query = query.bind(xml.map(sqlx::types::Json));
+        }
+        query.execute(&mut *tx).await.map_err(map_sqlx_error)?;
         retire_document_files(&mut tx, old.as_slice()).await?;
         commit_detail(tx, id).await
     }
@@ -2081,7 +2232,7 @@ impl VendorInvoiceRepo for PgVendorInvoiceRepo {
                 locked.file_id,
             ),
             InvoiceFileKind::Xml => (
-                "UPDATE vendor_invoices SET xml_file_id = NULL WHERE id = $1",
+                "UPDATE vendor_invoices SET xml_file_id = NULL, xml_data = NULL WHERE id = $1",
                 locked.xml_file_id,
             ),
         };

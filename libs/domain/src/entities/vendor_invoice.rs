@@ -7,6 +7,7 @@ use crate::{
     entities::{
         currency::Currency,
         document_event::DocumentEventRecord,
+        einvoice::InvoiceXmlCheck,
         goods_receipt::allocate_extra_cost,
         item::ItemRef,
         payable::InvoiceSettlement,
@@ -255,6 +256,7 @@ pub struct VendorInvoiceDetail {
     pub invoice: VendorInvoiceRecord,
     pub lines: Vec<VendorInvoiceLineRecord>,
     pub events: Vec<DocumentEventRecord>,
+    pub xml_check: Option<InvoiceXmlCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

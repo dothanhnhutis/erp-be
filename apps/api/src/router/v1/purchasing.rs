@@ -27,11 +27,12 @@ use crate::{
             put_vendor_item_handler, update_vendor_handler,
         },
         vendor_invoice::{
-            add_vendor_invoice_line_handler, approve_vendor_invoice_handler,
-            cancel_vendor_invoice_handler, create_vendor_invoice_handler,
-            delete_vendor_invoice_handler, delete_vendor_invoice_line_handler,
-            download_vendor_invoice_file_handler, download_vendor_invoice_xml_handler,
-            get_cost_adjustment_handler, get_vendor_invoice_handler, list_cost_adjustments_handler,
+            add_vendor_invoice_line_handler, apply_vendor_invoice_xml_handler,
+            approve_vendor_invoice_handler, cancel_vendor_invoice_handler,
+            create_vendor_invoice_handler, delete_vendor_invoice_handler,
+            delete_vendor_invoice_line_handler, download_vendor_invoice_file_handler,
+            download_vendor_invoice_xml_handler, get_cost_adjustment_handler,
+            get_vendor_invoice_handler, list_cost_adjustments_handler,
             list_vendor_invoices_handler, match_vendor_invoice_handler,
             post_vendor_invoice_handler, reject_vendor_invoice_handler,
             remove_vendor_invoice_file_handler, remove_vendor_invoice_xml_handler,
@@ -139,6 +140,7 @@ where
             "/{id}/lines/{line_id}",
             patch(update_vendor_invoice_line_handler).delete(delete_vendor_invoice_line_handler),
         )
+        .route("/{id}/apply-xml", post(apply_vendor_invoice_xml_handler))
         .route("/{id}/post", post(post_vendor_invoice_handler))
         .route("/{id}/approve", post(approve_vendor_invoice_handler))
         .route("/{id}/reject", post(reject_vendor_invoice_handler))

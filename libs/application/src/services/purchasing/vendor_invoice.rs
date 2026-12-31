@@ -1,7 +1,10 @@
+use std::collections::HashSet;
+
 use chrono::NaiveDate;
 use domain::{
     entities::{
         currency::Currency,
+        einvoice::XmlIssue,
         vendor_invoice::{InvoiceLineType, InvoiceMatch, InvoiceStatus, MatchIssue},
     },
     permissions::{
@@ -29,18 +32,19 @@ use crate::{
         pagination::Page,
         purchasing::MAX_LINES_PER_REQUEST,
         vendor_invoice::{
-            CostAdjustmentDetailResponse, CostAdjustmentListQuery, CostAdjustmentResponse,
-            CreateVendorInvoiceRequest, InvoiceLineRequest, InvoiceMatchResponse,
-            InvoiceReasonRequest, MAX_PREFILL_RECEIPTS, UninvoicedLineResponse, UninvoicedQuery,
-            UpdateInvoiceLineRequest, UpdateVendorInvoiceRequest, VendorInvoiceDetailResponse,
-            VendorInvoiceListQuery, VendorInvoiceResponse,
+            ApplyXmlRequest, CostAdjustmentDetailResponse, CostAdjustmentListQuery,
+            CostAdjustmentResponse, CreateVendorInvoiceRequest, InvoiceLineRequest,
+            InvoiceMatchResponse, InvoiceReasonRequest, MAX_PREFILL_RECEIPTS,
+            UninvoicedLineResponse, UninvoicedQuery, UpdateInvoiceLineRequest,
+            UpdateVendorInvoiceRequest, VendorInvoiceDetailResponse, VendorInvoiceListQuery,
+            VendorInvoiceResponse,
         },
     },
     errors::{AppError, LINES_CHANGED, VND_RATE_MUST_BE_ONE},
     media::{
         clean_file_name,
         coa::{self, CoaError, MAX_COA_BYTES},
-        content_disposition, document_file_name,
+        content_disposition, document_file_name, einvoice,
         xml::{self, XML_EXTENSION, XML_MIME_TYPE, XmlError},
     },
     services::{
@@ -83,6 +87,9 @@ pub const SELF_APPROVAL: &str = "Người duyệt phải khác người lập ho
 pub const REASON_REQUIRED: &str = "Vui lòng nhập lý do (tối đa 500 ký tự)";
 pub const NO_INVOICE_FILE: &str = "Hoá đơn chưa có file PDF / ảnh";
 pub const NO_XML_FILE: &str = "Hoá đơn chưa có file XML";
+pub const XML_NOT_READ: &str = "Hoá đơn chưa có file XML đọc được; hãy tải lại file XML hoá đơn \
+     điện tử của nhà cung cấp";
+pub const XML_LINE_REPEATED: &str = "Mỗi dòng hoá đơn chỉ chọn một dòng XML";
 pub const INVOICE_FILE_TOO_LARGE: &str = "File hoá đơn tối đa 20 MB";
 pub const INVOICE_FILE_UNSUPPORTED: &str = "File hoá đơn chỉ nhận PDF hoặc ảnh JPG, PNG, WebP";
 pub const POSTED_EDITABLE_FIELDS: &str = "Hoá đơn chờ duyệt / đã ghi sổ chỉ sửa được ngày nhận, \
@@ -221,6 +228,23 @@ fn blocked_message(m: &InvoiceMatch) -> String {
     )
 }
 
+fn xml_mismatch_message(issue: &XmlIssue) -> String {
+    match issue {
+        XmlIssue::Currency { invoice, xml } => format!(
+            "Hoá đơn đang ghi tiền {}, file XML ghi tiền {xml}. Sửa loại tiền hoặc tải đúng file \
+             XML",
+            invoice.as_str()
+        ),
+        XmlIssue::Total { invoice, xml } => format!(
+            "Tổng tiền hoá đơn ({}) khác file XML ({}). Sửa đơn giá, thuế cho khớp hoặc tải đúng \
+             file XML rồi gửi lại",
+            invoice.normalize(),
+            xml.normalize()
+        ),
+        _ => "Hoá đơn khác file XML".to_owned(),
+    }
+}
+
 fn map_write<T>(written: InvoiceWrite<T>, op: Op) -> Result<T, AppError> {
     match written {
         InvoiceWrite::Done(value) => Ok(value),
@@ -249,6 +273,16 @@ fn map_write<T>(written: InvoiceWrite<T>, op: Op) -> Result<T, AppError> {
         InvoiceWrite::MatchBlocked(m) => Err(AppError::Conflict(blocked_message(&m))),
         InvoiceWrite::SelfApproval => Err(AppError::Forbidden(SELF_APPROVAL.into())),
         InvoiceWrite::NoFile => Err(AppError::NotFound(NO_INVOICE_FILE.into())),
+        InvoiceWrite::XmlMismatch(issue) => Err(AppError::Conflict(xml_mismatch_message(&issue))),
+        InvoiceWrite::XmlNotRead => Err(AppError::Conflict(XML_NOT_READ.into())),
+        InvoiceWrite::XmlLinesUnusable(lines) => Err(AppError::Validation(format!(
+            "Dòng XML đã chọn không có đơn giá dùng được cho dòng {}",
+            lines
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
         InvoiceWrite::HasPayments(payments) => Err(AppError::Conflict(format!(
             "Hoá đơn đã có phiếu chi ({}); trả lại hoặc huỷ phiếu chi trước rồi mới huỷ hoá đơn",
             payments.join(", ")
@@ -631,6 +665,33 @@ where
         Ok(detail.into())
     }
 
+    pub async fn apply_xml(
+        &self,
+        _granted: Granted<VendorInvoiceUpdate>,
+        actor: &Actor,
+        id: Uuid,
+        req: ApplyXmlRequest,
+    ) -> Result<VendorInvoiceDetailResponse, AppError> {
+        let mut seen = HashSet::new();
+        if !req.lines.iter().all(|l| seen.insert(l.line_id)) {
+            return Err(AppError::Validation(XML_LINE_REPEATED.into()));
+        }
+        let mapping = req
+            .lines
+            .iter()
+            .map(|l| (l.line_id, l.xml_line_no))
+            .collect();
+        let detail = map_write(
+            self.repo.apply_xml(id, mapping, &actor.audit_id()).await?,
+            Op::EditLines,
+        )?;
+        tracing::info!(
+            actor = %actor.audit_id(), invoice_id = %id, lines = req.lines.len(),
+            "đã lấy đơn giá hoá đơn nhà cung cấp theo file XML"
+        );
+        Ok(detail.into())
+    }
+
     pub async fn submit(
         &self,
         _granted: Granted<VendorInvoicePost>,
@@ -735,6 +796,10 @@ where
                 "hoa-don-xml",
             ),
         };
+        let xml = match kind {
+            InvoiceFileKind::Document => None,
+            InvoiceFileKind::Xml => einvoice::parse(&bytes),
+        };
         let file_id = Uuid::now_v7();
         let destination = format!("vendor-invoices/{id}/{folder}");
         let file_name = format!("{file_id}.{extension}");
@@ -752,7 +817,7 @@ where
             self.discard(&key).await;
             return Err(AppError::Internal(STORAGE_FAILED.into()));
         }
-        match self.repo.attach_file(id, kind, file, user).await {
+        match self.repo.attach_file(id, kind, file, xml, user).await {
             Ok(written) => match map_write(written, Op::File) {
                 Ok(detail) => {
                     tracing::info!(%user, invoice_id = %id, %file_id, "đã gắn file hoá đơn NCC");
@@ -894,6 +959,7 @@ mod tests {
     use chrono::Utc;
     use domain::{
         entities::{
+            einvoice::EInvoice,
             item::{ItemRef, ItemType},
             stock::StockDocStatus,
             vendor_invoice::{
@@ -921,6 +987,8 @@ mod tests {
         submits: Mutex<Vec<(Uuid, bool)>>,
         reasons: Mutex<Vec<String>>,
         attached: Mutex<Vec<(InvoiceFileKind, NewCoaFile)>>,
+        read: Mutex<Vec<Option<EInvoice>>>,
+        mappings: Mutex<Vec<Vec<(Uuid, i32)>>>,
         result: Option<InvoiceWrite<()>>,
     }
 
@@ -944,6 +1012,9 @@ mod tests {
                 InvoiceWrite::MatchBlocked(m) => InvoiceWrite::MatchBlocked(m),
                 InvoiceWrite::SelfApproval => InvoiceWrite::SelfApproval,
                 InvoiceWrite::NoFile => InvoiceWrite::NoFile,
+                InvoiceWrite::XmlMismatch(i) => InvoiceWrite::XmlMismatch(i),
+                InvoiceWrite::XmlNotRead => InvoiceWrite::XmlNotRead,
+                InvoiceWrite::XmlLinesUnusable(l) => InvoiceWrite::XmlLinesUnusable(l),
                 InvoiceWrite::HasPayments(p) => InvoiceWrite::HasPayments(p),
             }
         }
@@ -1018,6 +1089,15 @@ mod tests {
         ) -> Result<InvoiceWrite<VendorInvoiceDetail>, RepoError> {
             Ok(self.answer())
         }
+        async fn apply_xml(
+            &self,
+            _: Uuid,
+            mapping: Vec<(Uuid, i32)>,
+            _: &str,
+        ) -> Result<InvoiceWrite<VendorInvoiceDetail>, RepoError> {
+            self.mappings.lock().unwrap().push(mapping);
+            Ok(self.answer())
+        }
         async fn match_lines(&self, _: Uuid) -> Result<Option<InvoiceMatch>, RepoError> {
             Ok(None)
         }
@@ -1064,9 +1144,11 @@ mod tests {
             _: Uuid,
             kind: InvoiceFileKind,
             file: NewCoaFile,
+            xml: Option<EInvoice>,
             _: Uuid,
         ) -> Result<InvoiceWrite<VendorInvoiceDetail>, RepoError> {
             self.attached.lock().unwrap().push((kind, file));
+            self.read.lock().unwrap().push(xml);
             Ok(self.answer())
         }
         async fn remove_file(
@@ -1578,6 +1660,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn apply_xml_sends_each_line_once_and_explains_refusals() {
+        let actor = user();
+        let id = Uuid::now_v7();
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        let req = |lines: &[(Uuid, i32)]| -> ApplyXmlRequest {
+            serde_json::from_value(json!({
+                "lines": lines
+                    .iter()
+                    .map(|(line_id, no)| json!({ "line_id": line_id, "xml_line_no": no }))
+                    .collect::<Vec<_>>()
+            }))
+            .unwrap()
+        };
+        let svc = service(Some(InvoiceWrite::XmlNotRead));
+        let err = svc
+            .apply_xml(grant(), &actor, id, req(&[(a, 1), (a, 2)]))
+            .await
+            .unwrap_err();
+        assert_eq!(validation(err), XML_LINE_REPEATED);
+        assert!(svc.repo.mappings.lock().unwrap().is_empty());
+        let err = svc
+            .apply_xml(grant(), &actor, id, req(&[(a, 1), (b, 1)]))
+            .await
+            .unwrap_err();
+        assert_eq!(conflict(err), XML_NOT_READ);
+        assert_eq!(*svc.repo.mappings.lock().unwrap(), [vec![(a, 1), (b, 1)]]);
+
+        let svc = service(Some(InvoiceWrite::XmlLinesUnusable(vec![1, 3])));
+        let err = svc
+            .apply_xml(grant(), &actor, id, req(&[(a, 9)]))
+            .await
+            .unwrap_err();
+        assert!(validation(err).ends_with("dòng 1, 3"));
+
+        let svc = service(Some(InvoiceWrite::XmlMismatch(XmlIssue::Total {
+            invoice: Decimal::new(37152, 2),
+            xml: Decimal::new(9_288_000_000, 2),
+        })));
+        let message = conflict(svc.submit(grant(), &actor, id).await.unwrap_err());
+        assert!(message.contains("(371.52)") && message.contains("(92880000)"));
+    }
+
+    #[tokio::test]
     async fn xml_upload_is_checked_stored_privately_and_discarded_on_failure() {
         let svc = service(None);
         let actor = user();
@@ -1619,7 +1744,25 @@ mod tests {
             assert_eq!(*kind, InvoiceFileKind::Xml);
             assert_eq!(file.mime_type, XML_MIME_TYPE);
             assert!(file.original_name.ends_with(".xml"));
+            assert_eq!(*svc.repo.read.lock().unwrap(), [None]);
         }
+
+        svc.upload_file(
+            grant(),
+            &actor,
+            id,
+            InvoiceFileKind::Xml,
+            None,
+            "<HDon><DLHDon><TTChung><SHDon>4321</SHDon></TTChung><NDHDon><TToan>\
+             <TgTTTBSo>1080</TgTTTBSo></TToan></NDHDon></DLHDon></HDon>"
+                .into(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            svc.repo.read.lock().unwrap()[1].as_ref().unwrap().number,
+            "4321"
+        );
 
         let err = svc
             .upload_file(
