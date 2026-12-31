@@ -1743,7 +1743,7 @@ mod tests {
             let (kind, file) = &attached[0];
             assert_eq!(*kind, InvoiceFileKind::Xml);
             assert_eq!(file.mime_type, XML_MIME_TYPE);
-            assert!(file.original_name.ends_with(".xml"));
+            assert_eq!(file.original_name, "HD 0001234.xml");
             assert_eq!(*svc.repo.read.lock().unwrap(), [None]);
         }
 

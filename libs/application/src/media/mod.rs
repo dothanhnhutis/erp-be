@@ -35,8 +35,8 @@ pub fn clean_file_name(name: Option<String>, fallback: &str) -> String {
     }
 }
 
-const DOCUMENT_EXTENSIONS: [&str; 10] = [
-    "pdf", "doc", "docx", "docm", "dot", "dotx", "jpg", "jpeg", "png", "webp",
+const DOCUMENT_EXTENSIONS: [&str; 11] = [
+    "pdf", "doc", "docx", "docm", "dot", "dotx", "jpg", "jpeg", "png", "webp", "xml",
 ];
 
 pub fn document_stem(name: &str) -> &str {
