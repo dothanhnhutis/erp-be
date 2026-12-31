@@ -16,6 +16,7 @@ use domain::{
             GoodsReceiptRepo, GrLinePatch, GrLineTarget, GrWrite, NewGoodsReceipt, NewGrLine,
             PoPrefill,
         },
+        item_price::{ItemPriceFilter, ItemPriceRepo},
         lot_cost::{LotCostFilter, LotCostRepo},
         notification::{NotificationDispatchRepo, NotificationFacts},
         stock::{StockQueryRepo, StockSummaryFilter},
@@ -34,7 +35,7 @@ use domain::{
 use infrastructure::{
     repositories::{
         notification::PgNotificationRepo,
-        purchasing::vendor_invoice::PgVendorInvoiceRepo,
+        purchasing::{item_price::PgItemPriceRepo, vendor_invoice::PgVendorInvoiceRepo},
         stock::{
             adjustment::PgStockAdjustmentRepo, issue::PgStockIssueRepo, lot_cost::PgLotCostRepo,
             query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
@@ -1576,4 +1577,98 @@ async fn receipt_price_edited_away_from_the_order_still_needs_approval(pool: PgP
     let tolerant = PgVendorInvoiceRepo::new(fx.pool.clone(), 5, 0);
     let m = tolerant.match_lines(inv).await.unwrap().unwrap();
     assert_eq!(m.status(), MatchStatus::Matched);
+}
+
+#[sqlx::test(migrator = "infrastructure::postgres::MIGRATOR")]
+async fn cancelled_invoice_frees_its_number_and_prices_follow_the_posted_invoice(pool: PgPool) {
+    let fx = Fx::new(pool).await;
+    let po = fx
+        .po(fx.v1, "VND", "1", &[(fx.gly, fx.kg, "144", "1", "8")])
+        .await;
+    let gr = fx.received(fx.v1, po).await;
+    let (gr_line, lot) = lot_of(&gr, fx.gly);
+    let prices = PgItemPriceRepo::new(fx.pool.clone());
+    let last = || async {
+        let rows = prices
+            .list(
+                &ItemPriceFilter {
+                    priced_only: true,
+                    ..Default::default()
+                },
+                PAGE,
+            )
+            .await
+            .unwrap()
+            .items;
+        let row = rows.iter().find(|r| r.item.id == fx.gly).unwrap();
+        (
+            row.unit
+                .price(row.last.as_ref().unwrap().price_base_vnd())
+                .normalize(),
+            row.unit
+                .price(row.stats.as_ref().unwrap().vnd.avg)
+                .normalize(),
+        )
+    };
+    let priced = |qty: &str, price: &str| {
+        let mut line = Fx::goods(gr_line, qty);
+        line.unit_price = Some(dec(price));
+        vec![line]
+    };
+    assert_eq!(last().await, (dec("1"), dec("1")));
+
+    let wrong = done(
+        fx.create(NewVendorInvoice {
+            lines: priced("144", "1"),
+            ..fx.invoice(fx.v1, "13182")
+        })
+        .await,
+    )
+    .invoice
+    .id;
+    done(fx.submit(wrong, fx.creator, false).await);
+    assert!(matches!(
+        fx.repo
+            .create(fx.invoice(fx.v1, "13182"), &fx.actor())
+            .await,
+        Err(RepoError::UniqueViolation(c)) if c == "uq_vendor_invoices_vendor_number"
+    ));
+    done(
+        fx.repo
+            .cancel(wrong, fx.creator, "sai giá".into(), &fx.actor())
+            .await
+            .unwrap(),
+    );
+
+    let first = done(
+        fx.create(NewVendorInvoice {
+            lines: priced("44", "100"),
+            ..fx.invoice(fx.v1, "13182")
+        })
+        .await,
+    )
+    .invoice
+    .id;
+    assert!(matches!(
+        fx.repo
+            .create(fx.invoice(fx.v1, "13182"), &fx.actor())
+            .await,
+        Err(RepoError::UniqueViolation(c)) if c == "uq_vendor_invoices_vendor_number"
+    ));
+    assert_eq!(last().await, (dec("1"), dec("1")));
+    done(fx.submit(first, fx.approver, true).await);
+    assert_eq!(last().await, (dec("100"), dec("100")));
+
+    let second = done(
+        fx.create(NewVendorInvoice {
+            lines: priced("100", "244"),
+            ..fx.invoice(fx.v1, "13183")
+        })
+        .await,
+    )
+    .invoice
+    .id;
+    done(fx.submit(second, fx.approver, true).await);
+    assert_eq!(last().await, (dec("200"), dec("200")));
+    assert_eq!(fx.lot_cost(lot).await, dec("200"));
 }

@@ -50,8 +50,9 @@ pub(crate) const POINTS: &str = "pts AS ( \
     SELECT gl.id AS gr_line_id, gl.item_id, g.id AS gr_id, g.gr_number, g.received_at, \
            po.id AS po_id, po.po_number, v.id AS vendor_id, v.code AS vendor_code, \
            v.name AS vendor_name, v.is_active AS vendor_is_active, g.seller_name, g.currency, \
-           gl.exchange_rate, gl.received_qty_base AS qty_base, \
-           gl.unit_cost / gl.conversion_factor AS price_base, \
+           COALESCE(inv.exchange_rate, gl.exchange_rate) AS exchange_rate, \
+           gl.received_qty_base AS qty_base, \
+           COALESCE(inv.price_base, gl.unit_cost / gl.conversion_factor) AS price_base, \
            COALESCE((SELECT vil.vat_rate_pct FROM vendor_invoice_lines vil \
                      JOIN vendor_invoices vi ON vi.id = vil.invoice_id \
                      WHERE vil.gr_line_id = gl.id AND vi.status = 'POSTED' \
@@ -64,6 +65,11 @@ pub(crate) const POINTS: &str = "pts AS ( \
     LEFT JOIN purchase_orders po ON po.id = pl.po_id \
     LEFT JOIN vendors v ON v.id = g.vendor_id \
     LEFT JOIN lots l ON l.id = gl.lot_id \
+    LEFT JOIN LATERAL (SELECT sum(vil.qty * vil.unit_price) / sum(vil.qty_base) AS price_base, \
+             round(sum(vil.qty * vil.unit_price * vi.exchange_rate) \
+               / NULLIF(sum(vil.qty * vil.unit_price), 0), 6) AS exchange_rate \
+           FROM vendor_invoice_lines vil JOIN vendor_invoices vi ON vi.id = vil.invoice_id \
+           WHERE vil.gr_line_id = gl.id AND vi.status = 'POSTED') inv ON TRUE \
     WHERE g.status = 'POSTED' AND gl.received_qty_base > 0)";
 
 const POINT_COLUMNS: &str = "p.gr_line_id, p.gr_id, p.gr_number, p.received_at, p.po_id, \
