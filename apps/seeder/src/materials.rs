@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -135,42 +135,28 @@ struct ManifestCoa {
 
 pub(crate) type Row = HashMap<String, String>;
 
-#[derive(Clone)]
-struct Candidate {
-    lot: String,
-    mfg: Option<String>,
-    expiry: Option<String>,
-    file: Option<String>,
-    from_sheet: bool,
-    info: LotInfo,
-}
-
-impl Candidate {
-    fn describe(&self) -> String {
-        format!(
-            "{} — NSX {}, HSD {}{}",
-            if self.from_sheet {
-                "sheet vendor_lots"
-            } else {
-                "manifest"
-            },
-            self.mfg.as_deref().unwrap_or("-"),
-            self.expiry.as_deref().unwrap_or("-"),
-            self.file
-                .as_deref()
-                .map(|f| format!(", file {f}"))
-                .unwrap_or_default()
-        )
-    }
-}
-
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct LotInfo {
     vendor: Option<String>,
     coa_name: Option<String>,
     manufacturer: Option<String>,
     origin: Option<String>,
     notes: Option<String>,
+}
+
+type LotDates = (Option<PartialDate>, Option<PartialDate>);
+
+struct SheetLot {
+    code: String,
+    lot: String,
+    dates: LotDates,
+    info: LotInfo,
+}
+
+struct LotFile {
+    dates: LotDates,
+    file: String,
+    used: bool,
 }
 
 #[derive(Default)]
@@ -327,7 +313,7 @@ pub async fn import(
         vendor_ids.insert(code.to_owned(), id);
     }
 
-    let mut item_vendors: HashMap<String, Vec<Uuid>> = HashMap::new();
+    let mut linked: HashSet<(Uuid, Uuid)> = HashSet::new();
     for row in &providers {
         let (Some(vendor), Some(item)) = (field(row, "vendor_code"), field(row, "item_code"))
         else {
@@ -347,11 +333,9 @@ pub async fn import(
             );
             continue;
         };
-        let vendors = item_vendors.entry(item.to_owned()).or_default();
-        if vendors.contains(&vendor_id) {
+        if !linked.insert((vendor_id, item_id)) {
             continue;
         }
-        vendors.push(vendor_id);
         counts.vendor_items += sqlx::query(
             "INSERT INTO vendor_items (vendor_id, item_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
@@ -378,13 +362,12 @@ pub async fn import(
     )
     .await?;
 
-    let mut origins: HashMap<String, LotInfo> = HashMap::new();
-    let mut groups: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
+    let mut sheet_lots: Vec<SheetLot> = Vec::new();
     for row in &coa_rows {
         let (Some(code), Some(lot)) = (field(row, "item_code"), field(row, "vendor_lot_code"))
         else {
             report.add(
-                "Bỏ COA",
+                "Bỏ lô NCC",
                 field(row, "item_code").unwrap_or("-"),
                 format!("{}: thiếu item_code hoặc vendor_lot_code", row_ref(row)),
             );
@@ -392,98 +375,69 @@ pub async fn import(
         };
         if !item_ids.contains_key(code) {
             report.add(
-                "Bỏ COA",
+                "Bỏ lô NCC",
                 code,
                 format!("lô {lot}: không có hàng trong sheet items"),
             );
             continue;
         }
         let text = |key: &str| field(row, key).map(str::to_owned);
-        let info = LotInfo {
-            vendor: text("vendor_code"),
-            coa_name: text("coa_name"),
-            manufacturer: text("manufacturer"),
-            origin: text("origin"),
-            notes: text("notes"),
-        };
-        origins.entry(code.to_owned()).or_insert_with(|| LotInfo {
-            vendor: None,
-            notes: None,
-            ..info.clone()
-        });
-        groups
-            .entry((code.to_owned(), lot.to_owned()))
-            .or_default()
-            .push(Candidate {
-                lot: lot.to_owned(),
-                mfg: text("mfg_date"),
-                expiry: text("expiry_date"),
-                file: None,
-                from_sheet: true,
-                info,
-            });
-    }
-    for item in &manifest.raw_materials {
-        if !item_ids.contains_key(&item.code) {
+        let vendor = text("vendor_code");
+        let dates = lot_dates(
+            code,
+            lot,
+            field(row, "mfg_date"),
+            field(row, "expiry_date"),
+            &mut report,
+        );
+        if sheet_lots
+            .iter()
+            .any(|l| l.code == code && l.lot == lot && l.info.vendor == vendor && l.dates == dates)
+        {
             report.add(
-                "Bỏ COA",
-                &item.code,
+                "Trùng lô NCC",
+                code,
                 format!(
-                    "{} COA trong manifest: không có hàng trong sheet items",
-                    item.coas.len()
+                    "{}: lô {lot} đã có dòng cùng NCC, NSX, HSD, chỉ giữ một dòng",
+                    row_ref(row)
                 ),
             );
             continue;
         }
-        for c in &item.coas {
-            let lot = c.lot_no.trim();
-            if lot.is_empty() {
-                report.add(
-                    "Bỏ COA",
-                    &item.code,
-                    format!("file {}: thiếu số lô", c.file),
-                );
-                continue;
-            }
-            groups
-                .entry((item.code.clone(), lot.to_owned()))
-                .or_default()
-                .push(Candidate {
-                    lot: lot.to_owned(),
-                    mfg: non_empty(c.manufacture_date.as_deref()),
-                    expiry: non_empty(c.expiration_date.as_deref()),
-                    file: Some(c.file.clone()),
-                    from_sheet: false,
-                    info: LotInfo::default(),
-                });
-        }
+        sheet_lots.push(SheetLot {
+            code: code.to_owned(),
+            lot: lot.to_owned(),
+            dates,
+            info: LotInfo {
+                vendor,
+                coa_name: text("coa_name"),
+                manufacturer: text("manufacturer"),
+                origin: text("origin"),
+                notes: text("notes"),
+            },
+        });
     }
+    let mut lot_files = manifest_files(&manifest);
 
     let repo = PgVendorLotRepo::new(pool.clone());
-    let chosen_lots: Vec<(String, Candidate)> = groups
-        .into_iter()
-        .flat_map(|((code, _), candidates)| {
-            split(&code, candidates, &mut report)
-                .into_iter()
-                .map(move |c| (code.clone(), c))
-                .collect::<Vec<_>>()
-        })
+    let listed: HashSet<(String, String)> = sheet_lots
+        .iter()
+        .map(|l| (l.code.clone(), l.lot.clone()))
         .collect();
-    let total = chosen_lots.len();
-    for (n, (code, chosen)) in chosen_lots.into_iter().enumerate() {
-        let item_id = item_ids[&code];
-        let info = if chosen.from_sheet {
-            chosen.info.clone()
-        } else {
-            origins.get(&code).cloned().unwrap_or_default()
-        };
+    let total = sheet_lots.len();
+    for (n, chosen) in sheet_lots.into_iter().enumerate() {
+        let code = chosen.code.as_str();
+        let item_id = item_ids[code];
+        let (mfg, expiry) = chosen.dates;
+        let info = chosen.info;
+        let file = pick_file(&mut lot_files, code, &chosen.lot, chosen.dates, &mut report);
         let vendor_id = match info.vendor.as_deref() {
             Some(vendor) => match vendor_ids.get(vendor) {
                 Some(id) => Some(*id),
                 None => {
                     report.add(
-                        "Bỏ COA",
-                        &code,
+                        "Bỏ lô NCC",
+                        code,
                         format!(
                             "lô {}: không có NCC {vendor} trong sheet vendors",
                             chosen.lot
@@ -492,12 +446,8 @@ pub async fn import(
                     continue;
                 }
             },
-            None => match item_vendors.get(&code).map(Vec::as_slice) {
-                Some([only]) => Some(*only),
-                _ => None,
-            },
+            None => None,
         };
-        let (mfg, expiry) = lot_dates(&code, &chosen, &mut report);
 
         let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
             "SELECT id, coa_file_id FROM vendor_lots \
@@ -540,14 +490,14 @@ pub async fn import(
                         (record.id, false)
                     }
                     other => {
-                        report.add("Lỗi tạo lô", &code, format!("lô {}: {other:?}", chosen.lot));
+                        report.add("Lỗi tạo lô", code, format!("lô {}: {other:?}", chosen.lot));
                         continue;
                     }
                 }
             }
         };
 
-        if let Some(file) = chosen.file.as_deref()
+        if let Some(file) = file.as_deref()
             && !has_coa
         {
             match attach(
@@ -556,20 +506,42 @@ pub async fn import(
                 dir,
                 uploader,
                 lot_id,
-                &code,
+                code,
                 &chosen.lot,
                 file,
             )
             .await
             {
                 Ok(()) => counts.coas += 1,
-                Err(e) => report.add("Lỗi gắn COA", &code, format!("lô {}: {e:#}", chosen.lot)),
+                Err(e) => report.add("Lỗi gắn COA", code, format!("lô {}: {e:#}", chosen.lot)),
             }
         }
         if (n + 1) % 100 == 0 {
             tracing::info!("import: {}/{total} lô", n + 1);
         }
     }
+
+    let mut unused = 0;
+    for ((code, lot), files) in &lot_files {
+        let known = listed.contains(&(code.clone(), lot.clone()));
+        for f in files.iter().filter(|f| !f.used) {
+            unused += 1;
+            if known {
+                report.add(
+                    "COA lệch ngày",
+                    code,
+                    format!(
+                        "lô {lot}: file {} có NSX, HSD không khớp dòng nào trong sheet vendor_lots",
+                        f.file
+                    ),
+                );
+            }
+        }
+    }
+    tracing::info!(
+        unused,
+        "import: bỏ qua file COA không có trong sheet vendor_lots"
+    );
 
     let boms =
         crate::bom_stock::import_boms(pool, &mut workbook, uploader, &uoms, &mut report).await?;
@@ -596,123 +568,82 @@ pub async fn import(
     Ok(())
 }
 
-type DateKey = (Option<NaiveDate>, Option<NaiveDate>);
+type LotFiles = BTreeMap<(String, String), Vec<LotFile>>;
 
-fn date_key(c: &Candidate) -> Option<DateKey> {
-    let parse = |v: Option<&str>| match v {
-        None => Some(None),
-        Some(v) => parse_date(v).map(|d| Some(d.date())),
-    };
-    let mfg = parse(c.mfg.as_deref())?;
-    let expiry = parse(c.expiry.as_deref())?;
-    if let (Some(m), Some(e)) = (mfg, expiry)
-        && e <= m
-    {
-        return None;
+fn manifest_files(manifest: &Manifest) -> LotFiles {
+    let mut files = LotFiles::new();
+    for item in &manifest.raw_materials {
+        for c in &item.coas {
+            let Some(lot) = non_empty(Some(&c.lot_no)) else {
+                continue;
+            };
+            let parse = |v: Option<&str>| v.and_then(parse_date);
+            files
+                .entry((item.code.clone(), lot))
+                .or_default()
+                .push(LotFile {
+                    dates: (
+                        parse(c.manufacture_date.as_deref()),
+                        parse(c.expiration_date.as_deref()),
+                    ),
+                    file: c.file.clone(),
+                    used: false,
+                });
+        }
     }
-    Some((mfg, expiry))
+    files
 }
 
-fn split(code: &str, candidates: Vec<Candidate>, report: &mut Report) -> Vec<Candidate> {
-    let mut clusters: Vec<(DateKey, Vec<Candidate>)> = Vec::new();
-    let mut invalid = Vec::new();
-    for c in candidates {
-        match date_key(&c) {
-            Some(key) => match clusters.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, list)) => list.push(c),
-                None => clusters.push((key, vec![c])),
-            },
-            None => invalid.push(c),
+fn same_date(a: Option<PartialDate>, b: Option<PartialDate>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            if a.precision() == DatePrecision::Day && b.precision() == DatePrecision::Day {
+                a.date() == b.date()
+            } else {
+                (a.date().year(), a.date().month()) == (b.date().year(), b.date().month())
+            }
         }
+        _ => false,
     }
+}
 
-    let mut out = Vec::new();
-    for (_, mut list) in clusters {
-        list.sort_by_key(|c| !c.from_sheet);
-        let mut chosen = list.remove(0);
-        if chosen.file.is_none() {
-            chosen.file = list.iter().find_map(|c| c.file.clone());
-        }
-        for other in list
-            .iter()
-            .filter(|c| c.from_sheet || c.file != chosen.file)
-        {
+fn pick_file(
+    files: &mut LotFiles,
+    code: &str,
+    lot: &str,
+    dates: LotDates,
+    report: &mut Report,
+) -> Option<String> {
+    let list = files.get_mut(&(code.to_owned(), lot.to_owned()))?;
+    let mut matched = list
+        .iter_mut()
+        .filter(|f| same_date(f.dates.0, dates.0) && same_date(f.dates.1, dates.1));
+    let chosen = matched.next()?;
+    chosen.used = true;
+    for other in matched {
+        if !other.used {
             report.add(
                 "Trùng COA",
                 code,
                 format!(
-                    "lô {}: cùng NSX, HSD; giữ {}; bỏ {}",
-                    chosen.lot,
-                    chosen.describe(),
-                    other.describe()
+                    "lô {lot}: cùng NSX, HSD; giữ file {}; bỏ file {}",
+                    chosen.file, other.file
                 ),
             );
         }
-        out.push(chosen);
+        other.used = true;
     }
-
-    if out.is_empty() {
-        invalid.sort_by_key(|c| (!c.from_sheet, c.file.is_none()));
-        let mut rest = invalid.into_iter();
-        let Some(mut chosen) = rest.next() else {
-            return out;
-        };
-        let rest: Vec<Candidate> = rest.collect();
-        if chosen.file.is_none() {
-            chosen.file = rest.iter().find_map(|c| c.file.clone());
-        }
-        for other in &rest {
-            report.add(
-                "Trùng số lô",
-                code,
-                format!(
-                    "lô {}: các dòng đều sai ngày; giữ {}; bỏ {}",
-                    chosen.lot,
-                    chosen.describe(),
-                    other.describe()
-                ),
-            );
-        }
-        out.push(chosen);
-        return out;
-    }
-
-    for bad in invalid {
-        if let [only] = out.as_mut_slice()
-            && only.file.is_none()
-            && bad.file.is_some()
-        {
-            only.file = bad.file.clone();
-            report.add(
-                "Ngày sai",
-                code,
-                format!(
-                    "lô {}: bỏ dòng sai ngày ({}), gắn file của nó vào lô {}",
-                    bad.lot,
-                    bad.describe(),
-                    only.describe()
-                ),
-            );
-        } else {
-            report.add(
-                "Ngày sai",
-                code,
-                format!(
-                    "lô {}: bỏ dòng sai ngày ({}), đã có lô cùng số với ngày hợp lệ",
-                    bad.lot,
-                    bad.describe()
-                ),
-            );
-        }
-    }
-    out
+    Some(chosen.file.clone())
 }
 
 fn lot_dates(
     code: &str,
-    lot: &Candidate,
+    lot: &str,
+    mfg: Option<&str>,
+    expiry: Option<&str>,
     report: &mut Report,
-) -> (Option<PartialDate>, Option<PartialDate>) {
+) -> LotDates {
     let parse = |label: &str, value: Option<&str>, report: &mut Report| {
         let value = value?;
         let parsed = parse_date(value);
@@ -720,32 +651,28 @@ fn lot_dates(
             report.add(
                 "Ngày sai",
                 code,
-                format!(
-                    "lô {}: {label} \"{value}\" không đọc được, để trống",
-                    lot.lot
-                ),
+                format!("lô {lot}: {label} \"{value}\" không đọc được, để trống"),
             );
         }
         parsed
     };
-    let mfg = parse("NSX", lot.mfg.as_deref(), report);
-    let expiry = parse("HSD", lot.expiry.as_deref(), report);
-    if let (Some(m), Some(e)) = (mfg, expiry)
-        && e.date() <= m.date()
+    let m = parse("NSX", mfg, report);
+    let e = parse("HSD", expiry, report);
+    if let (Some(from), Some(to)) = (m, e)
+        && to.date() <= from.date()
     {
         report.add(
             "Ngày sai",
             code,
             format!(
-                "lô {}: HSD {} không sau NSX {}, để trống cả hai",
-                lot.lot,
-                lot.expiry.as_deref().unwrap_or_default(),
-                lot.mfg.as_deref().unwrap_or_default()
+                "lô {lot}: HSD {} không sau NSX {}, để trống cả hai",
+                expiry.unwrap_or_default(),
+                mfg.unwrap_or_default()
             ),
         );
         return (None, None);
     }
-    (mfg, expiry)
+    (m, e)
 }
 
 pub(crate) fn parse_date(value: &str) -> Option<PartialDate> {
@@ -979,4 +906,66 @@ fn item_input(row: &Row, uoms: &HashMap<String, Uuid>) -> Result<ItemInput, Stri
 
 pub(crate) fn row_ref(row: &Row) -> String {
     format!("dòng {}", field(row, ROW_KEY).unwrap_or("?"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dates(mfg: &str, expiry: &str) -> LotDates {
+        (parse_date(mfg), parse_date(expiry))
+    }
+
+    fn files(list: &[(&str, &str, &str)]) -> LotFiles {
+        let list = list
+            .iter()
+            .map(|(mfg, expiry, file)| LotFile {
+                dates: dates(mfg, expiry),
+                file: (*file).to_owned(),
+                used: false,
+            })
+            .collect();
+        BTreeMap::from([(("A".to_owned(), "L1".to_owned()), list)])
+    }
+
+    #[test]
+    fn same_lot_from_two_sources_shares_one_coa() {
+        let mut files = files(&[("01/02/2026", "01/02/2028", "a.pdf")]);
+        let mut report = Report::default();
+        let want = dates("01/02/2026", "01/02/2028");
+        for _ in 0..2 {
+            let file = pick_file(&mut files, "A", "L1", want, &mut report);
+            assert_eq!(file.as_deref(), Some("a.pdf"));
+        }
+        assert!(report.lines.is_empty());
+    }
+
+    #[test]
+    fn coa_follows_the_lot_dates() {
+        let mut files = files(&[
+            ("01/02/2026", "01/02/2028", "a.pdf"),
+            ("05/03/2026", "05/03/2028", "b.pdf"),
+        ]);
+        let mut report = Report::default();
+        let mut pick =
+            |mfg, expiry| pick_file(&mut files, "A", "L1", dates(mfg, expiry), &mut report);
+        assert_eq!(pick("05/03/2026", "05/03/2028").as_deref(), Some("b.pdf"));
+        assert_eq!(pick("01/02/2026", "02/2028").as_deref(), Some("a.pdf"));
+        assert_eq!(pick("01/02/2026", "03/2028"), None);
+    }
+
+    #[test]
+    fn second_coa_of_a_lot_is_reported_once() {
+        let mut files = files(&[
+            ("01/02/2026", "01/02/2028", "a.pdf"),
+            ("01/02/2026", "01/02/2028", "b.pdf"),
+        ]);
+        let mut report = Report::default();
+        let want = dates("01/02/2026", "01/02/2028");
+        for _ in 0..2 {
+            let file = pick_file(&mut files, "A", "L1", want, &mut report);
+            assert_eq!(file.as_deref(), Some("a.pdf"));
+        }
+        assert_eq!(report.lines.len(), 1);
+    }
 }

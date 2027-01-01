@@ -647,7 +647,7 @@ async fn vendor_lot(
     };
     let found: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM vendor_lots WHERE item_id = $1 AND vendor_lot_code = $2 \
-         AND ($3::uuid IS NULL OR vendor_id = $3) \
+         AND vendor_id IS NOT DISTINCT FROM $3 \
          AND ($4::date IS NULL OR mfg_date = $4) AND ($5::date IS NULL OR expiry_date = $5)",
     )
     .bind(item_id)
@@ -667,20 +667,22 @@ async fn vendor_lot(
             )));
         }
     }
-    let vendor_id = match vendor_id {
-        Some(id) => Some(id),
-        None => {
-            let vendors: Vec<Uuid> =
-                sqlx::query_scalar("SELECT vendor_id FROM vendor_items WHERE item_id = $1")
-                    .bind(item_id)
-                    .fetch_all(pool)
-                    .await?;
-            match vendors.as_slice() {
-                [only] => Some(*only),
-                _ => None,
-            }
+    if vendor_id.is_none() {
+        let others: Vec<String> = sqlx::query_scalar(
+            "SELECT v.code FROM vendor_lots l JOIN vendors v ON v.id = l.vendor_id \
+             WHERE l.item_id = $1 AND l.vendor_lot_code = $2 ORDER BY 1",
+        )
+        .bind(item_id)
+        .bind(lot_no)
+        .fetch_all(pool)
+        .await?;
+        if !others.is_empty() {
+            return Ok(Err(format!(
+                "lô NCC {lot_no} để trống vendor_code nhưng trong vendor_lots là của NCC {}",
+                others.join(", ")
+            )));
         }
-    };
+    }
     let created = lots
         .create(
             NewVendorLot {
