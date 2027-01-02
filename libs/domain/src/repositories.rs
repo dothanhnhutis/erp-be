@@ -32,6 +32,7 @@ pub mod stock_transfer;
 pub mod vendor_invoice;
 pub mod vendor_payment;
 pub mod warehouse;
+pub mod weighing;
 
 use chrono::{DateTime, Utc};
 

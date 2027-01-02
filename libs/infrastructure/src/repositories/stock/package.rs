@@ -6,11 +6,11 @@ use std::{
 
 use domain::{
     entities::{
-        item::ItemRef,
         package::{
             LabelData, LabelKind, LotStatusLabel, PackageLabel, PackageRecord, PackageScan,
-            PackageStatus, PrintedLabel, ScanTarget, split_packages,
+            PackageStatus, PrintedLabel, ScanTarget, ScannedOrder, split_packages,
         },
+        production::{ProductionOrderStatus, ProductionType},
         purchase_order::UserRef,
         stock::{LotStatus, StockBinRef},
     },
@@ -340,10 +340,28 @@ impl PackageRepo for PgPackageRepo {
             .fetch_optional(&mut *conn)
             .await
             .map_err(map_sqlx_error)?;
-        Ok(item
-            .map(ItemRef::try_from)
-            .transpose()?
-            .map(ScanTarget::Item))
+        if let Some(item) = item {
+            return Ok(Some(ScanTarget::Item(item.try_into()?)));
+        }
+        let order: Option<(Uuid, String, String, String, String)> = sqlx::query_as(
+            "SELECT id, order_number, batch_no, production_type, status \
+             FROM production_orders WHERE order_number = $1",
+        )
+        .bind(code)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+        order
+            .map(|(id, order_number, batch_no, production_type, status)| {
+                Ok(ScanTarget::Order(ScannedOrder {
+                    id,
+                    order_number,
+                    batch_no,
+                    production_type: ProductionType::from_str(&production_type)?,
+                    status: ProductionOrderStatus::from_str(&status)?,
+                }))
+            })
+            .transpose()
     }
 
     async fn replace(

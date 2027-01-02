@@ -191,6 +191,7 @@ pub struct StockIssueRecord {
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
     pub delivery: Option<crate::entities::delivery::DeliveryBrief>,
+    pub weighing_closed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

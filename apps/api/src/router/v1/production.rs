@@ -29,6 +29,10 @@ use crate::{
             get_production_plan_handler, list_production_plans_handler,
             production_plan_requirements_handler, update_production_plan_handler,
         },
+        weighing::{
+            abort_production_order_handler, add_weighing_handler, close_weighing_handler,
+            get_weighing_handler, undo_weighing_handler,
+        },
     },
     middlewares::route_limit::{RouteLimit, policy, route_limit},
     state::AppState,
@@ -127,4 +131,12 @@ where
         )
         .route("/{id}/complete", post(complete_production_order_handler))
         .route("/{id}/cancel", post(cancel_production_order_handler))
+        .route("/{id}/weighing", get(get_weighing_handler))
+        .route("/{id}/weighing/lines", post(add_weighing_handler))
+        .route(
+            "/{id}/weighing/lines/{line_id}",
+            delete(undo_weighing_handler),
+        )
+        .route("/{id}/weighing/close", post(close_weighing_handler))
+        .route("/{id}/abort", post(abort_production_order_handler))
 }

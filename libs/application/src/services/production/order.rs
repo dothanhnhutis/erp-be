@@ -86,6 +86,7 @@ enum Op {
     Return,
     Complete,
     Cancel,
+    Abort,
 }
 
 fn wrong_status(op: Op, s: ProductionOrderStatus) -> AppError {
@@ -103,7 +104,7 @@ fn wrong_status(op: Op, s: ProductionOrderStatus) -> AppError {
         Op::Complete => {
             format!("Chỉ hoàn thành được lệnh đang sản xuất (lệnh đang ở trạng thái {label})")
         }
-        Op::Cancel => format!(
+        Op::Cancel | Op::Abort => format!(
             "Chỉ huỷ được lệnh đã phát / đang sản xuất (lệnh đang ở trạng thái {label}); lệnh \
              nháp hãy xoá"
         ),
@@ -222,6 +223,15 @@ fn problem_message(p: &OrderProblem) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        ReservationWeighed => "phần này giữ cho nguyên liệu đã cân; muốn nhả thì bỏ lần cân \
+             hoặc huỷ phiếu xuất"
+            .into(),
+        AbortLinesChanged => "danh sách nguyên liệu đã cân vừa thay đổi, hãy mở lại để xem số \
+             mới nhất"
+            .into(),
+        AbortReturnTooMuch { line, available } => {
+            format!("dòng {line}: chỉ còn trả được tối đa {available}")
+        }
         InvalidPackageCount => "số thùng không hợp lệ (mỗi thùng phải có lượng > 0)".into(),
     }
 }
@@ -235,6 +245,8 @@ fn is_conflict(p: &OrderProblem) -> bool {
             | OrderProblem::BatchNoTaken
             | OrderProblem::BomNotActive(_)
             | OrderProblem::BinCounting
+            | OrderProblem::ReservationWeighed
+            | OrderProblem::AbortLinesChanged
     )
 }
 
@@ -257,9 +269,16 @@ fn map_write<T>(written: OrderWrite<T>, op: Op) -> Result<T, AppError> {
         }
         OrderWrite::Shortfall(short) => Err(match op {
             Op::Return => not_enough_stock_error(&short),
+            Op::Abort => shortfall_error("huỷ mẻ", &short),
             _ => shortfall_error("huỷ phiếu trả", &short),
         }),
-        OrderWrite::BinsCounting(bins) => Err(bins_counting_error("huỷ phiếu trả", bins)),
+        OrderWrite::BinsCounting(bins) => Err(bins_counting_error(
+            match op {
+                Op::Abort => "huỷ mẻ",
+                _ => "huỷ phiếu trả",
+            },
+            bins,
+        )),
         OrderWrite::ReservationNotFound => Err(AppError::NotFound(RESERVATION_NOT_FOUND.into())),
         OrderWrite::ReturnNotFound => Err(AppError::NotFound(RETURN_NOT_FOUND.into())),
         OrderWrite::ReturnWrongStatus(s) => Err(AppError::Conflict(format!(
@@ -267,6 +286,10 @@ fn map_write<T>(written: OrderWrite<T>, op: Op) -> Result<T, AppError> {
             doc_status_label(s)
         ))),
     }
+}
+
+pub(crate) fn abort_result<T>(written: OrderWrite<T>) -> Result<T, AppError> {
+    map_write(written, Op::Abort)
 }
 
 fn user_id(actor: &Actor) -> Result<Uuid, AppError> {
@@ -298,8 +321,8 @@ fn reservations(req: ReserveRequest) -> Result<Vec<ReservationRequest>, AppError
         .collect()
 }
 
-fn reason(req: &ReasonRequest) -> Result<String, AppError> {
-    normalize_optional_text(&req.reason)
+pub(crate) fn reason(raw: &str) -> Result<String, AppError> {
+    normalize_optional_text(raw)
         .filter(|r| r.chars().count() <= 500)
         .ok_or_else(|| AppError::Validation(CANCEL_REASON_REQUIRED.into()))
 }
@@ -557,7 +580,7 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
         req: ReasonRequest,
     ) -> Result<ProductionOrderDetailResponse, AppError> {
         let user = user_id(actor)?;
-        let reason = reason(&req)?;
+        let reason = reason(&req.reason)?;
         let detail = map_write(
             self.repo
                 .cancel_return(id, return_id, user, reason, &actor.audit_id())
@@ -651,7 +674,7 @@ impl<R: ProductionOrderRepo> ProductionOrderService<R> {
         req: ReasonRequest,
     ) -> Result<ProductionOrderDetailResponse, AppError> {
         let user = user_id(actor)?;
-        let reason = reason(&req)?;
+        let reason = reason(&req.reason)?;
         let detail = map_write(
             self.repo
                 .cancel(id, user, reason, &actor.audit_id())

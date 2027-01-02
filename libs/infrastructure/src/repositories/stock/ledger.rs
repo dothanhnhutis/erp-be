@@ -551,6 +551,7 @@ pub(crate) async fn consume_reservations(
     sqlx::query(
         "UPDATE stock_reservations r \
          SET qty_base = GREATEST(r.qty_base - t.qty, 0), \
+             weighed_qty_base = LEAST(r.weighed_qty_base, GREATEST(r.qty_base - t.qty, 0)), \
              status = CASE WHEN r.qty_base > t.qty THEN 'ACTIVE' ELSE 'CONSUMED' END \
          FROM UNNEST($2::UUID[], $3::UUID[], $4::NUMERIC[]) AS t (lot_id, bin_id, qty) \
          WHERE r.production_order_id = $1 AND r.status = 'ACTIVE' \

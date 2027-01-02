@@ -225,6 +225,12 @@ pub enum OrderProblem {
     CompletedBeforeLastIssue,
     MaterialsNotReturned(Vec<(String, Decimal)>),
     InvalidPackageCount,
+    ReservationWeighed,
+    AbortLinesChanged,
+    AbortReturnTooMuch {
+        line: i32,
+        available: Decimal,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

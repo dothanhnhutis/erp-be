@@ -1,7 +1,7 @@
-use sqlx::{Postgres, Transaction};
+use sqlx::PgConnection;
 
 pub async fn next_document_number(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     doc_type: &str,
 ) -> Result<String, sqlx::Error> {
     let (period, seq): (String, i32) = sqlx::query_as(
@@ -12,7 +12,7 @@ pub async fn next_document_number(
          RETURNING period, last_seq",
     )
     .bind(doc_type)
-    .fetch_one(&mut **tx)
+    .fetch_one(&mut *tx)
     .await?;
     Ok(format_number(doc_type, &period, seq))
 }

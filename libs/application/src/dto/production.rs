@@ -3,10 +3,11 @@ use domain::{
     entities::{
         production::{
             BomDetail, BomLineRecord, BomPeriod, BomPhaseRecord, BomRecord, BomStatus,
-            MaterialShortage, MaterialSubstitute, OrderIssueRef, OrderMaterialRecord,
-            OrderPhaseRecord, ProductionOrderDetail, ProductionOrderRecord, ProductionOrderRef,
-            ProductionOrderStatus, ProductionReceiptRecord, ProductionReturnLineRecord,
-            ProductionReturnRecord, ProductionType, ReservationRecord, ReservationStatus,
+            MaterialShortage, MaterialSubstitute, OrderIssueRef, OrderLossRecord,
+            OrderMaterialRecord, OrderPhaseRecord, ProductionOrderDetail, ProductionOrderRecord,
+            ProductionOrderRef, ProductionOrderStatus, ProductionReceiptRecord,
+            ProductionReturnLineRecord, ProductionReturnRecord, ProductionType, ReservationRecord,
+            ReservationStatus,
         },
         stock::StockDocStatus,
     },
@@ -700,6 +701,7 @@ pub struct ReservationResponse {
     pub lot: LotSummaryResponse,
     pub bin: StockBinResponse,
     pub qty_base: Decimal,
+    pub weighed_qty_base: Decimal,
     pub status: ReservationStatus,
     pub created_by: UserRefResponse,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -716,6 +718,7 @@ impl From<ReservationRecord> for ReservationResponse {
             lot: r.lot.into(),
             bin: r.bin.into(),
             qty_base: r.qty_base.normalize(),
+            weighed_qty_base: r.weighed_qty_base.normalize(),
             status: r.status,
             created_by: r.created_by.into(),
             created_at: r.created_at,
@@ -732,6 +735,34 @@ pub struct OrderIssueResponse {
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub issued_at: DateTime<Utc>,
     pub line_count: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OrderLossResponse {
+    pub id: Uuid,
+    pub issue_line_id: Uuid,
+    pub item: ItemRefResponse,
+    pub lot_id: Uuid,
+    pub lot_code: String,
+    pub qty_base: Decimal,
+    pub created_by: UserRefResponse,
+    #[serde(serialize_with = "serialize_dt_to_3millis")]
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<OrderLossRecord> for OrderLossResponse {
+    fn from(l: OrderLossRecord) -> Self {
+        Self {
+            id: l.id,
+            issue_line_id: l.issue_line_id,
+            item: l.item.into(),
+            lot_id: l.lot_id,
+            lot_code: l.lot_code,
+            qty_base: l.qty_base.normalize(),
+            created_by: l.created_by.into(),
+            created_at: l.created_at,
+        }
+    }
 }
 
 impl From<OrderIssueRef> for OrderIssueResponse {
@@ -875,6 +906,7 @@ pub struct ProductionOrderDetailResponse {
     pub issues: Vec<OrderIssueResponse>,
     pub returns: Vec<ProductionReturnResponse>,
     pub receipt: Option<ProductionReceiptResponse>,
+    pub losses: Vec<OrderLossResponse>,
 }
 
 impl From<ProductionOrderDetail> for ProductionOrderDetailResponse {
@@ -888,6 +920,7 @@ impl From<ProductionOrderDetail> for ProductionOrderDetailResponse {
             issues: d.issues.into_iter().map(Into::into).collect(),
             returns: d.returns.into_iter().map(Into::into).collect(),
             receipt: d.receipt.map(Into::into),
+            losses: d.losses.into_iter().map(Into::into).collect(),
         }
     }
 }

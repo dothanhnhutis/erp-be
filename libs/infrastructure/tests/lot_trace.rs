@@ -460,6 +460,7 @@ impl Fx {
                         d.issue.id,
                         line.id,
                         self.checker,
+                        None,
                         line.qty,
                         &Self::actor(self.checker),
                     )

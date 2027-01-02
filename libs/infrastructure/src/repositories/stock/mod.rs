@@ -19,6 +19,7 @@ pub mod receipt;
 pub(crate) mod trace;
 pub mod transfer;
 pub mod vendor_lot;
+pub mod weighing;
 
 use std::{collections::HashMap, str::FromStr, sync::LazyLock};
 

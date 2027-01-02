@@ -63,6 +63,9 @@ pub const SALES_ORDER_CUSTOMER_MISMATCH: &str =
     "Khách hàng của phiếu phải là khách hàng của đơn bán";
 pub const ONLY_DRAFT_DELETABLE: &str = "Chỉ xoá được phiếu nháp; phiếu đã ghi sổ hãy huỷ";
 pub const ONLY_DRAFT_LINES_EDITABLE: &str = "Chỉ sửa được dòng của phiếu nháp";
+pub const HAS_WEIGHED_LINES: &str =
+    "Phiếu đã có số cân; hãy huỷ phiếu để giữ lại lịch sử ai đã cân, không xoá được";
+pub const NO_OPEN_WEIGHING: &str = "Lệnh không có đợt cân nào đang mở";
 pub const MAX_SUGGESTION_LINES: usize = 100;
 pub const TOO_MANY_SUGGESTION_LINES: &str = "Gợi ý lô tối đa 100 dòng mỗi lần";
 pub const SUGGESTION_LINES_REQUIRED: &str = "Vui lòng gửi ít nhất một dòng cần gợi ý lô";
@@ -92,7 +95,8 @@ fn wrong_status(op: Op, status: StockDocStatus) -> AppError {
         Op::EditLines => ONLY_DRAFT_LINES_EDITABLE.to_owned(),
         Op::Post => format!("Chỉ ghi sổ được phiếu nháp (phiếu đang ở trạng thái {label})"),
         Op::Cancel => format!(
-            "Chỉ huỷ được phiếu đã ghi sổ (phiếu đang ở trạng thái {label}); phiếu nháp hãy xoá"
+            "Chỉ huỷ được phiếu đã ghi sổ hoặc phiếu nháp đã có số cân (phiếu đang ở trạng thái \
+             {label}); phiếu nháp chưa cân hãy xoá"
         ),
     })
 }
@@ -172,6 +176,10 @@ fn rejection_reason(r: &IssueLineRejection) -> String {
             "nguyên liệu thay thế chưa được người có quyền duyệt công thức cho dùng".into()
         }
         NotSubstitute => "dòng này không dùng nguyên liệu thay thế".into(),
+        PackagingNotWeighed => "lệnh đóng gói không có bước cân nguyên liệu".into(),
+        NothingWeighed => "chưa cân nguyên liệu nào trong đợt này".into(),
+        WeighedByOther => "chỉ người đã cân mới bỏ được lần cân của mình".into(),
+        AlreadyVerified => "lần cân đã có người xác nhận, không bỏ được".into(),
     }
 }
 
@@ -243,7 +251,13 @@ fn map_write<T>(written: IssueWrite<T>, op: Op) -> Result<T, AppError> {
              phiếu xuất",
             numbers.join(", ")
         ))),
+        IssueWrite::HasWeighedLines => Err(AppError::Conflict(HAS_WEIGHED_LINES.into())),
+        IssueWrite::NoOpenWeighing => Err(AppError::Conflict(NO_OPEN_WEIGHING.into())),
     }
+}
+
+pub(crate) fn weighing_result<T>(written: IssueWrite<T>) -> Result<T, AppError> {
+    map_write(written, Op::EditLines)
 }
 
 fn user_id(actor: &Actor) -> Result<Uuid, AppError> {
@@ -566,7 +580,7 @@ impl<R: StockIssueRepo> StockIssueService<R> {
         let qty = check_decimal(req.qty, QTY_LIMIT, INVALID_QTY)?;
         let detail = map_write(
             self.repo
-                .weigh_line(issue_id, line_id, user, qty, &actor.audit_id())
+                .weigh_line(issue_id, line_id, user, req.uom_id, qty, &actor.audit_id())
                 .await?,
             Op::EditLines,
         )?;
@@ -769,6 +783,8 @@ mod tests {
                 IssueWrite::SalesOrderClosed(n) => IssueWrite::SalesOrderClosed(n),
                 IssueWrite::HasCustomerReturns(n) => IssueWrite::HasCustomerReturns(n),
                 IssueWrite::HasCustomerInvoices(n) => IssueWrite::HasCustomerInvoices(n),
+                IssueWrite::HasWeighedLines => IssueWrite::HasWeighedLines,
+                IssueWrite::NoOpenWeighing => IssueWrite::NoOpenWeighing,
             }
         }
     }
@@ -870,6 +886,7 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: Uuid,
+            _: Option<Uuid>,
             _: Decimal,
             _: &str,
         ) -> Result<IssueWrite<StockIssueDetail>, RepoError> {
@@ -1100,7 +1117,7 @@ mod tests {
             .await
             .unwrap_err(),
         );
-        assert!(m.ends_with("phiếu nháp hãy xoá"), "{m}");
+        assert!(m.ends_with("phiếu nháp chưa cân hãy xoá"), "{m}");
     }
 
     #[tokio::test]

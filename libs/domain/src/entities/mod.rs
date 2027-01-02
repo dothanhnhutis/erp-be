@@ -43,3 +43,4 @@ pub mod vendor;
 pub mod vendor_invoice;
 pub mod vendor_payment;
 pub mod warehouse;
+pub mod weighing;

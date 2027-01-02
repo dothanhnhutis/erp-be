@@ -4,10 +4,12 @@ use domain::{
         document_event::{DocumentAction, DocumentEventRecord},
         item::ItemType,
         notification::{NotificationEntity, NotificationType},
+        package::ScanTarget,
         production::{BomProblem, BomStatus, ProductionOrderStatus, ProductionType},
         production_plan::{PlanAction, PlanStatus},
-        stock::LotStatus,
+        stock::{LotStatus, StockDocStatus},
         stock_issue::{IssueType, StockIssueDetail},
+        weighing::{WeighingLine, WeighingOutcome, WeighingView},
     },
     repositories::{
         bom::{BomContent, BomPatch, BomRepo, BomWrite, NewBom, NewBomLine, NewBomPhase},
@@ -29,6 +31,7 @@ use domain::{
             NewSubstitute, StockIssueRepo,
         },
         stock_opening::{NewOpeningLine, NewStockOpening, OpeningWrite, StockOpeningRepo},
+        weighing::{AbortInput, AbortLine, NewWeighing, WeighingRepo},
     },
 };
 use infrastructure::{
@@ -37,7 +40,7 @@ use infrastructure::{
         production::{bom::PgBomRepo, order::PgProductionOrderRepo, plan::PgProductionPlanRepo},
         stock::{
             issue::PgStockIssueRepo, lot::PgLotRepo, opening::PgStockOpeningRepo,
-            package::PgPackageRepo,
+            package::PgPackageRepo, weighing::PgWeighingRepo,
         },
     },
     seed::system::sync_system,
@@ -1119,7 +1122,7 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
     let checker = Fx::actor(fx.checker);
     assert_eq!(
         fx.issues
-            .weigh_line(gi_id, gi.lines[0].id, fx.maker, dec("31"), &maker)
+            .weigh_line(gi_id, gi.lines[0].id, fx.maker, None, dec("31"), &maker)
             .await
             .unwrap(),
         IssueWrite::LinesRejected(vec![(
@@ -1139,7 +1142,7 @@ async fn compounding_order_reserves_issues_returns_and_completes(pool: PgPool) {
         );
         let IssueWrite::Done(_) = fx
             .issues
-            .weigh_line(gi_id, line.id, fx.maker, line.qty, &maker)
+            .weigh_line(gi_id, line.id, fx.maker, None, line.qty, &maker)
             .await
             .unwrap()
         else {
@@ -2489,7 +2492,7 @@ async fn substitute_material_counts_for_the_formula_line(pool: PgPool) {
     for (l, qty) in [(line, "54"), (own, "10")] {
         let IssueWrite::Done(_) = fx
             .issues
-            .weigh_line(id, l, fx.maker, dec(qty), &maker)
+            .weigh_line(id, l, fx.maker, None, dec(qty), &maker)
             .await
             .unwrap()
         else {
@@ -2625,4 +2628,584 @@ async fn substitute_material_counts_for_the_formula_line(pool: PgPool) {
         panic!("hoàn thành");
     };
     assert_eq!(d.receipt.unwrap().unit_cost_vnd, dec("1600"));
+}
+
+struct Scale {
+    fx: Fx,
+    weighing: PgWeighingRepo,
+    g: Uuid,
+    rp: Uuid,
+    sp: Uuid,
+    g1: Uuid,
+    n1: Uuid,
+    n2: Uuid,
+    s2: Uuid,
+}
+
+impl Scale {
+    async fn new(pool: PgPool) -> Self {
+        let fx = Fx::new(pool.clone()).await;
+        let expiry = fx.today + Duration::days(200);
+        let v1 = fx.vendor_lot(fx.nia, "VN1", expiry).await;
+        let v2 = fx.vendor_lot(fx.nia, "VN2", expiry).await;
+        let v3 = fx.vendor_lot(fx.semi2, "VS2", expiry).await;
+        fx.opening(&[
+            (fx.gly, fx.kg, "RP", "60", "G1", None, "1000"),
+            (fx.nia, fx.kg, "RP", "6", "N1", Some(v1), "2000"),
+            (fx.nia, fx.kg, "RP", "20", "N2", Some(v2), "2000"),
+            (fx.semi2, fx.kg, "SP", "8", "S2", Some(v3), "3000"),
+            (fx.bottle, fx.pcs, "PP", "50", "B1", None, "10"),
+        ])
+        .await;
+        fx.active_bom(
+            fx.bom(
+                fx.semi,
+                ProductionType::Compounding,
+                "100",
+                "1",
+                fx.today,
+                vec![Fx::phase("A"), Fx::phase("B")],
+                vec![
+                    Fx::line(Some("A"), fx.ro, "35", "0"),
+                    Fx::line(Some("A"), fx.gly, "50", "0"),
+                    Fx::line(Some("A"), fx.nia, "10", "0"),
+                    Fx::line(Some("B"), fx.semi2, "5", "0"),
+                ],
+            )
+            .await,
+        )
+        .await;
+        Self {
+            weighing: PgWeighingRepo::new(pool.clone()),
+            g: scalar_id(&pool, "SELECT id FROM uoms WHERE code = $1", "G").await,
+            rp: fx.bin("RP").await,
+            sp: fx.bin("SP").await,
+            g1: fx.lot("G1").await,
+            n1: fx.lot("N1").await,
+            n2: fx.lot("N2").await,
+            s2: fx.lot("S2").await,
+            fx,
+        }
+    }
+
+    async fn released(&self, batch_no: &str) -> Uuid {
+        let order = self.fx.order(self.fx.semi, "100", batch_no).await;
+        let OrderWrite::Done(_) = self
+            .fx
+            .orders
+            .release(order, self.fx.maker, vec![], &Fx::actor(self.fx.maker))
+            .await
+            .unwrap()
+        else {
+            panic!("phát lệnh");
+        };
+        order
+    }
+
+    async fn try_weigh(
+        &self,
+        order: Uuid,
+        user: Uuid,
+        lot: Uuid,
+        qty: &str,
+        uom_id: Option<Uuid>,
+    ) -> IssueWrite<WeighingOutcome> {
+        let w = NewWeighing {
+            lot_id: lot,
+            storage_bin_id: if lot == self.s2 { self.sp } else { self.rp },
+            uom_id,
+            qty: dec(qty),
+            material_id: None,
+        };
+        self.weighing
+            .weigh(order, user, w, &Fx::actor(user))
+            .await
+            .unwrap()
+    }
+
+    async fn weigh(&self, order: Uuid, lot: Uuid, qty: &str) -> WeighingOutcome {
+        match self.try_weigh(order, self.fx.maker, lot, qty, None).await {
+            IssueWrite::Done(o) => o,
+            other => panic!("cân: {other:?}"),
+        }
+    }
+
+    async fn view(&self, order: Uuid) -> WeighingView {
+        self.weighing.find(order).await.unwrap().unwrap()
+    }
+
+    async fn close(&self, order: Uuid) -> IssueWrite<WeighingView> {
+        self.weighing
+            .close(order, self.fx.maker, &Fx::actor(self.fx.maker))
+            .await
+            .unwrap()
+    }
+
+    async fn post(&self, issue: Uuid) {
+        let detail = self.fx.issues.find(issue).await.unwrap().unwrap();
+        for line in detail.lines {
+            let IssueWrite::Done(_) = self
+                .fx
+                .issues
+                .verify_line(issue, line.id, self.fx.checker, &Fx::actor(self.fx.checker))
+                .await
+                .unwrap()
+            else {
+                panic!("xác nhận cân");
+            };
+        }
+        match self
+            .fx
+            .issues
+            .post(issue, self.fx.keeper, &Fx::actor(self.fx.keeper))
+            .await
+            .unwrap()
+        {
+            IssueWrite::Done(_) => {}
+            other => panic!("ghi sổ: {other:?}"),
+        }
+    }
+
+    async fn abort(
+        &self,
+        order: Uuid,
+        lines: Vec<AbortLine>,
+    ) -> OrderWrite<domain::entities::production::ProductionOrderDetail> {
+        let input = AbortInput {
+            user_id: self.fx.maker,
+            reason: "cân nhầm công thức".into(),
+            lines,
+        };
+        self.weighing
+            .abort(order, input, &Fx::actor(self.fx.maker))
+            .await
+            .unwrap()
+    }
+
+    async fn stock(&self, lot: Uuid) -> (Decimal, Decimal) {
+        sqlx::query_as(
+            "SELECT COALESCE(sum(qty_base), 0), COALESCE(sum(reserved_qty_base), 0) \
+             FROM stock_balances WHERE lot_id = $1",
+        )
+        .bind(lot)
+        .fetch_one(&self.fx.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn taken(view: &WeighingView, code: &str) -> Decimal {
+    view.materials
+        .iter()
+        .find(|m| m.item.code == code)
+        .unwrap()
+        .taken_qty_base()
+}
+
+fn line_of(view: &WeighingView, lot: Uuid) -> &WeighingLine {
+    view.lines.iter().find(|l| l.line.lot.id == lot).unwrap()
+}
+
+fn give_back(l: &WeighingLine, qty: Option<&str>) -> AbortLine {
+    AbortLine {
+        issue_line_id: l.line.id,
+        return_qty: qty.map_or(l.left_qty(), dec),
+        storage_bin_id: Some(l.line.bin.id),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn weighing_in_sessions_holds_stock_and_opens_a_new_slip(pool: PgPool) {
+    let s = Scale::new(pool).await;
+    let (maker, checker) = (s.fx.maker, s.fx.checker);
+    let order = s.released("BTP-C1").await;
+    let other = s.released("BTP-C2").await;
+    let view = s.view(order).await;
+    assert!(view.open_slip.is_none());
+    assert!(view.lines.is_empty());
+    let phases: Vec<(String, Option<String>, bool)> = view
+        .materials
+        .iter()
+        .map(|m| {
+            (
+                m.item.code.clone(),
+                m.phase_code.clone(),
+                m.is_stock_tracked,
+            )
+        })
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            ("RO".into(), Some("A".into()), false),
+            ("GLY".into(), Some("A".into()), true),
+            ("NIA".into(), Some("A".into()), true),
+            ("SEMI2".into(), Some("B".into()), true),
+        ]
+    );
+
+    let Some(ScanTarget::Order(scanned)) = PgPackageRepo::new(s.fx.pool.clone())
+        .resolve(&view.order.order_number)
+        .await
+        .unwrap()
+    else {
+        panic!("quét mã trên phiếu cân");
+    };
+    assert_eq!(
+        (scanned.id, scanned.batch_no.as_str(), scanned.status),
+        (order, "BTP-C1", ProductionOrderStatus::Released)
+    );
+
+    let IssueWrite::Done(first) = s.try_weigh(order, maker, s.n1, "4000", Some(s.g)).await else {
+        panic!("cân theo gam");
+    };
+    let slip = first.view.open_slip.clone().unwrap();
+    let line = &line_of(&first.view, s.n1).line;
+    assert_eq!(line.uom_code, "G");
+    assert_eq!((line.qty, line.qty_base), (dec("4000"), dec("4")));
+    assert_eq!(line.weighed_by.as_ref().unwrap().id, maker);
+    assert_eq!(taken(&first.view, "NIA"), dec("4"));
+    assert_eq!(s.stock(s.n1).await, (dec("6"), dec("4")));
+
+    let IssueWrite::Done(second) = s.try_weigh(order, checker, s.n1, "2", None).await else {
+        panic!("người khác cân tiếp");
+    };
+    assert_eq!(second.view.open_slip.as_ref(), Some(&slip));
+    assert_eq!(second.view.lines.len(), 2);
+    assert_eq!(s.stock(s.n1).await, (dec("6"), dec("6")));
+    assert!(matches!(
+        s.try_weigh(other, maker, s.n1, "1", None).await,
+        IssueWrite::LinesRejected(p)
+            if matches!(p[..], [(0, IssueLineRejection::NotEnoughStock { .. })])
+    ));
+    assert!(s.view(other).await.open_slip.is_none());
+
+    let undo = async |line: Uuid, user: Uuid| {
+        s.weighing
+            .undo(order, line, user, &Fx::actor(user))
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        undo(second.line_id, maker).await,
+        IssueWrite::LinesRejected(vec![(0, IssueLineRejection::WeighedByOther)])
+    );
+    let IssueWrite::Done(view) = undo(second.line_id, checker).await else {
+        panic!("bỏ lần cân");
+    };
+    assert_eq!(taken(&view, "NIA"), dec("4"));
+    assert_eq!(s.stock(s.n1).await, (dec("6"), dec("4")));
+
+    let out = s.weigh(order, s.n2, "6").await;
+    assert_eq!(taken(&out.view, "NIA"), dec("10"));
+    assert_eq!(s.stock(s.g1).await, (dec("60"), dec("60")));
+    let out = s.weigh(order, s.g1, "50").await;
+    assert_eq!(taken(&out.view, "GLY"), dec("50"));
+    assert_eq!(s.stock(s.g1).await, (dec("60"), dec("60")));
+
+    let b1 = s.fx.lot("B1").await;
+    assert!(matches!(
+        s.try_weigh(order, maker, b1, "1", None).await,
+        IssueWrite::LinesRejected(_)
+    ));
+    assert_eq!(
+        s.fx.issues
+            .delete(slip.id, &Fx::actor(s.fx.keeper))
+            .await
+            .unwrap(),
+        IssueWrite::HasWeighedLines
+    );
+    let held =
+        s.fx.orders
+            .find(order)
+            .await
+            .unwrap()
+            .unwrap()
+            .reservations
+            .into_iter()
+            .find(|r| r.lot.id == s.n2)
+            .unwrap();
+    assert_eq!((held.qty_base, held.weighed_qty_base), (dec("6"), dec("6")));
+    assert_eq!(
+        rejected(
+            s.fx.orders
+                .unreserve(order, held.id, &Fx::actor(maker))
+                .await
+                .unwrap()
+        ),
+        [OrderProblem::ReservationWeighed]
+    );
+
+    let IssueWrite::Done(view) = s.close(order).await else {
+        panic!("kết thúc đợt cân");
+    };
+    assert!(view.open_slip.is_none());
+    assert_eq!(s.close(order).await, IssueWrite::NoOpenWeighing);
+    let closed = s.fx.issues.find(slip.id).await.unwrap().unwrap();
+    assert!(closed.issue.weighing_closed_at.is_some());
+
+    let next = s.weigh(order, s.s2, "3").await;
+    let slip2 = next.view.open_slip.clone().unwrap();
+    assert_ne!(slip2.id, slip.id);
+    assert_eq!(s.stock(s.s2).await, (dec("8"), dec("3")));
+
+    s.post(slip.id).await;
+    assert_eq!(s.stock(s.n1).await, (dec("2"), dec("0")));
+    assert_eq!(s.stock(s.n2).await, (dec("14"), dec("0")));
+    assert_eq!(s.stock(s.g1).await, (dec("10"), dec("10")));
+    let view = s.view(order).await;
+    assert_eq!(taken(&view, "NIA"), dec("10"));
+    assert_eq!(taken(&view, "SEMI2"), dec("3"));
+    assert_eq!(line_of(&view, s.n1).left_qty_base, dec("4"));
+
+    let IssueWrite::Done(d) =
+        s.fx.issues
+            .cancel(
+                slip2.id,
+                s.fx.keeper,
+                "cân nhầm".into(),
+                &Fx::actor(s.fx.keeper),
+            )
+            .await
+            .unwrap()
+    else {
+        panic!("huỷ phiếu đã cân chưa ghi sổ");
+    };
+    assert_eq!(d.issue.status, StockDocStatus::Cancelled);
+    assert_eq!(s.stock(s.s2).await, (dec("8"), dec("0")));
+    let view = s.view(order).await;
+    let kept = line_of(&view, s.s2);
+    assert_eq!(kept.issue_status, StockDocStatus::Cancelled);
+    assert_eq!(kept.left_qty_base, Decimal::ZERO);
+    assert_eq!(kept.line.weighed_by.as_ref().unwrap().id, maker);
+    assert_eq!(taken(&view, "SEMI2"), Decimal::ZERO);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn weighing_fills_prepared_lines_and_drops_leftovers(pool: PgPool) {
+    let s = Scale::new(pool).await;
+    let order = s.released("BTP-C3").await;
+    let prepared = |lot: Uuid, qty: &str| NewIssueLine {
+        lot_id: Some(lot),
+        storage_bin_id: Some(s.rp),
+        ..Fx::issue_line(s.fx.nia, qty)
+    };
+    let IssueWrite::Done(gi) =
+        s.fx.production_issue(order, vec![prepared(s.n1, "6"), prepared(s.n2, "4")])
+            .await
+    else {
+        panic!("tạo phiếu xuất");
+    };
+    let (first, second) = (gi.lines[0].id, gi.lines[1].id);
+    let view = s.view(order).await;
+    assert_eq!(view.open_slip.unwrap().id, gi.issue.id);
+    assert_eq!(s.stock(s.n1).await.1, Decimal::ZERO);
+
+    let keeper = Fx::actor(s.fx.keeper);
+    let IssueWrite::Done(d) =
+        s.fx.issues
+            .weigh_line(
+                gi.issue.id,
+                first,
+                s.fx.maker,
+                Some(s.g),
+                dec("500"),
+                &keeper,
+            )
+            .await
+            .unwrap()
+    else {
+        panic!("cân theo gam trên phiếu");
+    };
+    let line = d.lines.iter().find(|l| l.id == first).unwrap();
+    assert_eq!((line.qty_base, line.planned_qty), (dec("0.5"), dec("6000")));
+    assert_eq!(s.stock(s.n1).await.1, dec("0.5"));
+    let patch = IssueLinePatch {
+        qty: Some(dec("600")),
+        ..Default::default()
+    };
+    let IssueWrite::Done(d) =
+        s.fx.issues
+            .update_line(gi.issue.id, first, patch, &keeper)
+            .await
+            .unwrap()
+    else {
+        panic!("sửa dòng đã cân");
+    };
+    assert!(
+        d.lines
+            .iter()
+            .find(|l| l.id == first)
+            .unwrap()
+            .weighed_by
+            .is_none()
+    );
+    assert_eq!(s.stock(s.n1).await.1, Decimal::ZERO);
+
+    let out = s.weigh(order, s.n2, "10.2").await;
+    assert_eq!(out.line_id, second);
+    assert_eq!(out.dropped_lines, 1);
+    assert_eq!(out.view.lines.len(), 1);
+    assert_eq!(taken(&out.view, "NIA"), dec("10.2"));
+    assert_eq!(s.stock(s.n2).await, (dec("20"), dec("10.2")));
+
+    s.fx.active_bom(
+        s.fx.bom(
+            s.fx.fg,
+            ProductionType::Packaging,
+            "1",
+            "1",
+            s.fx.today,
+            vec![],
+            vec![
+                Fx::line(None, s.fx.semi, "0.03", "0"),
+                Fx::line(None, s.fx.bottle, "1", "0"),
+            ],
+        )
+        .await,
+    )
+    .await;
+    let packing = s.fx.order(s.fx.fg, "10", "TP-C3").await;
+    let OrderWrite::Done(_) =
+        s.fx.orders
+            .release(packing, s.fx.maker, vec![], &Fx::actor(s.fx.maker))
+            .await
+            .unwrap()
+    else {
+        panic!("phát lệnh đóng gói");
+    };
+    assert_eq!(
+        s.try_weigh(packing, s.fx.maker, s.n2, "1", None).await,
+        IssueWrite::LinesRejected(vec![(0, IssueLineRejection::PackagingNotWeighed)])
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn aborting_a_batch_returns_stock_and_records_losses(pool: PgPool) {
+    let s = Scale::new(pool).await;
+    let order = s.released("BTP-C4").await;
+    s.weigh(order, s.n1, "6").await;
+    s.weigh(order, s.n2, "4").await;
+    let out = s.weigh(order, s.g1, "50").await;
+    let slip = out.view.open_slip.unwrap();
+    let IssueWrite::Done(_) = s.close(order).await else {
+        panic!("kết thúc đợt cân");
+    };
+    s.post(slip.id).await;
+    let OrderWrite::Done(_) =
+        s.fx.orders
+            .create_return(
+                order,
+                NewProductionReturn {
+                    returned_at: None,
+                    notes: None,
+                    lines: vec![NewReturnLine {
+                        material_id: None,
+                        lot_id: s.n1,
+                        storage_bin_id: s.rp,
+                        uom_id: None,
+                        qty: dec("1"),
+                        notes: None,
+                    }],
+                    user_id: s.fx.keeper,
+                },
+                &Fx::actor(s.fx.keeper),
+            )
+            .await
+            .unwrap()
+    else {
+        panic!("trả vật tư");
+    };
+    let slip2 = s.weigh(order, s.s2, "3").await.view.open_slip.unwrap();
+
+    let view = s.view(order).await;
+    let (n1, n2, g1, s2) = (
+        line_of(&view, s.n1),
+        line_of(&view, s.n2),
+        line_of(&view, s.g1),
+        line_of(&view, s.s2),
+    );
+    assert_eq!(n1.left_qty(), dec("5"));
+    assert_eq!(
+        rejected(s.abort(order, vec![give_back(n1, None)]).await),
+        [OrderProblem::AbortLinesChanged]
+    );
+    assert_eq!(
+        rejected(
+            s.abort(
+                order,
+                vec![
+                    give_back(n1, Some("6")),
+                    give_back(n2, None),
+                    give_back(g1, None),
+                    give_back(s2, None),
+                ]
+            )
+            .await
+        ),
+        [OrderProblem::AbortReturnTooMuch {
+            line: 1,
+            available: dec("5")
+        }]
+    );
+    let OrderWrite::Done(d) = s
+        .abort(
+            order,
+            vec![
+                give_back(n1, None),
+                give_back(n2, Some("1")),
+                give_back(g1, None),
+                give_back(s2, None),
+            ],
+        )
+        .await
+    else {
+        panic!("huỷ mẻ");
+    };
+    assert_eq!(d.order.status, ProductionOrderStatus::Cancelled);
+    assert_eq!(d.losses.len(), 1);
+    assert_eq!(
+        (d.losses[0].lot_code.as_str(), d.losses[0].qty_base),
+        ("N2", dec("3"))
+    );
+    assert_eq!(s.stock(s.n1).await, (dec("6"), dec("0")));
+    assert_eq!(s.stock(s.n2).await, (dec("17"), dec("0")));
+    assert_eq!(s.stock(s.g1).await, (dec("60"), dec("0")));
+    assert_eq!(s.stock(s.s2).await, (dec("8"), dec("0")));
+    let gi = s.fx.issues.find(slip2.id).await.unwrap().unwrap();
+    assert_eq!(gi.issue.status, StockDocStatus::Cancelled);
+    assert_eq!(s.view(order).await.lines.len(), 4);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn aborting_an_unposted_slip_books_only_what_was_lost(pool: PgPool) {
+    let s = Scale::new(pool).await;
+    let order = s.released("BTP-C5").await;
+    s.weigh(order, s.n2, "4").await;
+    let out = s.weigh(order, s.g1, "20").await;
+    let slip = out.view.open_slip.clone().unwrap();
+    let OrderWrite::Done(d) = s
+        .abort(
+            order,
+            vec![
+                give_back(line_of(&out.view, s.n2), Some("1.5")),
+                give_back(line_of(&out.view, s.g1), None),
+            ],
+        )
+        .await
+    else {
+        panic!("huỷ mẻ");
+    };
+    assert_eq!(d.losses[0].qty_base, dec("2.5"));
+    assert_eq!(s.stock(s.n2).await, (dec("17.5"), dec("0")));
+    assert_eq!(s.stock(s.g1).await, (dec("60"), dec("0")));
+    let gi = s.fx.issues.find(slip.id).await.unwrap().unwrap();
+    assert_eq!(gi.issue.status, StockDocStatus::Posted);
+
+    let empty = s.released("BTP-C6").await;
+    let OrderWrite::Done(d) = s.abort(empty, vec![]).await else {
+        panic!("huỷ mẻ chưa cân");
+    };
+    assert_eq!(d.order.status, ProductionOrderStatus::Cancelled);
+    assert!(d.losses.is_empty());
 }

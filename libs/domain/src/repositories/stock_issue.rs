@@ -185,6 +185,10 @@ pub enum IssueLineRejection {
     SubstituteTypeNotAllowed,
     SubstituteNotApproved,
     NotSubstitute,
+    PackagingNotWeighed,
+    NothingWeighed,
+    WeighedByOther,
+    AlreadyVerified,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +214,8 @@ pub enum IssueWrite<T> {
     SalesOrderClosed(String),
     HasCustomerReturns(Vec<String>),
     HasCustomerInvoices(Vec<String>),
+    HasWeighedLines,
+    NoOpenWeighing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +313,7 @@ pub trait StockIssueRepo: Send + Sync {
         issue_id: Uuid,
         line_id: Uuid,
         user_id: Uuid,
+        uom_id: Option<Uuid>,
         qty: Decimal,
         actor: &str,
     ) -> impl Future<Output = Result<IssueWrite<StockIssueDetail>, RepoError>> + Send;

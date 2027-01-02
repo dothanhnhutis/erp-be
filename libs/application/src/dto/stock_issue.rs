@@ -166,6 +166,7 @@ pub struct AddIssueLinesRequest {
 #[serde(deny_unknown_fields)]
 pub struct WeighIssueLineRequest {
     pub qty: Decimal,
+    pub uom_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -211,6 +212,8 @@ pub struct StockIssueResponse {
     pub cancelled_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
     pub delivery: Option<DeliveryBriefResponse>,
+    #[serde(serialize_with = "serialize_opt_dt_to_3millis")]
+    pub weighing_closed_at: Option<DateTime<Utc>>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
     pub created_at: DateTime<Utc>,
     #[serde(serialize_with = "serialize_dt_to_3millis")]
@@ -259,6 +262,7 @@ impl From<StockIssueRecord> for StockIssueResponse {
             cancelled_at: r.cancelled_at,
             cancel_reason: r.cancel_reason,
             delivery: r.delivery.map(Into::into),
+            weighing_closed_at: r.weighing_closed_at,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }

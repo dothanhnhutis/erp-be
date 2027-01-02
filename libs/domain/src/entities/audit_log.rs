@@ -437,6 +437,15 @@ pub const AUDIT_TABLES: &[AuditTable] = &[
         number!("return_number"),
     ),
     table(
+        "production_order_losses",
+        "Nguyên liệu hỏng khi huỷ mẻ",
+        ID,
+        &[
+            reference("production_order_id", "production_orders"),
+            reference("lot_id", "lots"),
+        ],
+    ),
+    table(
         "production_return_lines",
         "Dòng phiếu trả vật tư",
         ID,

@@ -493,7 +493,7 @@ impl Fx {
         for line in &d.lines {
             let weighed = self
                 .issues
-                .weigh_line(d.issue.id, line.id, self.checker, line.qty, "SYSTEM")
+                .weigh_line(d.issue.id, line.id, self.checker, None, line.qty, "SYSTEM")
                 .await
                 .unwrap();
             assert!(matches!(weighed, IssueWrite::Done(_)));

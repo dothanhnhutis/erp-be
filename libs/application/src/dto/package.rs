@@ -4,6 +4,7 @@ use domain::entities::{
         LabelData, LabelKind, LotStatusLabel, PackageLabel, PackageRecord, PackageScan,
         PackageStatus, PrintedLabel, ScanTarget,
     },
+    production::{ProductionOrderStatus, ProductionType},
     stock::{LotStatus, PartialDate},
 };
 use rust_decimal::Decimal;
@@ -112,6 +113,19 @@ pub enum ScanResponse {
         code: String,
         item: ItemRefResponse,
     },
+    Order {
+        code: String,
+        order: ScannedOrderResponse,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScannedOrderResponse {
+    pub id: Uuid,
+    pub order_number: String,
+    pub batch_no: String,
+    pub production_type: ProductionType,
+    pub status: ProductionOrderStatus,
 }
 
 impl ScanResponse {
@@ -136,6 +150,16 @@ impl ScanResponse {
             ScanTarget::Item(item) => Self::Item {
                 code,
                 item: item.into(),
+            },
+            ScanTarget::Order(o) => Self::Order {
+                code,
+                order: ScannedOrderResponse {
+                    id: o.id,
+                    order_number: o.order_number,
+                    batch_no: o.batch_no,
+                    production_type: o.production_type,
+                    status: o.status,
+                },
             },
         }
     }

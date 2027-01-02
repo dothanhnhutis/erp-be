@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::{
     entities::{
         item::ItemRef,
+        production::{ProductionOrderStatus, ProductionType},
         purchase_order::UserRef,
         stock::{LotDetail, LotStatus, PartialDate, StockBinRef},
     },
@@ -107,6 +108,16 @@ pub enum ScanTarget {
     Lot(Box<LotDetail>),
     Bin(StockBinRef),
     Item(ItemRef),
+    Order(ScannedOrder),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedOrder {
+    pub id: Uuid,
+    pub order_number: String,
+    pub batch_no: String,
+    pub production_type: ProductionType,
+    pub status: ProductionOrderStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

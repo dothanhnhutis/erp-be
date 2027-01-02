@@ -500,6 +500,7 @@ pub struct ReservationRecord {
     pub lot: LotSummary,
     pub bin: StockBinRef,
     pub qty_base: Decimal,
+    pub weighed_qty_base: Decimal,
     pub status: ReservationStatus,
     pub created_by: UserRef,
     pub created_at: DateTime<Utc>,
@@ -577,6 +578,19 @@ pub struct ProductionOrderDetail {
     pub issues: Vec<OrderIssueRef>,
     pub returns: Vec<ProductionReturnRecord>,
     pub receipt: Option<ProductionReceiptRecord>,
+    pub losses: Vec<OrderLossRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderLossRecord {
+    pub id: Uuid,
+    pub issue_line_id: Uuid,
+    pub item: ItemRef,
+    pub lot_id: Uuid,
+    pub lot_code: String,
+    pub qty_base: Decimal,
+    pub created_by: UserRef,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

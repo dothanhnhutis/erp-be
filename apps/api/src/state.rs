@@ -13,7 +13,7 @@ use application::services::{
     password_reset_service::PasswordResetService,
     production::{
         bom::BomService, dossier::DossierService, order::ProductionOrderService,
-        plan::ProductionPlanService,
+        plan::ProductionPlanService, weighing::WeighingService,
     },
     purchasing::{
         item_price::ItemPriceService,
@@ -90,7 +90,7 @@ use infrastructure::{
             lot_cost::PgLotCostRepo, material_receipt::PgMaterialReceiptRepo,
             opening::PgStockOpeningRepo, package::PgPackageRepo, period::PgInventoryPeriodRepo,
             query::PgStockQueryRepo, receipt::PgGoodsReceiptRepo, transfer::PgStockTransferRepo,
-            vendor_lot::PgVendorLotRepo,
+            vendor_lot::PgVendorLotRepo, weighing::PgWeighingRepo,
         },
         user_repo::PgUserRepo,
         warehouse::{bin::PgBinRepo, location::PgLocationRepo, zone::PgZoneRepo},
@@ -162,6 +162,7 @@ pub struct AppState {
     pub bom_service: Arc<BomService<PgBomRepo>>,
     pub production_plan_service: Arc<ProductionPlanService<PgProductionPlanRepo>>,
     pub production_order_service: Arc<ProductionOrderService<PgProductionOrderRepo>>,
+    pub weighing_service: Arc<WeighingService<PgWeighingRepo>>,
     pub dossier_service: Arc<DossierService<PgDossierRepo, S3Storage>>,
     pub goods_receipt_service: Arc<GoodsReceiptService<PgGoodsReceiptRepo, S3Storage>>,
     pub material_receipt_service: Arc<MaterialReceiptService<PgMaterialReceiptRepo>>,
@@ -328,6 +329,7 @@ impl AppState {
         let production_order_service = Arc::new(ProductionOrderService::new(
             PgProductionOrderRepo::new(pg_pool.clone()),
         ));
+        let weighing_service = Arc::new(WeighingService::new(PgWeighingRepo::new(pg_pool.clone())));
         let vendor_invoice_service = Arc::new(VendorInvoiceService::new(
             PgVendorInvoiceRepo::new(
                 pg_pool.clone(),
@@ -416,6 +418,7 @@ impl AppState {
             bom_service,
             production_plan_service,
             production_order_service,
+            weighing_service,
             dossier_service,
             goods_receipt_service,
             material_receipt_service,

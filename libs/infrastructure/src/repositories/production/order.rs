@@ -11,10 +11,10 @@ use domain::{
         package::split_packages,
         production::{
             BomRef, BomStatus, MaterialShortage, MaterialSubstitute, OrderIssueRef,
-            OrderMaterialRecord, OrderPhaseRecord, ProductionOrderDetail, ProductionOrderRecord,
-            ProductionOrderStatus, ProductionReceiptRecord, ProductionReturnLineRecord,
-            ProductionReturnRecord, ProductionType, ReservationRecord, ReservationStatus,
-            material_requirement, output_expiry, packaging_variance,
+            OrderLossRecord, OrderMaterialRecord, OrderPhaseRecord, ProductionOrderDetail,
+            ProductionOrderRecord, ProductionOrderStatus, ProductionReceiptRecord,
+            ProductionReturnLineRecord, ProductionReturnRecord, ProductionType, ReservationRecord,
+            ReservationStatus, material_requirement, output_expiry, packaging_variance,
         },
         purchase_order::UserRef,
         scheduled_job::vn_date,
@@ -65,6 +65,7 @@ use crate::{
                 lock_bins, post_movements, reverse_source,
             },
             user_ref,
+            weighing::sync_weighed_holds,
         },
     },
 };
@@ -120,14 +121,14 @@ const ISSUED_FOR_MATERIAL: &str = "-m.qty_base \
      * COALESCE(gil.substitute_for_qty / (gil.planned_qty * gil.conversion_factor), 1)";
 const RETURNED_FOR_MATERIAL: &str = "m.qty_base * COALESCE(rl.substitute_for_qty / rl.qty_base, 1)";
 
-static MATERIAL_ISSUED: LazyLock<String> = LazyLock::new(|| {
+pub(crate) static MATERIAL_ISSUED: LazyLock<String> = LazyLock::new(|| {
     format!(
         "COALESCE((SELECT round(sum({ISSUED_FOR_MATERIAL}), 6) FROM inventory_movements m \
          JOIN stock_issue_lines gil ON gil.id = m.issue_line_id \
          WHERE gil.production_order_material_id = pm.id), 0)"
     )
 });
-static MATERIAL_RETURNED: LazyLock<String> = LazyLock::new(|| {
+pub(crate) static MATERIAL_RETURNED: LazyLock<String> = LazyLock::new(|| {
     format!(
         "COALESCE((SELECT round(sum({RETURNED_FOR_MATERIAL}), 6) FROM inventory_movements m \
          JOIN production_return_lines rl ON rl.id = m.production_return_line_id \
@@ -175,7 +176,7 @@ static SELECT_MATERIALS: LazyLock<String> = LazyLock::new(|| {
 
 static SELECT_RESERVATIONS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT r.id, r.qty_base, r.status, r.created_at, r.updated_at, \
+        "SELECT r.id, r.qty_base, r.weighed_qty_base, r.status, r.created_at, r.updated_at, \
          cu.id AS created_by_id, cu.username AS created_by_username, \
          cu.email AS created_by_email, \
          {ITEM_COLUMNS}, {LOT_SUMMARY_COLUMNS}, {BIN_COLUMNS} \
@@ -190,6 +191,20 @@ static SELECT_RESERVATIONS: LazyLock<String> = LazyLock::new(|| {
          JOIN locations lo ON lo.id = z.location_id \
          WHERE r.production_order_id = $1 AND r.status = 'ACTIVE' \
          ORDER BY i.code, l.lot_code, lo.code, z.code, sb.code"
+    )
+});
+
+static SELECT_LOSSES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT x.id, x.issue_line_id, x.qty_base, x.created_at, l.id AS lot_id, l.lot_code, \
+         cu.id AS created_by_id, cu.username AS created_by_username, \
+         cu.email AS created_by_email, {ITEM_COLUMNS} \
+         FROM production_order_losses x \
+         JOIN users cu ON cu.id = x.created_by \
+         JOIN lots l ON l.id = x.lot_id \
+         JOIN items i ON i.id = x.item_id \
+         JOIN uoms bu ON bu.id = i.base_uom_id \
+         WHERE x.production_order_id = $1 ORDER BY x.id"
     )
 });
 
@@ -515,6 +530,7 @@ impl TryFrom<SubstituteRow> for MaterialSubstitute {
 struct ReservationRow {
     id: Uuid,
     qty_base: Decimal,
+    weighed_qty_base: Decimal,
     status: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -529,6 +545,41 @@ struct ReservationRow {
     bin: BinCols,
 }
 
+#[derive(sqlx::FromRow)]
+struct LossRow {
+    id: Uuid,
+    issue_line_id: Uuid,
+    qty_base: Decimal,
+    created_at: DateTime<Utc>,
+    lot_id: Uuid,
+    lot_code: String,
+    created_by_id: Uuid,
+    created_by_username: Option<String>,
+    created_by_email: String,
+    #[sqlx(flatten)]
+    item: ItemCols,
+}
+
+impl TryFrom<LossRow> for OrderLossRecord {
+    type Error = DomainError;
+    fn try_from(r: LossRow) -> Result<Self, Self::Error> {
+        Ok(OrderLossRecord {
+            id: r.id,
+            issue_line_id: r.issue_line_id,
+            item: r.item.try_into()?,
+            lot_id: r.lot_id,
+            lot_code: r.lot_code,
+            qty_base: r.qty_base,
+            created_by: UserRef {
+                id: r.created_by_id,
+                username: r.created_by_username,
+                email: r.created_by_email,
+            },
+            created_at: r.created_at,
+        })
+    }
+}
+
 impl TryFrom<ReservationRow> for ReservationRecord {
     type Error = DomainError;
     fn try_from(r: ReservationRow) -> Result<Self, Self::Error> {
@@ -538,6 +589,7 @@ impl TryFrom<ReservationRow> for ReservationRecord {
             lot: r.lot.try_into()?,
             bin: r.bin.try_into()?,
             qty_base: r.qty_base,
+            weighed_qty_base: r.weighed_qty_base,
             status: ReservationStatus::from_str(&r.status)?,
             created_by: UserRef {
                 id: r.created_by_id,
@@ -710,7 +762,7 @@ fn order_order_by(f: &ProductionOrderFilter) -> String {
     )
 }
 
-async fn fetch_record(
+pub(crate) async fn fetch_record(
     conn: &mut PgConnection,
     id: Uuid,
 ) -> Result<Option<ProductionOrderRecord>, RepoError> {
@@ -826,6 +878,12 @@ async fn fetch_detail(
         .await
         .map_err(map_sqlx_error)?;
 
+    let losses: Vec<LossRow> = sqlx::query_as(SELECT_LOSSES.as_str())
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+
     let mut lines_by_return: HashMap<Uuid, Vec<ProductionReturnLineRecord>> = HashMap::new();
     for r in return_lines {
         lines_by_return
@@ -897,6 +955,10 @@ async fn fetch_detail(
                 })
             })
             .collect::<Result<_, DomainError>>()?,
+        losses: losses
+            .into_iter()
+            .map(OrderLossRecord::try_from)
+            .collect::<Result<_, _>>()?,
         receipt: receipt
             .map(|r| {
                 Ok::<_, DomainError>(ProductionReceiptRecord {
@@ -926,7 +988,10 @@ async fn fetch_detail(
     }))
 }
 
-async fn refetch(conn: &mut PgConnection, id: Uuid) -> Result<ProductionOrderDetail, RepoError> {
+pub(crate) async fn refetch(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<ProductionOrderDetail, RepoError> {
     fetch_detail(conn, id).await?.ok_or(RepoError::NotFound)
 }
 
@@ -970,7 +1035,7 @@ pub(crate) async fn semi_finished_expiries(
     .map_err(map_sqlx_error)
 }
 
-struct LockedOrder {
+pub(crate) struct LockedOrder {
     number: String,
     production_type: ProductionType,
     status: ProductionOrderStatus,
@@ -1025,7 +1090,7 @@ async fn lock_order(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedOr
     .transpose()
 }
 
-async fn lock_with(
+pub(crate) async fn lock_with(
     conn: &mut PgConnection,
     id: Uuid,
     ok: impl Fn(ProductionOrderStatus) -> bool,
@@ -1037,7 +1102,7 @@ async fn lock_with(
     })
 }
 
-fn retype<T>(w: OrderWrite<()>) -> OrderWrite<T> {
+pub(crate) fn retype<T>(w: OrderWrite<()>) -> OrderWrite<T> {
     match w {
         OrderWrite::Done(()) => unreachable!("chỉ đổi kiểu cho kết quả lỗi"),
         OrderWrite::NotFound => OrderWrite::NotFound,
@@ -1342,7 +1407,7 @@ async fn reserve_stock(
         .collect()))
 }
 
-async fn release_all_reservations(
+pub(crate) async fn release_all_reservations(
     conn: &mut PgConnection,
     order_id: Uuid,
 ) -> Result<(), RepoError> {
@@ -1471,10 +1536,10 @@ async fn enqueue(
 }
 
 #[derive(Default, sqlx::FromRow)]
-struct IssuedLot {
+pub(crate) struct IssuedLot {
     material_id: Uuid,
     lot_id: Uuid,
-    qty: Decimal,
+    pub(crate) qty: Decimal,
     for_qty: Decimal,
     substituted: bool,
     first_at: Option<DateTime<Utc>>,
@@ -1493,7 +1558,7 @@ impl IssuedLot {
     }
 }
 
-async fn issued_by_material_lot(
+pub(crate) async fn issued_by_material_lot(
     conn: &mut PgConnection,
     order_id: Uuid,
 ) -> Result<HashMap<(Uuid, Uuid), IssuedLot>, RepoError> {
@@ -1545,6 +1610,223 @@ const SELECT_NOT_RETURNED: &str = "WITH mv AS ( \
          WHERE rt.production_order_id = $1) \
      SELECT i.code, sum(mv.qty) FROM mv JOIN items i ON i.id = mv.item_id \
      GROUP BY i.code HAVING sum(mv.qty) > 0 ORDER BY i.code";
+
+pub(crate) async fn insert_return(
+    conn: &mut PgConnection,
+    id: Uuid,
+    ret: NewProductionReturn,
+) -> Result<Result<(), Vec<OrderProblem>>, RepoError> {
+    use ReturnLineProblem as P;
+    if ret.lines.is_empty() {
+        return Ok(Err(vec![OrderProblem::NoReturnLines]));
+    }
+    let at: DateTime<Utc> = match ret.returned_at {
+        Some(at) => at,
+        None => sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?,
+    };
+    let materials: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, item_id FROM production_order_materials WHERE order_id = $1 \
+         ORDER BY line_no",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let mut issued = issued_by_material_lot(&mut *conn, id).await?;
+
+    let bin_ids: Vec<Uuid> = ret.lines.iter().map(|l| l.storage_bin_id).collect();
+    let bins = lock_bins(&mut *conn, &bin_ids).await?;
+    let mut lot_ids: Vec<Uuid> = ret.lines.iter().map(|l| l.lot_id).collect();
+    lot_ids.sort_unstable();
+    lot_ids.dedup();
+    let lots: HashMap<Uuid, (Uuid, LotStatus, ItemType, Uuid)> =
+        sqlx::query_as::<_, (Uuid, Uuid, String, String, Uuid)>(
+            "SELECT l.id, l.item_id, l.status, i.item_type, i.base_uom_id FROM lots l \
+             JOIN items i ON i.id = l.item_id WHERE l.id = ANY($1) ORDER BY l.id \
+             FOR SHARE OF l",
+        )
+        .bind(&lot_ids)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?
+        .into_iter()
+        .map(|(id, item, status, t, base)| {
+            Ok((
+                id,
+                (
+                    item,
+                    LotStatus::from_str(&status)?,
+                    ItemType::from_str(&t)?,
+                    base,
+                ),
+            ))
+        })
+        .collect::<Result<_, DomainError>>()?;
+
+    struct Row {
+        material_id: Uuid,
+        item_id: Uuid,
+        lot_id: Uuid,
+        bin_id: Uuid,
+        uom_id: Uuid,
+        uom_code: String,
+        uom_name: String,
+        factor: Decimal,
+        qty: Decimal,
+        qty_base: Decimal,
+        substitute_for_qty: Option<Decimal>,
+        notes: Option<String>,
+    }
+    let mut problems = Vec::new();
+    let mut rows = Vec::new();
+    for (line, l) in (1..).zip(&ret.lines) {
+        let problem = |p| OrderProblem::ReturnLine { line, problem: p };
+        let Some((item_id, status, item_type, base_uom)) = lots.get(&l.lot_id).copied() else {
+            problems.push(problem(P::LotNotFound));
+            continue;
+        };
+        let substituted = |m: Uuid| {
+            issued
+                .get(&(m, l.lot_id))
+                .is_some_and(|x| x.substituted && x.qty > Decimal::ZERO)
+        };
+        let material_id = match l.material_id {
+            Some(m) => match materials.iter().find(|(id, _)| *id == m) {
+                Some((_, item)) if *item == item_id || substituted(m) => m,
+                _ => {
+                    problems.push(problem(P::MaterialNotFound));
+                    continue;
+                }
+            },
+            None => {
+                let mut same = materials
+                    .iter()
+                    .filter(|(m, i)| *i == item_id || substituted(*m));
+                match (same.next(), same.next()) {
+                    (Some((m, _)), None) => *m,
+                    _ => {
+                        problems.push(problem(P::MaterialRequired));
+                        continue;
+                    }
+                }
+            }
+        };
+        let bin_problem = match bins.get(&l.storage_bin_id) {
+            None => Some(P::BinNotFound),
+            Some(b) if !b.usable => Some(P::BinNotUsable),
+            Some(b) if b.counting => Some(P::BinCounting),
+            Some(b) if !transfer_bin_allowed(status, b.bin_type) => Some(P::BinTypeNotAllowed),
+            Some(b) if b.zone_type != item_type.zone_type() => Some(P::ZoneMismatch),
+            Some(_) => None,
+        };
+        if let Some(p) = bin_problem {
+            problems.push(problem(p));
+            continue;
+        }
+        let uom_id = l.uom_id.unwrap_or(base_uom);
+        let unit = match resolve_unit(&mut *conn, item_id, uom_id).await? {
+            Ok(u) => u,
+            Err(UnitRejection::NotUsable) => {
+                problems.push(problem(P::UomNotUsable));
+                continue;
+            }
+            Err(UnitRejection::FactorTooPrecise) => {
+                problems.push(problem(P::FactorTooPrecise));
+                continue;
+            }
+        };
+        let qty_base = (l.qty * unit.factor).round_dp(6);
+        let entry = issued.entry((material_id, l.lot_id)).or_default();
+        if entry.first_at.is_some_and(|first| at < first) {
+            problems.push(problem(P::BeforeIssued));
+            continue;
+        }
+        if entry.qty < qty_base {
+            problems.push(problem(P::ExceedsIssued {
+                available: entry.qty.max(Decimal::ZERO).normalize(),
+            }));
+            continue;
+        }
+        let substitute_for_qty = entry.take(qty_base);
+        rows.push(Row {
+            material_id,
+            item_id,
+            lot_id: l.lot_id,
+            bin_id: l.storage_bin_id,
+            uom_id,
+            uom_code: unit.uom_code,
+            uom_name: unit.uom_name,
+            factor: unit.factor,
+            qty: l.qty,
+            qty_base,
+            substitute_for_qty,
+            notes: l.notes.clone(),
+        });
+    }
+    if !problems.is_empty() {
+        return Ok(Err(problems));
+    }
+
+    let number = next_document_number(&mut *conn, RETURN_DOC_TYPE)
+        .await
+        .map_err(map_sqlx_error)?;
+    let return_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO production_returns (return_number, production_order_id, returned_at, \
+         notes, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(&number)
+    .bind(id)
+    .bind(at)
+    .bind(ret.notes.as_deref())
+    .bind(ret.user_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let mut moves = Vec::with_capacity(rows.len());
+    for (line_no, r) in (1..).zip(&rows) {
+        let line_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO production_return_lines (return_id, line_no, material_id, item_id, \
+             lot_id, storage_bin_id, uom_id, uom_code, uom_name, conversion_factor, qty, \
+             notes, substitute_for_qty) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
+        )
+        .bind(return_id)
+        .bind(line_no)
+        .bind(r.material_id)
+        .bind(r.item_id)
+        .bind(r.lot_id)
+        .bind(r.bin_id)
+        .bind(r.uom_id)
+        .bind(&r.uom_code)
+        .bind(&r.uom_name)
+        .bind(r.factor)
+        .bind(r.qty)
+        .bind(r.notes.as_deref())
+        .bind(r.substitute_for_qty)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+        moves.push(NewMovement {
+            movement_type: MovementType::ProductionReturn,
+            lot_id: r.lot_id,
+            bin_id: r.bin_id,
+            qty_base: r.qty_base,
+            source_line_id: line_id,
+        });
+    }
+    post_movements(
+        &mut *conn,
+        Source::ProductionReturnLine,
+        at,
+        ret.user_id,
+        &moves,
+    )
+    .await?;
+    Ok(Ok(()))
+}
 
 impl ProductionOrderRepo for PgProductionOrderRepo {
     async fn list(
@@ -1872,8 +2154,8 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         if let Err(w) = lock_with(&mut tx, id, ProductionOrderStatus::is_open).await? {
             return Ok(retype(w));
         }
-        let key: Option<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT lot_id, storage_bin_id FROM stock_reservations \
+        let held: Option<(Uuid, Uuid, bool)> = sqlx::query_as(
+            "SELECT lot_id, storage_bin_id, weighed_qty_base = qty_base FROM stock_reservations \
              WHERE id = $1 AND production_order_id = $2 AND status = 'ACTIVE'",
         )
         .bind(reservation_id)
@@ -1881,15 +2163,20 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        let Some(key) = key else {
+        let Some((lot_id, bin_id, only_weighed)) = held else {
             return Ok(OrderWrite::ReservationNotFound);
         };
+        if only_weighed {
+            return Ok(OrderWrite::Rejected(vec![OrderProblem::ReservationWeighed]));
+        }
+        let key = (lot_id, bin_id);
         lock_balances(&mut tx, [key]).await?;
         sqlx::query("UPDATE stock_reservations SET status = 'RELEASED' WHERE id = $1")
             .bind(reservation_id)
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_error)?;
+        sync_weighed_holds(&mut tx, id, &[key]).await?;
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(OrderWrite::Done(detail))
@@ -1901,219 +2188,13 @@ impl ProductionOrderRepo for PgProductionOrderRepo {
         ret: NewProductionReturn,
         actor: &str,
     ) -> Result<OrderWrite<ProductionOrderDetail>, RepoError> {
-        use ReturnLineProblem as P;
         let mut tx = begin_as(&self.pool, actor).await.map_err(map_sqlx_error)?;
         if let Err(w) = lock_with(&mut tx, id, ProductionOrderStatus::is_open).await? {
             return Ok(retype(w));
         }
-        if ret.lines.is_empty() {
-            return Ok(OrderWrite::Rejected(vec![OrderProblem::NoReturnLines]));
-        }
-        let at: DateTime<Utc> = match ret.returned_at {
-            Some(at) => at,
-            None => sqlx::query_scalar("SELECT now()")
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(map_sqlx_error)?,
-        };
-        let materials: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT id, item_id FROM production_order_materials WHERE order_id = $1 \
-             ORDER BY line_no",
-        )
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(map_sqlx_error)?;
-        let mut issued = issued_by_material_lot(&mut tx, id).await?;
-
-        let bin_ids: Vec<Uuid> = ret.lines.iter().map(|l| l.storage_bin_id).collect();
-        let bins = lock_bins(&mut tx, &bin_ids).await?;
-        let mut lot_ids: Vec<Uuid> = ret.lines.iter().map(|l| l.lot_id).collect();
-        lot_ids.sort_unstable();
-        lot_ids.dedup();
-        let lots: HashMap<Uuid, (Uuid, LotStatus, ItemType, Uuid)> =
-            sqlx::query_as::<_, (Uuid, Uuid, String, String, Uuid)>(
-                "SELECT l.id, l.item_id, l.status, i.item_type, i.base_uom_id FROM lots l \
-                 JOIN items i ON i.id = l.item_id WHERE l.id = ANY($1) ORDER BY l.id \
-                 FOR SHARE OF l",
-            )
-            .bind(&lot_ids)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_sqlx_error)?
-            .into_iter()
-            .map(|(id, item, status, t, base)| {
-                Ok((
-                    id,
-                    (
-                        item,
-                        LotStatus::from_str(&status)?,
-                        ItemType::from_str(&t)?,
-                        base,
-                    ),
-                ))
-            })
-            .collect::<Result<_, DomainError>>()?;
-
-        struct Row {
-            material_id: Uuid,
-            item_id: Uuid,
-            lot_id: Uuid,
-            bin_id: Uuid,
-            uom_id: Uuid,
-            uom_code: String,
-            uom_name: String,
-            factor: Decimal,
-            qty: Decimal,
-            qty_base: Decimal,
-            substitute_for_qty: Option<Decimal>,
-            notes: Option<String>,
-        }
-        let mut problems = Vec::new();
-        let mut rows = Vec::new();
-        for (line, l) in (1..).zip(&ret.lines) {
-            let problem = |p| OrderProblem::ReturnLine { line, problem: p };
-            let Some((item_id, status, item_type, base_uom)) = lots.get(&l.lot_id).copied() else {
-                problems.push(problem(P::LotNotFound));
-                continue;
-            };
-            let substituted = |m: Uuid| {
-                issued
-                    .get(&(m, l.lot_id))
-                    .is_some_and(|x| x.substituted && x.qty > Decimal::ZERO)
-            };
-            let material_id = match l.material_id {
-                Some(m) => match materials.iter().find(|(id, _)| *id == m) {
-                    Some((_, item)) if *item == item_id || substituted(m) => m,
-                    _ => {
-                        problems.push(problem(P::MaterialNotFound));
-                        continue;
-                    }
-                },
-                None => {
-                    let mut same = materials
-                        .iter()
-                        .filter(|(m, i)| *i == item_id || substituted(*m));
-                    match (same.next(), same.next()) {
-                        (Some((m, _)), None) => *m,
-                        _ => {
-                            problems.push(problem(P::MaterialRequired));
-                            continue;
-                        }
-                    }
-                }
-            };
-            let bin_problem = match bins.get(&l.storage_bin_id) {
-                None => Some(P::BinNotFound),
-                Some(b) if !b.usable => Some(P::BinNotUsable),
-                Some(b) if b.counting => Some(P::BinCounting),
-                Some(b) if !transfer_bin_allowed(status, b.bin_type) => Some(P::BinTypeNotAllowed),
-                Some(b) if b.zone_type != item_type.zone_type() => Some(P::ZoneMismatch),
-                Some(_) => None,
-            };
-            if let Some(p) = bin_problem {
-                problems.push(problem(p));
-                continue;
-            }
-            let uom_id = l.uom_id.unwrap_or(base_uom);
-            let unit = match resolve_unit(&mut tx, item_id, uom_id).await? {
-                Ok(u) => u,
-                Err(UnitRejection::NotUsable) => {
-                    problems.push(problem(P::UomNotUsable));
-                    continue;
-                }
-                Err(UnitRejection::FactorTooPrecise) => {
-                    problems.push(problem(P::FactorTooPrecise));
-                    continue;
-                }
-            };
-            let qty_base = (l.qty * unit.factor).round_dp(6);
-            let entry = issued.entry((material_id, l.lot_id)).or_default();
-            if entry.first_at.is_some_and(|first| at < first) {
-                problems.push(problem(P::BeforeIssued));
-                continue;
-            }
-            if entry.qty < qty_base {
-                problems.push(problem(P::ExceedsIssued {
-                    available: entry.qty.max(Decimal::ZERO).normalize(),
-                }));
-                continue;
-            }
-            let substitute_for_qty = entry.take(qty_base);
-            rows.push(Row {
-                material_id,
-                item_id,
-                lot_id: l.lot_id,
-                bin_id: l.storage_bin_id,
-                uom_id,
-                uom_code: unit.uom_code,
-                uom_name: unit.uom_name,
-                factor: unit.factor,
-                qty: l.qty,
-                qty_base,
-                substitute_for_qty,
-                notes: l.notes.clone(),
-            });
-        }
-        if !problems.is_empty() {
+        if let Err(problems) = insert_return(&mut tx, id, ret).await? {
             return Ok(OrderWrite::Rejected(problems));
         }
-
-        let number = next_document_number(&mut tx, RETURN_DOC_TYPE)
-            .await
-            .map_err(map_sqlx_error)?;
-        let return_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO production_returns (return_number, production_order_id, returned_at, \
-             notes, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-        )
-        .bind(&number)
-        .bind(id)
-        .bind(at)
-        .bind(ret.notes.as_deref())
-        .bind(ret.user_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(map_sqlx_error)?;
-        let mut moves = Vec::with_capacity(rows.len());
-        for (line_no, r) in (1..).zip(&rows) {
-            let line_id: Uuid = sqlx::query_scalar(
-                "INSERT INTO production_return_lines (return_id, line_no, material_id, item_id, \
-                 lot_id, storage_bin_id, uom_id, uom_code, uom_name, conversion_factor, qty, \
-                 notes, substitute_for_qty) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
-            )
-            .bind(return_id)
-            .bind(line_no)
-            .bind(r.material_id)
-            .bind(r.item_id)
-            .bind(r.lot_id)
-            .bind(r.bin_id)
-            .bind(r.uom_id)
-            .bind(&r.uom_code)
-            .bind(&r.uom_name)
-            .bind(r.factor)
-            .bind(r.qty)
-            .bind(r.notes.as_deref())
-            .bind(r.substitute_for_qty)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(map_sqlx_error)?;
-            moves.push(NewMovement {
-                movement_type: MovementType::ProductionReturn,
-                lot_id: r.lot_id,
-                bin_id: r.bin_id,
-                qty_base: r.qty_base,
-                source_line_id: line_id,
-            });
-        }
-        post_movements(
-            &mut tx,
-            Source::ProductionReturnLine,
-            at,
-            ret.user_id,
-            &moves,
-        )
-        .await?;
         let detail = refetch(&mut tx, id).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(OrderWrite::Done(detail))
